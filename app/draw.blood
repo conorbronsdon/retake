@@ -358,7 +358,13 @@ priv fn curve_list(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, lane:
                 if k < params {
                     for x in curve_row(blocks, t.info[lane].params[k], span, lay.time_w, lane_hue(p, lane), .None, s.join) { tris.push(x) }
                     for range in curve_marks(s, lane, k) { for x in curve_row(blocks, t.info[lane].params[k], span, lay.time_w, p.accent, .Some(range), s.join) { tris.push(x) } }
-                    if shown_select(s) is .Some((sel, marked)) && sel.lane == .Some(lane) { chosen_box(mut tris, sel, marked, t.info[lane].params[k], k, span, lay.time_w, p) }
+                    if shown_select(s) is .Some((sel, marked)) && sel.lane == .Some(lane) {
+                        chosen_box(mut tris, sel, marked, t.info[lane].params[k], k, span, lay.time_w, p)
+                        // The chosen part of the curve itself, on top of the box.
+                        if sel.param is .Some(r) && r.param == k {
+                            for x in curve_row(blocks, t.info[lane].params[k], span, lay.time_w, if marked { p.accent } else { p.text }, .Some((sel.start, sel.end)), s.join) { tris.push(x) }
+                        }
+                    }
                 }
                 v.tris(tris.view_of())
             }
@@ -470,6 +476,13 @@ pub fn upper(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
             }
         }
     }
+}
+
+/// True if the selection is a box on a curve that the window shows. Then the curve carries the
+/// highlight, and the notes of the lane stay plain.
+pub fn on_curve(s: State, sel: Select) -> bool {
+    let .Some(lane) = sel.lane else { return false }
+    match sel.param { .Some(r) => curve_top(s, lane, r.param).is_some(), .None => false }
 }
 
 /// The top of curve `k` of an open lane, in the timeline. `.None` if it is not on the screen.

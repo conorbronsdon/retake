@@ -1288,3 +1288,13 @@ test "a box on a curve becomes a mark of that parameter, with M and with the Mar
         assert sent
     }
 }
+
+test "a box on a curve highlights the curve and not the notes; in a closed lane it is on the notes" {
+    let s = curved()
+    s.win_w = 1440.0
+    s.win_h = 900.0
+    let sel = Select { start: 1.0, end: 1.4, lane: .Some(0), param: .Some(ParamRange { param: 1, low: 0.0, high: 1.0, whole: true }) }
+    assert !on_curve(s, sel)
+    update(mut s, Msg.OpenLane { lane: 0 })
+    assert on_curve(s, sel) && !on_curve(s, Select { start: 1.0, end: 1.4, lane: .Some(0), param: .None })
+}

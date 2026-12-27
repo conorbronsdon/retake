@@ -173,7 +173,7 @@ priv fn track(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, t: TakeVie
         let over = shown_blocks(s, t, lane)
         v.col("notes", ui.Box { w: .Fill, h: .Fill, style: below }) { mut v =>
             if lane < t.info.len() && !t.info[lane].params.is_empty() {
-                let picked: Option<(f32, f32)> = if shown_select(s) is .Some((sel, _)) && (sel.lane is .None || sel.lane == .Some(lane)) {
+                let picked: Option<(f32, f32)> = if shown_select(s) is .Some((sel, _)) && !on_curve(s, sel) && (sel.lane is .None || sel.lane == .Some(lane)) {
                     .Some((sel.start, sel.end))
                 } else {
                     .None
@@ -340,7 +340,7 @@ priv fn blocks(mut v: ui.View<Msg>, s: State, p: Palette, list: Vec<Block>, span
             if x1 <= x0 { continue }
             space(mut v, i * 2, x0 - at)
             let picked = if shown_select(s) is .Some((sel, _)) {
-                (sel.lane is .None || sel.lane == .Some(lane)) && touches(list[i].start, list[i].len, sel.start, sel.end)
+                !on_curve(s, sel) && (sel.lane is .None || sel.lane == .Some(lane)) && touches(list[i].start, list[i].len, sel.start, sel.end)
                     && (only.is_empty() || only.contains(list[i].note))
             } else {
                 false
