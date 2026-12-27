@@ -107,6 +107,32 @@ pub fn MonitorSynth.new() -> MonitorSynth {
     MonitorSynth { bank: PreparedBank.empty() }
 }
 
+pub fn MonitorSynth.release_sustain(mut m: MonitorSynth) {
+    for i in 0..MONITOR_VOICES {
+        if m.voices[i].sustained {
+            m.voices[i].sustained = false
+            m.voices[i].held = false
+        }
+    }
+    m.sustain = false
+}
+
+/// Resets one controller's state to neutral when MIDI Learn or a new mapping begins consuming it.
+pub fn MonitorSynth.reset_cc(mut m: MonitorSynth, cc: u64) {
+    if cc == 1 { m.mod_wheel = 0.0 }
+    else if cc == 7 { m.vol_tgt = 1.0 }
+    else if cc == 10 { m.pan_tgt = 0.5 }
+    else if cc == 11 { m.expr_tgt = 1.0 }
+    else if cc == 64 { m.release_sustain() }
+    else if cc == 71 {
+        m.res_tgt = 0.0
+        if m.cutoff_tgt >= 0.995 { m.cutoff_active = false }
+    } else if cc == 74 {
+        m.cutoff_tgt = 1.0
+        if m.res_tgt <= 0.02 { m.cutoff_active = false }
+    }
+}
+
 pub fn MonitorSynth.panic(mut m: MonitorSynth) {
     for i in 0..MONITOR_VOICES {
         m.voices[i].active = false
@@ -244,15 +270,7 @@ pub fn MonitorSynth.handle(mut m: MonitorSynth, ev: LiveMidi) -> Option<u8> {
                 else if cc == 11 { m.expr_tgt = v }
                 else if cc == 64 {
                     let down = msg.d2 >= 64u8
-                    if m.sustain && !down {
-                        for i in 0..MONITOR_VOICES {
-                            if m.voices[i].sustained {
-                                m.voices[i].sustained = false
-                                m.voices[i].held = false
-                            }
-                        }
-                    }
-                    m.sustain = down
+                    if !down { m.release_sustain() } else { m.sustain = true }
                 } else if cc == 71 {
                     m.res_tgt = v
                     if v > 0.02 { m.cutoff_active = true }

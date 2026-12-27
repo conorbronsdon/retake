@@ -41,6 +41,8 @@ pub struct Block {
     pub id: str = ""
     /// Index into `TakeView.notes`, or NO_NOTE.
     pub note: u64 = NO_NOTE
+    /// Prefix maximum of `start + len` over `0..=i` in a start-sorted block list (-1.0 if unindexed).
+    pub max_end: f32 = -1.0
 }
 
 pub struct SectionView { pub name: str, pub start: f32, pub end: f32 }
@@ -118,9 +120,25 @@ pub fn pan_by(s: Span, seconds: f32, song_s: f32) -> Span {
     Span { t0: std.num.clamp(s.t0 + seconds, 0.0, std.num.max(song_s - s.dur, 0.0)), dur: s.dur }
 }
 
+/// Precomputes monotonic prefix maximum end times (`start + len`) on a start-sorted block list.
+pub fn index_blocks(mut blocks: Vec<Block>) {
+    let best: f32 = 0.0
+    for i in 0..blocks.len() {
+        best = std.f32.max(best, blocks[i].start + blocks[i].len)
+        blocks[i].max_end = best
+    }
+}
+
+/// Sorts `blocks` by start time and refreshes prefix maximum end times for O(log N) `visible()`.
+pub fn sort_blocks(mut blocks: Vec<Block>) {
+    blocks.sort_by { a, b => (a.start * 48000.0).to_u64().cmp((b.start * 48000.0).to_u64()) }
+    index_blocks(mut blocks)
+}
+
 /// Index range of the blocks that touch the span.
-/// `blocks` is sorted by `start` (not `start + len`), so `end` uses binary search on `start`
-/// and `lo` scans back over `0..end` so long notes overlapped by shorter ones are never dropped.
+/// `blocks` is sorted by `start` with monotonic prefix max end times (`max_end`), so both
+/// `end` (`start < t1`) and `lo` (`max_end > s.t0`) are found in O(log N) without dropping
+/// long notes overlapped by shorter ones.
 pub fn visible(blocks: Vec<Block>, s: Span) -> (u64, u64) {
     let t1 = s.t0 + s.dur
     let lo_end: u64 = 0
@@ -130,6 +148,16 @@ pub fn visible(blocks: Vec<Block>, s: Span) -> (u64, u64) {
         if blocks[mid].start < t1 { lo_end = mid + 1 } else { hi = mid }
     }
     let end = lo_end
+    if end == 0 { return (0, 0) }
+    if blocks[end - 1].max_end >= 0.0 {
+        let lo: u64 = 0
+        let hi_lo = end
+        while lo < hi_lo {
+            let mid = (lo + hi_lo) / 2
+            if blocks[mid].max_end <= s.t0 { lo = mid + 1 } else { hi_lo = mid }
+        }
+        return (lo, end)
+    }
     let lo = end
     let i = end
     while i > 0 {

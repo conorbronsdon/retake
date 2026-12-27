@@ -295,6 +295,8 @@ test "visible keeps long notes overlapped by shorter notes" {
         Block { start: 3.0, len: 1.0, sound: "mid", source: "", at: "" },
         Block { start: 6.0, len: 1.0, sound: "late", source: "", at: "" },
     ]
+    index_blocks(mut blocks)
+    assert blocks[0].max_end == 1.0 && blocks[1].max_end == 5.0 && blocks[2].max_end == 5.0 && blocks[3].max_end == 5.0 && blocks[4].max_end == 7.0
     let (lo, hi) = visible(blocks, Span { t0: 2.0, dur: 2.0 })
     assert lo == 1 && hi == 4
     let (lo2, hi2) = visible(blocks, Span { t0: 5.1, dur: 0.5 })
@@ -302,6 +304,21 @@ test "visible keeps long notes overlapped by shorter notes" {
     let empty: Vec<Block> = []
     let (lo3, hi3) = visible(empty, Span { t0: 0.0, dur: 4.0 })
     assert lo3 == 0 && hi3 == 0
+
+    // Large arrangement: prefix-max binary search jumps straight to the end window without scanning,
+    // while still retaining an earlier long note when zoomed into its tail.
+    let many: Vec<Block> = []
+    for i in 0..4000u64 {
+        let len: f32 = if i == 500 { 25.0 } else { 0.2 }
+        many.push(Block { start: i.to_f32() * 0.25, len, sound: "n", source: "", at: "" })
+    }
+    sort_blocks(mut many)
+    // Zoomed into 140..142 s: overlaps long note #500 (125..150 s), starts at 500.
+    let (l_long, h_long) = visible(many, Span { t0: 140.0, dur: 2.0 })
+    assert l_long == 500 && h_long == 568
+    // Zoomed into the very end (990..992 s): long note #500 already ended at 150 s, so lo jumps directly to 3960.
+    let (l_end, h_end) = visible(many, Span { t0: 990.0, dur: 2.0 })
+    assert l_end == 3960 && h_end == 3968
 }
 
 test "field_card bounds-checks lane index and lower clamps negative sel.start" {

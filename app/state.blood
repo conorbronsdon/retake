@@ -1569,6 +1569,84 @@ priv fn remap_lane(s: State, prev_ids: Vec<str>, old_lane: u64) -> Option<u64> {
     .None
 }
 
+priv fn pending_value_for(pending: Vec<Pending>, base: retake.song.Note, note: u64) -> retake.song.Note {
+    let out = retake.song.note_copy(base)
+    for p in pending {
+        if p.note == note { out = retake.song.note_copy(p.after) }
+    }
+    out
+}
+
+priv fn note_same_slot(a: NoteInfo, b: NoteInfo) -> bool {
+    a.sound == b.sound && a.value.at == b.value.at && (a.value.shift ?? 0.0) == (b.value.shift ?? 0.0)
+}
+
+/// Resolves a note index from `prev` into `next` by pattern/lane identity, ordinal position,
+/// and exact note value (accounting for any pending edit on that note). Returns `.None` when
+/// the note cannot be matched reliably.
+priv fn remap_note(prev: TakeView, next: TakeView, pending: Vec<Pending>, old_note: u64) -> Option<u64> {
+    if old_note >= prev.notes.len() { return .None }
+    let old_info = prev.notes[old_note]
+    let expected = pending_value_for(pending, old_info.value, old_note)
+    let has_pending = !retake.song.same_note(expected, old_info.value)
+
+    let ord: u64 = 0
+    let old_count: u64 = 0
+    for i in 0..prev.notes.len() {
+        if prev.notes[i].pattern == old_info.pattern && prev.notes[i].lane == old_info.lane {
+            if i < old_note { ord += 1 }
+            old_count += 1
+        }
+    }
+
+    let cand: Vec<u64> = []
+    for i in 0..next.notes.len() {
+        if next.notes[i].pattern == old_info.pattern && next.notes[i].lane == old_info.lane {
+            cand.push(i)
+        }
+    }
+    if cand.is_empty() { return .None }
+
+    // 1. Same ordinal in pattern with exact note match (pending target first, else original value).
+    if ord < cand.len() {
+        let i = cand[ord]
+        if next.notes[i].sound == old_info.sound && retake.song.same_note(next.notes[i].value, expected) {
+            return .Some(i)
+        }
+        if has_pending && next.notes[i].sound == old_info.sound && retake.song.same_note(next.notes[i].value, old_info.value) {
+            return .Some(i)
+        }
+    }
+
+    // 2. Unique exact match within the same pattern (handles note insertions/deletions in that pattern).
+    let exact: Vec<u64> = []
+    for i in cand {
+        if next.notes[i].sound == old_info.sound && retake.song.same_note(next.notes[i].value, expected) {
+            exact.push(i)
+        }
+    }
+    if exact.len() == 1 { return .Some(exact[0]) }
+    if has_pending {
+        let exact_old: Vec<u64> = []
+        for i in cand {
+            if next.notes[i].sound == old_info.sound && retake.song.same_note(next.notes[i].value, old_info.value) {
+                exact_old.push(i)
+            }
+        }
+        if exact_old.len() == 1 { return .Some(exact_old[0]) }
+    }
+
+    // 3. Same ordinal in a same-length pattern where the note stayed at the same (sound, at, shift).
+    if cand.len() == old_count && ord < cand.len() {
+        let i = cand[ord]
+        if note_same_slot(old_info, next.notes[i]) {
+            return .Some(i)
+        }
+    }
+
+    .None
+}
+
 /// What the io task found.
 pub fn apply_event(mut s: State, move ev: IoEvent) {
     match move ev {
@@ -1578,7 +1656,16 @@ pub fn apply_event(mut s: State, move ev: IoEvent) {
         },
         .Takes { cur, offer, viewing } => {
             let first = s.cur is .None
-            let prev_ids: Vec<str> = match s.cur { .Some(v) => [x.clone() for x in v.lane_ids], .None => [] }
+            // Settle an in-flight group drag in previous take coordinates before remapping.
+            if s.note_drag.take() is .Some(d) && d.range is .Some(range) && !d.others.is_empty() && d.kind != .Undecided {
+                let notes: Vec<u64> = [d.note]
+                for o in d.others { notes.push(o.note) }
+                s.group = .Some(Group { notes, sel: range })
+                s.picked = .None
+                s.select = .Some(range)
+            }
+            let prev = s.cur.take()
+            let prev_ids: Vec<str> = match prev { .Some(v) => [x.clone() for x in v.lane_ids], .None => [] }
             let was_offer: u64 = match s.offer { .Some(v) => v.take, .None => 0 }
             s.cur = move cur
             s.offer = move offer
@@ -1589,7 +1676,7 @@ pub fn apply_event(mut s: State, move ev: IoEvent) {
             if viewing != 0 && now_offer == viewing && was_offer != viewing { s.b_on = true }
             let n = lane_count(s)
             if s.open.len() != n { s.open = [false for _ in 0..n] }
-            // Re-resolve lane-indexed state against previous lane ids so deletions/reorders never point at the wrong track.
+            // Re-resolve lane- and note-indexed state against previous take so deletions/reorders never point at the wrong track or note.
             if !prev_ids.is_empty() {
                 if s.recording.take() is .Some(rec) {
                     let found: Option<u64> = .None
@@ -1621,11 +1708,7 @@ pub fn apply_event(mut s: State, move ev: IoEvent) {
                 }
                 if s.select is .Some(sel) && sel.lane is .Some(sl) {
                     match remap_lane(s, prev_ids, sl) {
-                        .Some(nl) => {
-                            s.select = .Some(Select { lane: .Some(nl), ..sel })
-                            if s.picked is .Some(pk) && pk.lane == sl { s.picked = .Some(Picked { lane: nl, ..pk }) }
-                            if s.group is .Some(g) && g.sel.lane == .Some(sl) { s.group = .Some(Group { notes: [x for x in g.notes], sel: Select { lane: .Some(nl), ..g.sel } }) }
-                        },
+                        .Some(nl) => s.select = .Some(Select { lane: .Some(nl), ..sel }),
                         .None => {
                             s.select = .None
                             s.picked = .None
@@ -1654,8 +1737,6 @@ pub fn apply_event(mut s: State, move ev: IoEvent) {
                 }
                 if s.select is .Some(sel) && sel.lane is .Some(sl) && sl >= n {
                     s.select = .None
-                    s.picked = .None
-                    s.group = .None
                 }
                 if s.learn_target is .Some(tgt) && tgt.control.spec().scope == .Lane && tgt.lane >= n {
                     s.learn_target = .None
@@ -1663,6 +1744,56 @@ pub fn apply_event(mut s: State, move ev: IoEvent) {
                 if s.field is .Some(f) && f.sel.lane is .Some(fl) && fl >= n {
                     leave_field(mut s)
                 }
+            }
+            // Remap note-indexed selection (`s.picked`, `s.group`, and `s.pending`) by note identity.
+            if prev is .Some(pv) && s.cur is .Some(cv) {
+                if s.picked is .Some(pk) {
+                    if remap_lane(s, prev_ids, pk.lane) is .Some(nl)
+                        && remap_note(pv, cv, s.pending, pk.note) is .Some(nn)
+                        && nl < cv.lane_ids.len() && nn < cv.notes.len()
+                        && cv.notes[nn].lane == cv.lane_ids[nl]
+                    {
+                        s.picked = .Some(Picked { note: nn, lane: nl, at: pk.at })
+                    } else {
+                        s.picked = .None
+                    }
+                }
+                if s.group is .Some(g) {
+                    let new_sel: Option<Select> = match g.sel.lane {
+                        .Some(gl) => match remap_lane(s, prev_ids, gl) {
+                            .Some(nl) => .Some(Select { lane: .Some(nl), ..g.sel }),
+                            .None => .None,
+                        },
+                        .None => .Some(g.sel),
+                    }
+                    if new_sel is .Some(ns) {
+                        let mapped: Vec<u64> = []
+                        for old_n in g.notes {
+                            if remap_note(pv, cv, s.pending, old_n) is .Some(nn) && nn < cv.notes.len() {
+                                let lane_ok = match ns.lane {
+                                    .Some(nl) => nl < cv.lane_ids.len() && cv.notes[nn].lane == cv.lane_ids[nl],
+                                    .None => true,
+                                }
+                                if lane_ok && !mapped.contains(nn) { mapped.push(nn) }
+                            }
+                        }
+                        s.group = if mapped.is_empty() { .None } else { .Some(Group { notes: mapped, sel: ns }) }
+                    } else {
+                        s.group = .None
+                    }
+                }
+                if !s.pending.is_empty() {
+                    let next_pending: Vec<Pending> = []
+                    for p in s.pending {
+                        if remap_note(pv, cv, s.pending, p.note) is .Some(nn) {
+                            next_pending.push(Pending { seq: p.seq, note: nn, after: retake.song.note_copy(p.after) })
+                        }
+                    }
+                    s.pending = next_pending
+                }
+            } else {
+                s.picked = .None
+                s.group = .None
             }
             // Auto-arm a newly added track once its take arrives.
             if s.auto_arm_lane is .Some(want_id) && s.cur is .Some(v) {

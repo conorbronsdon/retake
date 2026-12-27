@@ -165,7 +165,7 @@ priv fn load_take_with(dir: str, take: u64, mix: retake.mixer.MixerState, move k
         }
     }
     kicks.sort()
-    for i in 0..blocks.len() { blocks[i].sort_by { a, b => (a.start * 48000.0).to_u64().cmp((b.start * 48000.0).to_u64()) } }
+    for i in 0..blocks.len() { sort_blocks(mut blocks[i]) }
 
     // Sections and tempo come from the take itself. An agent may be editing song.json now.
     let tempo: f32 = 120.0
@@ -704,6 +704,73 @@ priv fn job_cat(job: HandJob) -> u8 {
     }
 }
 
+priv fn lookup_snapshot(staged: Vec<(u64, str)>, texts: Map<u64, str>, seq: u64) -> Option<str> {
+    let i = staged.len()
+    while i > 0 {
+        i -= 1
+        if staged[i].0 == seq { return .Some(staged[i].1.clone()) }
+    }
+    texts.lookup(seq)
+}
+
+/// Builds a `HandFile` and stages `(seq, old_text)` snapshots for one batch.
+/// Restores resolve against snapshots staged earlier in the same batch before falling back to
+/// previously committed `texts`, while leaving `texts` untouched until `run_hand` succeeds.
+pub fn prepare_hand_batch(
+    initial_text: str,
+    move edits: Vec<HandEdit>,
+    move clips: Vec<ClipHand>,
+    move recordings: Vec<RecordHand>,
+    move tracks: Vec<TrackHand>,
+    move keep: Vec<u64>,
+    texts: Map<u64, str>,
+) -> (retake.song.HandFile, Vec<(u64, str)>) {
+    let now = initial_text.clone()
+    let file = retake.song.HandFile { edits: [], keep }
+    let saved: Vec<(u64, str)> = []
+    for h in move edits {
+        let HandEdit { seq, restores, edit } = move h
+        if restores is .Some(k) { edit.restore = lookup_snapshot(saved, texts, k) }
+        try {
+            let applied = retake.song.apply_edit(now, edit)?
+            saved.push((seq, applied.old.clone()))
+            now = applied.text.clone()
+        } catch { _ => {} }
+        file.edits.push(move edit)
+    }
+    for h in move clips {
+        let ClipHand { seq, restores, edit } = move h
+        if restores is .Some(k) { edit.restore = lookup_snapshot(saved, texts, k) }
+        try {
+            let applied = retake.song.apply_clips(now, edit)?
+            saved.push((seq, applied.old.clone()))
+            now = applied.text.clone()
+        } catch { _ => {} }
+        file.clips.push(move edit)
+    }
+    for h in move recordings {
+        let RecordHand { seq, restores, edit } = move h
+        if restores is .Some(k) { edit.restore = lookup_snapshot(saved, texts, k) }
+        try {
+            let applied = retake.song.apply_record(now, edit)?
+            saved.push((seq, applied.old.clone()))
+            now = applied.text.clone()
+        } catch { _ => {} }
+        file.recordings.push(move edit)
+    }
+    for h in move tracks {
+        let TrackHand { seq, restores, edit } = move h
+        if restores is .Some(k) { edit.restore = lookup_snapshot(saved, texts, k) }
+        try {
+            let applied = retake.song.apply_track(now, edit)?
+            saved.push((seq, applied.old.clone()))
+            now = applied.text.clone()
+        } catch { _ => {} }
+        file.tracks.push(move edit)
+    }
+    (file, saved)
+}
+
 priv fn flush_hand(
     dir: str,
     cat: u8,
@@ -725,48 +792,7 @@ priv fn flush_hand(
     try {
         now = retake.song.read_file_text(retake.song.song_path(retake.song.take_dir(dir, retake.song.current_take(dir)?)))?
     } catch { _ => {} }
-    let file = retake.song.HandFile { edits: [], keep }
-    let saved: Vec<(u64, str)> = []
-    for h in move edits {
-        let HandEdit { seq, restores, edit } = move h
-        if restores is .Some(k) { edit.restore = texts.lookup(k) }
-        try {
-            let applied = retake.song.apply_edit(now, edit)?
-            saved.push((seq, applied.old.clone()))
-            now = applied.text.clone()
-        } catch { _ => {} }
-        file.edits.push(move edit)
-    }
-    for h in move clips {
-        let ClipHand { seq, restores, edit } = move h
-        if restores is .Some(k) { edit.restore = texts.lookup(k) }
-        try {
-            let applied = retake.song.apply_clips(now, edit)?
-            saved.push((seq, applied.old.clone()))
-            now = applied.text.clone()
-        } catch { _ => {} }
-        file.clips.push(move edit)
-    }
-    for h in move recordings {
-        let RecordHand { seq, restores, edit } = move h
-        if restores is .Some(k) { edit.restore = texts.lookup(k) }
-        try {
-            let applied = retake.song.apply_record(now, edit)?
-            saved.push((seq, applied.old.clone()))
-            now = applied.text.clone()
-        } catch { _ => {} }
-        file.recordings.push(move edit)
-    }
-    for h in move tracks {
-        let TrackHand { seq, restores, edit } = move h
-        if restores is .Some(k) { edit.restore = texts.lookup(k) }
-        try {
-            let applied = retake.song.apply_track(now, edit)?
-            saved.push((seq, applied.old.clone()))
-            now = applied.text.clone()
-        } catch { _ => {} }
-        file.tracks.push(move edit)
-    }
+    let (file, saved) = prepare_hand_batch(now, move edits, move clips, move recordings, move tracks, move keep, texts)
     let error = run_hand(dir, file)
     if error.is_empty() {
         for pair in move saved { texts.insert(pair.0, pair.1) }

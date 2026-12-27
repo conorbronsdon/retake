@@ -791,3 +791,278 @@ test "settings On/Off buttons do not invert when clicking the already-selected o
     update(mut s, Msg.SetRecClick { on: false })
     assert !s.settings.midi_monitor && !s.settings.rec_click
 }
+
+test "prepare_hand_batch resolves same-batch undo snapshots across all job kinds without mutating texts" {
+    let song_json = "{\n  \"format\": 1,\n  \"name\": \"test\",\n  \"engine_version\": \"0.1.0\",\n  \"tempo\": 120,\n  \"beats_per_bar\": 4,\n  \"lanes\": [\n    {\"id\": \"bass\", \"name\": \"Bass\", \"sounds\": [\"sub\"]},\n    {\"id\": \"lead\", \"name\": \"Lead\", \"sounds\": [\"lead\"]}\n  ],\n  \"sections\": [{\"name\": \"a\", \"bars\": 4}],\n  \"patterns\": [\n    {\"name\": \"p_bass\", \"lane\": \"bass\", \"bars\": 1, \"notes\": [{\"at\": \"1.1.1\", \"len\": 2, \"pitch\": \"C2\"}]},\n    {\"name\": \"p_lead\", \"lane\": \"lead\", \"bars\": 1, \"notes\": [{\"at\": \"1.1.1\", \"len\": 2, \"pitch\": \"C4\"}]},\n    {\"name\": \"p_lead_unused\", \"lane\": \"lead\", \"bars\": 1, \"notes\": [{\"at\": \"1.3.1\", \"len\": 1, \"pitch\": \"G4\"}]}\n  ],\n  \"arrangement\": [\n    {\"pattern\": \"p_bass\", \"bar\": 1, \"bars\": 2},\n    {\"pattern\": \"p_lead\", \"bar\": 1, \"bars\": 2}\n  ]\n}\n"
+    let texts: Map<u64, str> = Map.new()
+
+    // 1. Track delete + undo in the same batch (undo has empty patterns/clips, relying on restore).
+    let lead_lane = retake.song.Lane { id: "lead", name: "Lead", sounds: ["lead"] }
+    let del_track = retake.song.TrackEdit { add: false, lane: retake.song.lane_copy(lead_lane), index: 1 }
+    let undo_track = retake.song.TrackEdit { add: true, lane: retake.song.lane_copy(lead_lane), index: 1 }
+    let (tf, tsaved) = prepare_hand_batch(
+        song_json.clone(),
+        [], [], [],
+        [
+            TrackHand { seq: 1, restores: .None, edit: del_track },
+            TrackHand { seq: 2, restores: .Some(1), edit: undo_track },
+        ],
+        [],
+        texts,
+    )
+    assert texts.lookup(1).is_none() && texts.lookup(2).is_none()
+    assert tsaved.len() == 2
+    assert tf.tracks.len() == 2 && tf.tracks[1].restore.is_some()
+    // Replaying both edits on song_json restores both placed (`p_lead`) and unplaced (`p_lead_unused`) patterns.
+    try {
+        let after_del = retake.song.apply_track(song_json.clone(), tf.tracks[0])?.text
+        assert !after_del.contains("p_lead_unused")
+        let after_undo = retake.song.apply_track(after_del, tf.tracks[1])?.text
+        assert after_undo.contains("p_lead") && after_undo.contains("p_lead_unused")
+        let parsed = retake.song.decode_json<retake.song.Song>("song.json", after_undo)?
+        assert parsed.lane_index("lead") == .Some(1) && parsed.pattern_index("p_lead_unused").is_some()
+    } catch { _ => assert false }
+
+    // 2. Same-batch Note edit + undo resolves staged snapshot.
+    let n0 = retake.song.Note { at: "1.1.1", len: 2.0, sound: .None, pitch: .Some("C2"), level: .None, from: .None, vowel: .None, shift: .None }
+    let n1 = retake.song.Note { at: "1.2.1", len: 2.0, sound: .None, pitch: .Some("C2"), level: .None, from: .None, vowel: .None, shift: .None, hand: .Some(true) }
+    let (ef, esaved) = prepare_hand_batch(
+        song_json.clone(),
+        [
+            HandEdit { seq: 10, restores: .None, edit: retake.song.NoteEdit { pattern: "p_bass", before: retake.song.note_copy(n0), after: retake.song.note_copy(n1) } },
+            HandEdit { seq: 11, restores: .Some(10), edit: retake.song.NoteEdit { pattern: "p_bass", before: retake.song.note_copy(n1), after: retake.song.note_copy(n0) } },
+        ],
+        [], [], [], [],
+        texts,
+    )
+    assert esaved.len() == 2 && ef.edits[1].restore.is_some() && texts.lookup(10).is_none()
+
+    // 3. Same-batch Clip edit + undo resolves staged snapshot.
+    let c0 = retake.song.ClipPlace { pattern: "p_bass", bar: 1, skip: 0, bars: 2 }
+    let c1 = retake.song.ClipPlace { pattern: "p_bass", bar: 2, skip: 0, bars: 2 }
+    let (cf, csaved) = prepare_hand_batch(
+        song_json.clone(),
+        [],
+        [
+            ClipHand { seq: 20, restores: .None, edit: retake.song.ClipEdit { removed: [retake.song.clip_copy(c0)], added: [retake.song.clip_copy(c1)] } },
+            ClipHand { seq: 21, restores: .Some(20), edit: retake.song.ClipEdit { removed: [retake.song.clip_copy(c1)], added: [retake.song.clip_copy(c0)] } },
+        ],
+        [], [], [],
+        texts,
+    )
+    assert csaved.len() == 2 && cf.clips[1].restore.is_some() && texts.lookup(20).is_none()
+
+    // 4. Same-batch Record + undo resolves staged snapshot, and committed `texts` still works as fallback.
+    let rec_pat = retake.song.Pattern { name: "rec_1", lane: "bass", bars: 1, swing: .None, notes: [retake.song.note_copy(n0)] }
+    let rec_clip = retake.song.ClipPlace { pattern: "rec_1", bar: 3, skip: 0, bars: 1 }
+    let (rf, rsaved) = prepare_hand_batch(
+        song_json.clone(),
+        [], [],
+        [
+            RecordHand { seq: 30, restores: .None, edit: retake.song.RecordEdit { pattern: retake.song.pattern_copy(rec_pat), clips: retake.song.ClipEdit { removed: [], added: [retake.song.clip_copy(rec_clip)] }, undo: false } },
+            RecordHand { seq: 31, restores: .Some(30), edit: retake.song.RecordEdit { pattern: retake.song.pattern_copy(rec_pat), clips: retake.song.ClipEdit { removed: [retake.song.clip_copy(rec_clip)], added: [] }, undo: true } },
+        ],
+        [], [],
+        texts,
+    )
+    assert rsaved.len() == 2 && rf.recordings[1].restore.is_some() && texts.lookup(30).is_none()
+
+    // Fallback to committed `texts` when restoring from an earlier already-succeeded batch.
+    texts.insert(99, song_json.clone())
+    let (fb, _) = prepare_hand_batch(
+        song_json.clone(),
+        [], [], [],
+        [TrackHand { seq: 100, restores: .Some(99), edit: retake.song.TrackEdit { add: true, lane: retake.song.lane_copy(lead_lane), index: 1 } }],
+        [],
+        texts,
+    )
+    assert fb.tracks[0].restore == .Some(song_json)
+}
+
+test "Takes remaps picked and group note indices by note identity when earlier track deletion shifts indices" {
+    let s = with_clips()
+    let b0 = retake.song.Note { at: "1.1.1", len: 2.0, sound: .None, pitch: .Some("C2"), level: .None, from: .None, vowel: .None, shift: .None }
+    let b1 = retake.song.Note { at: "1.3.1", len: 2.0, sound: .None, pitch: .Some("G2"), level: .None, from: .None, vowel: .None, shift: .None }
+    let k0 = retake.song.Note { at: "1.1.1", len: 1.0, sound: .None, pitch: .None, level: .None, from: .None, vowel: .None, shift: .None }
+    let k1 = retake.song.Note { at: "1.3.1", len: 1.0, sound: .None, pitch: .None, level: .None, from: .None, vowel: .None, shift: .None }
+
+    if s.cur is .Some(t) {
+        let prev = t.clone()
+        prev.lane_ids = ["bass", "kick"]
+        prev.lane_names = ["Bass", "Kick"]
+        prev.notes = [
+            NoteInfo { pattern: "p_bass", lane: "bass", sound: "bass", value: retake.song.note_copy(b0), swing: 0.0, total: 16.0 },
+            NoteInfo { pattern: "p_bass", lane: "bass", sound: "bass", value: retake.song.note_copy(b1), swing: 0.0, total: 16.0 },
+            NoteInfo { pattern: "p_kick", lane: "kick", sound: "kick", value: retake.song.note_copy(k0), swing: 0.0, total: 16.0 },
+            NoteInfo { pattern: "p_kick", lane: "kick", sound: "kick", value: retake.song.note_copy(k1), swing: 0.0, total: 16.0 },
+        ]
+        prev.blocks = [
+            [
+                Block { start: 0.0, len: 0.25, sound: "bass", source: "", at: "1.1.1", note: 0 },
+                Block { start: 0.5, len: 0.25, sound: "bass", source: "", at: "1.3.1", note: 1 },
+            ],
+            [
+                Block { start: 0.0, len: 0.25, sound: "kick", source: "", at: "1.1.1", note: 2 },
+                Block { start: 0.5, len: 0.25, sound: "kick", source: "", at: "1.3.1", note: 3 },
+            ],
+        ]
+        sort_blocks(mut prev.blocks[0])
+        sort_blocks(mut prev.blocks[1])
+        s.cur = .Some(prev)
+    }
+
+    // Pick note 3 (2nd kick note, at 0.5 s) and select it.
+    s.select = .Some(Select { start: 0.5, end: 0.75, lane: .Some(1) })
+    s.picked = .Some(Picked { note: 3, lane: 1, at: 0.5 })
+    s.group = .Some(Group { notes: [2, 3], sel: Select { start: 0.0, end: 0.75, lane: .Some(1) } })
+
+    // Delete earlier track "bass": "kick" moves to lane 0 and its notes shift from [2, 3] to [0, 1].
+    if s.cur is .Some(t) {
+        let shrunk = t.clone()
+        shrunk.lane_ids = ["kick"]
+        shrunk.lane_names = ["Kick"]
+        shrunk.notes = [
+            NoteInfo { pattern: "p_kick", lane: "kick", sound: "kick", value: retake.song.note_copy(k0), swing: 0.0, total: 16.0 },
+            NoteInfo { pattern: "p_kick", lane: "kick", sound: "kick", value: retake.song.note_copy(k1), swing: 0.0, total: 16.0 },
+        ]
+        shrunk.blocks = [[
+            Block { start: 0.0, len: 0.25, sound: "kick", source: "", at: "1.1.1", note: 0 },
+            Block { start: 0.5, len: 0.25, sound: "kick", source: "", at: "1.3.1", note: 1 },
+        ]]
+        sort_blocks(mut shrunk.blocks[0])
+        shrunk.clips = [shrunk.clips[1].clone()]
+        shrunk.info = [shrunk.info[1].clone()]
+        apply_event(mut s, .Takes { cur: .Some(shrunk), offer: .None, viewing: 0 })
+    }
+
+    assert s.picked is .Some(pk) && pk.lane == 0 && pk.note == 1
+    assert s.group is .Some(g) && g.sel.lane == .Some(0) && g.notes.len() == 2 && g.notes[0] == 0 && g.notes[1] == 1
+
+    // delete_picked must silence note 1 ("1.3.1"), never note 0 ("1.1.1").
+    s.out = []
+    delete_picked(mut s)
+    let deleted_at = ""
+    for a in s.out {
+        if a is .Io { cmd } && cmd is .Hand { edits } && !edits.is_empty() {
+            deleted_at = edits[0].edit.before.at.clone()
+        }
+    }
+    assert deleted_at == "1.3.1"
+
+    // Multi-lane group drops notes from deleted lanes and remaps surviving ones.
+    let s2 = with_clips()
+    if s2.cur is .Some(t) {
+        let prev = t.clone()
+        prev.lane_ids = ["bass", "kick"]
+        prev.lane_names = ["Bass", "Kick"]
+        prev.notes = [
+            NoteInfo { pattern: "p_bass", lane: "bass", sound: "bass", value: retake.song.note_copy(b0), swing: 0.0, total: 16.0 },
+            NoteInfo { pattern: "p_kick", lane: "kick", sound: "kick", value: retake.song.note_copy(k1), swing: 0.0, total: 16.0 },
+        ]
+        s2.cur = .Some(prev)
+    }
+    s2.select = .Some(Select { start: 0.0, end: 1.0, lane: .None })
+    s2.group = .Some(Group { notes: [0, 1], sel: Select { start: 0.0, end: 1.0, lane: .None } })
+    if s2.cur is .Some(t) {
+        let shrunk = t.clone()
+        shrunk.lane_ids = ["kick"]
+        shrunk.lane_names = ["Kick"]
+        shrunk.notes = [
+            NoteInfo { pattern: "p_kick", lane: "kick", sound: "kick", value: retake.song.note_copy(k1), swing: 0.0, total: 16.0 },
+        ]
+        shrunk.blocks = [shrunk.blocks[1].clone()]
+        shrunk.clips = [shrunk.clips[1].clone()]
+        shrunk.info = [shrunk.info[1].clone()]
+        apply_event(mut s2, .Takes { cur: .Some(shrunk), offer: .None, viewing: 0 })
+    }
+    assert s2.group is .Some(g2) && g2.sel.lane is .None && g2.notes.len() == 1 && g2.notes[0] == 0
+
+    // Unmatched note clears s.picked cleanly rather than pointing to a different note.
+    s2.select = .Some(Select { start: 0.5, end: 0.75, lane: .Some(0) })
+    s2.picked = .Some(Picked { note: 0, lane: 0, at: 0.5 })
+    if s2.cur is .Some(t) {
+        let replaced = t.clone()
+        replaced.notes = [
+            NoteInfo { pattern: "p_kick", lane: "kick", sound: "kick", value: retake.song.note_copy(k0), swing: 0.0, total: 16.0 },
+        ]
+        apply_event(mut s2, .Takes { cur: .Some(replaced), offer: .None, viewing: 0 })
+    }
+    assert s2.picked is .None
+}
+
+test "apply_cc_filter releases latched sustain when Learn or CC 64 mapping activates and resets newly mapped CCs" {
+    // 1. Pedal held down when MIDI Learn activates -> sustained-only voice releases, held finger voice keeps ringing.
+    let m = MonitorSynth.new()
+    let cf = CcFilter {}
+    let _ = m.handle(.Msg { msg: midi_note_on(60u8, 100u8) })
+    let _ = m.handle(.Msg { msg: midi_cc(64u8, 127u8) }) // sustain pedal down
+    let _ = m.handle(.Msg { msg: midi_note_off(60u8) })   // released key, sustained only by pedal
+    let _ = m.handle(.Msg { msg: midi_note_on(64u8, 100u8) }) // still held by finger
+
+    let buf: Vec<f32> = Vec.filled(128u64, 0.0f32)
+    assert m.render_live(mut buf.items.slice_mut(0, 128))
+
+    // Enable MIDI Learn: CC 64 is now blocked so pedal-up won't reach MonitorSynth.
+    apply_cc_filter(mut m, mut cf, CcFilter { learning: true }, 0u64)
+    assert cf.blocks(midi_cc(64u8, 0u8))
+
+    // Release the finger-held note too; because sustain was cleared, all voices must decay to silence.
+    let _ = m.handle(.Msg { msg: midi_note_off(64u8) })
+    let still_active = true
+    for _ in 0..800u64 {
+        still_active = m.render_live(mut buf.items.slice_mut(0, 128))
+        if !still_active { break }
+    }
+    assert !still_active
+
+    // After Learn ends, a new Note On + Note Off must NOT stay latched!
+    apply_cc_filter(mut m, mut cf, CcFilter { learning: false }, 0u64)
+    let _ = m.handle(.Msg { msg: midi_note_on(67u8, 100u8) })
+    let _ = m.handle(.Msg { msg: midi_note_off(67u8) })
+    let latched = true
+    for _ in 0..800u64 {
+        latched = m.render_live(mut buf.items.slice_mut(0, 128))
+        if !latched { break }
+    }
+    assert !latched
+
+    // 2. New mapping masking CC 64 on the active channel releases latched sustain, while another channel does not.
+    let m2 = MonitorSynth.new()
+    let cf2 = CcFilter {}
+    let _ = m2.handle(.Msg { msg: midi_note_on(60u8, 100u8) })
+    let _ = m2.handle(.Msg { msg: midi_cc(64u8, 127u8) })
+    let _ = m2.handle(.Msg { msg: midi_note_off(60u8) })
+    // Channel filter is ch 1; mapping CC 64 on ch 2 (index 1) should not release ch 1 sustain.
+    let map_ch2 = CcFilter {}
+    map_ch2.hi[1] = 1u64
+    apply_cc_filter(mut m2, mut cf2, map_ch2, 1u64)
+    for _ in 0..800u64 { let _ = m2.render_live(mut buf.items.slice_mut(0, 128)) }
+    assert m2.render_live(mut buf.items.slice_mut(0, 128))
+    // Now map CC 64 on ch 1 (index 0): sustain must release cleanly.
+    let map_ch1 = map_ch2
+    map_ch1.hi[0] = 1u64
+    apply_cc_filter(mut m2, mut cf2, map_ch1, 1u64)
+    let active2 = true
+    for _ in 0..800u64 {
+        active2 = m2.render_live(mut buf.items.slice_mut(0, 128))
+        if !active2 { break }
+    }
+    assert !active2
+
+    // 3. Newly mapping a continuous CC (CC 7 volume) resets muted synth volume back to neutral.
+    let m3 = MonitorSynth.new()
+    let cf3 = CcFilter {}
+    let _ = m3.handle(.Msg { msg: midi_cc(7u8, 0u8) })
+    let _ = m3.handle(.Msg { msg: midi_note_on(60u8, 100u8) })
+    for _ in 0..40u64 { let _ = m3.render_live(mut buf.items.slice_mut(0, 128)) }
+    let peak_muted: f32 = 0.0
+    for s in buf { peak_muted = std.f32.max(peak_muted, s.abs()) }
+    assert peak_muted < 0.005
+    let map_cc7 = CcFilter {}
+    map_cc7.lo[0] = 1u64 << 7
+    apply_cc_filter(mut m3, mut cf3, map_cc7, 0u64)
+    for _ in 0..40u64 { let _ = m3.render_live(mut buf.items.slice_mut(0, 128)) }
+    let peak_restored: f32 = 0.0
+    for s in buf { peak_restored = std.f32.max(peak_restored, s.abs()) }
+    assert peak_restored > 0.02
+}

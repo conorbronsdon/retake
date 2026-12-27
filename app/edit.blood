@@ -280,7 +280,7 @@ pub fn places(t: TakeView, lane: u64, note: u64) -> u64 {
 
 pub fn block_copy(b: Block) -> Block {
     Block {
-        start: b.start, len: b.len, sound: b.sound.clone(), source: b.source.clone(), at: b.at.clone(), note: b.note,
+        start: b.start, len: b.len, sound: b.sound.clone(), source: b.source.clone(), at: b.at.clone(), note: b.note, max_end: b.max_end,
         lines: [CurveLine { name: c.name.clone(), source: c.source.clone(), t: [x for x in c.t], v: [x for x in c.v] } for c in b.lines],
     }
 }
@@ -350,7 +350,7 @@ pub fn shown_blocks(s: State, t: TakeView, lane: u64) -> Option<Vec<Block>> {
             .Some(i) => if over[i].1.off != .Some(true) { out.push(reshaped(t, b, over[i].1)) },
         }
     }
-    out.sort_by { a, b => (a.start * 48000.0).to_u64().cmp((b.start * 48000.0).to_u64()) }
+    sort_blocks(mut out)
     .Some(out)
 }
 

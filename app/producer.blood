@@ -29,6 +29,49 @@ pub fn CcFilter.blocks(f: CcFilter, msg: MidiMsg) -> bool {
     if cc < 64 { (f.lo[ch] & (1u64 << cc)) != 0 } else { (f.hi[ch] & (1u64 << (cc - 64))) != 0 }
 }
 
+priv fn CcFilter.mapped_on_channel(f: CcFilter, cc: u64, ch: u64) -> bool {
+    if cc >= 120 || ch >= 16 { return false }
+    if cc < 64 { (f.lo[ch] & (1u64 << cc)) != 0 } else { (f.hi[ch] & (1u64 << (cc - 64))) != 0 }
+}
+
+/// True if `next` newly blocks `cc` (via `learning` or a channel mask) on any channel admitted by `ch_filter`.
+pub fn CcFilter.newly_blocks_cc(old: CcFilter, next: CcFilter, cc: u64, ch_filter: u64) -> bool {
+    if cc >= 120 { return false }
+    let start: u64 = if ch_filter > 0 && ch_filter <= 16 { ch_filter - 1 } else { 0 }
+    let stop: u64 = if ch_filter > 0 && ch_filter <= 16 { ch_filter } else { 16 }
+    for ch in start..stop {
+        let was = old.learning || old.mapped_on_channel(cc, ch)
+        let now = next.learning || next.mapped_on_channel(cc, ch)
+        if !was && now { return true }
+    }
+    false
+}
+
+/// True if a persistent mapping (excluding transient `learning` mode) newly masks `cc` on an admitted channel.
+pub fn CcFilter.newly_mapped_cc(old: CcFilter, next: CcFilter, cc: u64, ch_filter: u64) -> bool {
+    if cc >= 120 { return false }
+    let start: u64 = if ch_filter > 0 && ch_filter <= 16 { ch_filter - 1 } else { 0 }
+    let stop: u64 = if ch_filter > 0 && ch_filter <= 16 { ch_filter } else { 16 }
+    for ch in start..stop {
+        if !old.mapped_on_channel(cc, ch) && next.mapped_on_channel(cc, ch) { return true }
+    }
+    false
+}
+
+/// Installs an updated `CcFilter` and releases any synth controller state whose follow-up
+/// MIDI CC events will now be filtered out (notably latched CC 64 sustain).
+pub fn apply_cc_filter(mut synth: MonitorSynth, mut current: CcFilter, next: CcFilter, ch_filter: u64) {
+    if CcFilter.newly_blocks_cc(current, next, 64, ch_filter) {
+        synth.release_sustain()
+    }
+    for cc in [1u64, 7u64, 10u64, 11u64, 71u64, 74u64] {
+        if CcFilter.newly_mapped_cc(current, next, cc, ch_filter) {
+            synth.reset_cc(cc)
+        }
+    }
+    current = next
+}
+
 /// Shared with the window loop. Atomics only.
 pub struct Link {
     pub stop: std.sync.Atomic<bool>
@@ -146,13 +189,13 @@ pub fn produce(o: retake.audio.Output, controls: retake.mixer.Controls, link: Li
             continue
         }
         // Poll UI control commands (e.g. Panic), CC filter updates, and hardware MIDI directly on the audio thread!
-        while cc_filters.try_recv() is .Ok(cf) { cc_filter = cf }
+        let ch_filter = link.midi_channel.load(std.sync.Ordering.Acquire)
+        while cc_filters.try_recv() is .Ok(cf) { apply_cc_filter(mut synth, mut cc_filter, cf, ch_filter) }
         while midi_live.try_recv() is .Ok(ev) {
             if synth.handle(ev) is .Some(missing) { let _ = prep_urgent.try_send(missing) }
         }
         let armed = link.armed_lane.load(std.sync.Ordering.Acquire)
         let monitor = link.midi_monitor.load(std.sync.Ordering.Acquire)
-        let ch_filter = link.midi_channel.load(std.sync.Ordering.Acquire)
         let mn = MidiInput.poll_audio(mut midi_msgs.items.slice_mut(0, 64), mut midi_times.items.slice_mut(0, 64))
         if mn > 0 && armed != NO_ARMED && monitor {
             for mi in 0..mn {
