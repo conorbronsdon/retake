@@ -32,7 +32,8 @@ priv fn snap(mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>, controls: re
     for _ in 0..3u64 {
         w.invalidate()
         let kind = w.step_host_with(s, mut sh, draw)
-        while fit_triangles(mut s, sh.core.fb.tris.len()) {
+        for _ in 0..8u64 {
+            if !fit_triangles(mut s, sh.core.fb.tris.len()) { break }
             w.invalidate()
             kind = w.step_host_with(s, mut sh, draw)
         }
@@ -68,7 +69,7 @@ priv fn note_shots(mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>, contro
     needs { ui.WindowHost, std.sys.Stdio }
 {
     let .Some(t) = s.cur else { return }
-    if t.sections.len() < 2 || t.blocks.len() < 3 { return }
+    if t.sections.len() < 2 || t.blocks.len() < 4 { return }
     s.select = .None
     s.picked = .None
     s.span = Span { t0: t.sections[1].start, dur: t.bar_s() * 4.0 }
@@ -131,8 +132,11 @@ priv fn note_shots(mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>, contro
     }
     // Lock that note and one in the drum lane.
     let locked_view = t.clone()
-    locked_view.notes[t.blocks[lane][i].note].value.hand = .Some(true)
-    for b in t.blocks[3] { if b.note != NO_NOTE && b.start >= t.sections[1].start { locked_view.notes[b.note].value.hand = .Some(true)
+    let note_ix = t.blocks[lane][i].note
+    if note_ix != NO_NOTE && note_ix < locked_view.notes.len() {
+        locked_view.notes[note_ix].value.hand = .Some(true)
+    }
+    for b in t.blocks[3] { if b.note != NO_NOTE && b.note < locked_view.notes.len() && b.start >= t.sections[1].start { locked_view.notes[b.note].value.hand = .Some(true)
         break
     } }
     s.cur = .Some(locked_view)

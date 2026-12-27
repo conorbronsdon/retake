@@ -532,9 +532,9 @@ priv fn curve_list(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, lane:
                         .Down { button: _, clicks: _ } => .Send(Msg.CurveDown { lane, param: k, x: e.x, y: e.y }),
                         .Up { button: _ } | .Cancel => .Send(Msg.CurveUp { x: e.x }),
                         .Wheel { dx, dy, precise: _ } => if e.mods.ctrl || e.mods.opt || e.mods.cmd {
-                            .Send(Msg.Zoom { factor: std.f32.exp(dy * 0.01), frac: e.x / plot_w })
+                            .Send(Msg.Zoom { factor: std.f32.exp(dy * 0.01), frac: e.x / lay.time_w })
                         } else {
-                            .Send(Msg.Pan { frac: dx / plot_w })
+                            .Send(Msg.Pan { frac: dx / lay.time_w })
                         },
                         _ => .Pass,
                     }
@@ -707,13 +707,14 @@ priv fn unlock_button(mut v: ui.View<Msg>, p: Palette, x: f32, y: f32) {
 /// The 320 pt field at the selection. Enter sends, Esc discards.
 priv fn field_card(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, f: Field) {
     let span = shown_span(s)
+    let heights = strip_heights(s)
     let x = std.f32.clamp(lay.time_x + span.x(f.sel.start, lay.time_w), 16.0, std.f32.max(lay.main_w - 352.0, 16.0))
     let below: f32 = match f.sel.lane {
-        .Some(l) => lane_top(lay, strip_heights(s), l) + lay.row_h + 4.0 + if f.sel.param is .Some(_) { strip_heights(s)[l] } else { 0.0 },
+        .Some(l) => lane_top(lay, heights, l) + lay.row_h + 4.0 + if f.sel.param is .Some(_) && l < heights.len() { heights[l] } else { 0.0 },
         .None => 152.0,
     }
     // The field is 90 pt high. Without room below, it goes above the lane.
-    let above: f32 = match f.sel.lane { .Some(l) => lane_top(lay, strip_heights(s), l) - 94.0, .None => 4.0 }
+    let above: f32 = match f.sel.lane { .Some(l) => lane_top(lay, heights, l) - 94.0, .None => 4.0 }
     let y = if below + 90.0 > lay.body_h - lay.lower_h { std.f32.max(above, 4.0) } else { below }
     let at = v.style(ui.Style { pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } })
     v.col("mfat", ui.Box { w: .Fixed { pt: x + 336.0 }, style: at }) { mut v => field_box(mut v, s, p, f) }

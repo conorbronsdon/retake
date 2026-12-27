@@ -126,7 +126,7 @@ pub fn lower(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
                 opener(mut v, "master_fx", "Master FX", if ma { "On" } else { "" }, mn, 112.0, mh, ms, p, Msg.FxPage { master: true, page: 1 })
             }
             if s.fx_page == 0 && s.select is .Some(sel) && sel.lane is .Some(l) && s.cur is .Some(t) {
-                let bar = std.f32.floor(sel.start / t.bar_s()).to_u64() + 1
+                let bar = std.f32.floor(std.num.max(sel.start, 0.0) / t.bar_s()).to_u64() + 1
                 let source = if s.source.is_empty() { "" } else { s.source[0].at.clone() }
                 v.text("x", "${lane_name(s, l)}, bar ${bar}", text_st(mut v, 13.0, p.text))
                 if !source.is_empty() {
@@ -608,7 +608,7 @@ pub fn take_label(s: State, t: TakeItem) -> str {
     let what = if t.mark is .Some(id) && mark_index(s, id) is .Some(i) {
         if s.marks[i].state == .Rejected { "mark ${id} undone" } else { "mark ${id}" }
     } else if t.note.len() > 24 {
-        t.note[0..24].clone()
+        t.note[0..utf8_floor(t.note, 24)].clone()
     } else {
         t.note.clone()
     }

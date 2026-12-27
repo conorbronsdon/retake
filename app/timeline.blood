@@ -67,6 +67,7 @@ priv fn bars(mut v: ui.View<Msg>, p: Palette, t: TakeView, span: Span, w: f32) {
 
 /// Vertical lines on the beat grid, from `y0` to `y1`. Bars are stronger.
 pub fn grid_lines(mut tris: Vec<ui.engine.TriInst>, t: TakeView, span: Span, w: f32, y0: f32, y1: f32, weak: ui.Color, strong: ui.Color, join: f32 = 0.0) {
+    if t.sections.is_empty() || span.dur <= 0.0 || t.tempo <= 0.0 { return }
     let step = grid_step(t, span, w, 18.0)
     let step_s = step * t.beat_s()
     let bar = t.beats_per_bar.to_f32()
@@ -334,8 +335,9 @@ priv fn blocks(mut v: ui.View<Msg>, s: State, p: Palette, list: Vec<Block>, span
         let only = only_notes(s)
         let at: f32 = 0.0
         for i in lo..hi {
-            let x0 = std.num.max(span.x(list[i].start, w), at)
             let end = list[i].start + list[i].len
+            if end <= span.t0 { continue }
+            let x0 = std.num.max(span.x(list[i].start, w), at)
             let x1 = std.num.min(std.num.max(span.x(end, w) - 1.0, x0 + MIN_BLOCK_W), w)
             if x1 <= x0 { continue }
             space(mut v, i * 2, x0 - at)

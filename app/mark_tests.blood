@@ -219,3 +219,124 @@ test "a mark on a parameter stands on its curve while the lane is open" {
     s.open = [false, false]
     assert mark_boxes(s, lay.time_w)[0].curve is .None && noted(s, .None, 0).len() == 1
 }
+
+test "grid_lines guards empty sections, non-positive dur, and non-positive tempo" {
+    let s = with_marks([])
+    let .Some(t) = s.cur else { assert false
+        return }
+    let empty_sec = t.clone()
+    empty_sec.sections = []
+    let tris: Vec<ui.engine.TriInst> = []
+    grid_lines(mut tris, empty_sec, Span { t0: 0.0, dur: 4.0 }, 400.0, 0.0, 24.0, palette(true).muted, palette(true).text)
+    assert tris.is_empty()
+    grid_lines(mut tris, t, Span { t0: 0.0, dur: 0.0 }, 400.0, 0.0, 24.0, palette(true).muted, palette(true).text)
+    assert tris.is_empty()
+    let zero_tempo = t.clone()
+    zero_tempo.tempo = 0.0
+    grid_lines(mut tris, zero_tempo, Span { t0: 0.0, dur: 4.0 }, 400.0, 0.0, 24.0, palette(true).muted, palette(true).text)
+    assert tris.is_empty()
+}
+
+test "hold_step clamps held_ns on blur or non-monotonic timestamps" {
+    let h = Hold {}
+    let ev1 = hold_step(mut h, .Down { repeat: false }, 5000u64)
+    assert ev1 is .Pressed { at_ns: 5000u64 } && h.down
+    // EV_BLUR with t_ns == 0 must not underflow u64.
+    let ev2 = hold_step(mut h, .Blur, 0u64)
+    assert ev2 is .Released { at_ns: 0u64, held_ns: 0u64 } && !h.down
+    // Non-monotonic EV_KEY_UP (at_ns < since_ns) also clamps to 0.
+    let _ = hold_step(mut h, .Down { repeat: false }, 2000u64)
+    let ev3 = hold_step(mut h, .Up, 1500u64)
+    assert ev3 is .Released { at_ns: 1500u64, held_ns: 0u64 } && !h.down
+}
+
+test "utf8 truncation and capitalization never split multi-byte characters" {
+    assert utf8_floor("café", 4) == 3
+    assert utf8_floor("café", 5) == 5
+    assert utf8_floor("café", 3) == 3
+    assert utf8_floor("café", 0) == 0
+    assert utf8_floor("🎵", 3) == 0
+    assert utf8_floor("🎵", 4) == 4
+    assert utf8_first_end("") == 0
+    assert utf8_first_end("kick") == 1
+    assert utf8_first_end("école") == 2
+    assert utf8_first_end("é") == 2
+    assert utf8_first_end("🎵a") == 4
+    // w = 36.0 -> most = floor((36 - 12) / 6) = 4, which lands inside 'é' in "café" (5 bytes).
+    assert clip_label("bass café", "bass", 36.0) == "caf"
+    assert clip_label("bass café", "bass", 48.0) == "café"
+    assert clip_label("🎵", "", 30.0) == ""
+    assert title("") == ""
+    assert title("kick") == "Kick"
+    assert title("école") == "école"
+    assert title("é") == "é"
+    assert title("🎵bass") == "🎵bass"
+    // 23 ASCII bytes + 2-byte 'é' = 25 bytes; slicing at 24 would split 'é'.
+    let s = with_marks([])
+    let item = TakeItem { number: 2, note: "12345678901234567890123é", mark: .None, rendered: true, current: false }
+    assert take_label(s, item) == "Take 2, 12345678901234567890123"
+}
+
+test "zoom_at guards song_s <= 0.0 so dur never becomes zero" {
+    let z0 = zoom_at(Span { t0: 1.0, dur: 4.0 }, 0.5, 0.5, 0.0)
+    assert z0.t0 == 0.0 && z0.dur > 0.0
+    let z1 = zoom_at(Span { t0: 0.0, dur: 0.0 }, 0.5, 0.5, 0.0)
+    assert z1.t0 == 0.0 && z1.dur >= 0.5
+    let z2 = zoom_at(Span { t0: 2.0, dur: 3.0 }, 2.0, 0.25, -5.0)
+    assert z2.t0 == 0.0 && z2.dur > 0.0
+    assert !z0.x(0.0, 100.0).is_nan() && !z1.x(0.0, 100.0).is_nan()
+}
+
+test "visible keeps long notes overlapped by shorter notes" {
+    let blocks: Vec<Block> = [
+        Block { start: 0.0, len: 1.0, sound: "a", source: "", at: "" },
+        Block { start: 0.5, len: 4.5, sound: "long", source: "", at: "" },
+        Block { start: 1.2, len: 0.3, sound: "short", source: "", at: "" },
+        Block { start: 3.0, len: 1.0, sound: "mid", source: "", at: "" },
+        Block { start: 6.0, len: 1.0, sound: "late", source: "", at: "" },
+    ]
+    let (lo, hi) = visible(blocks, Span { t0: 2.0, dur: 2.0 })
+    assert lo == 1 && hi == 4
+    let (lo2, hi2) = visible(blocks, Span { t0: 5.1, dur: 0.5 })
+    assert lo2 == hi2
+    let empty: Vec<Block> = []
+    let (lo3, hi3) = visible(empty, Span { t0: 0.0, dur: 4.0 })
+    assert lo3 == 0 && hi3 == 0
+}
+
+test "field_card bounds-checks lane index and lower clamps negative sel.start" {
+    let s = with_curve([], true)
+    s.field = .Some(Field {
+        mark: .Ticket { n: 1 },
+        sel: Select { start: 0.5, end: 1.0, lane: .Some(5), param: .Some(ParamRange { param: 0, low: 100.0, high: 500.0, whole: false }) },
+        words: "test",
+    })
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    frame(mut w, mut sh, s)
+    s.field = .None
+    s.select = .Some(Select { start: -2.0, end: 1.0, lane: .Some(0) })
+    frame(mut w, mut sh, s)
+}
+
+test "curve_list wheel normalizes by time_w when drawer is open" {
+    let s = with_curve([], true)
+    s.win_w = 1000.0
+    s.drawer = true
+    s.span = Span { t0: 0.0, dur: 4.0 }
+    let lay = layout_of(s)
+    let wide = strip_width(lay, true)
+    let plot_w = std.f32.min(std.f32.max(wide - 201.0, 1.0), lay.time_w)
+    assert plot_w < lay.time_w
+    let w = ui.Scene.open<Msg>(64, 1000.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    frame(mut w, mut sh, s)
+    let row_y = 48.0 + lane_top(lay, strip_heights(s), 0) + lay.row_h + 22.0
+    let px = lay.time_x + plot_w * 0.5
+    let dx: f32 = 100.0
+    w.input_with(mut s, ui.Input.Wheel { x: px, y: row_y, dx, dy: 0.0, precise: true }, draw, on)
+    let expected = pan_by(Span { t0: 0.0, dur: 4.0 }, -dx / lay.time_w * 4.0, 4.0)
+    assert (s.span.t0 - expected.t0).abs() < 0.05
+}

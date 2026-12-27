@@ -21,7 +21,7 @@ pub fn hold_step(mut h: Hold, fact: KeyFact, at_ns: u64) -> HoldEvent {
         .Up | .Blur => {
             if !h.down { return .Ignored }
             h.down = false
-            .Released { at_ns, held_ns: at_ns - h.since_ns }
+            .Released { at_ns, held_ns: if at_ns > h.since_ns { at_ns - h.since_ns } else { 0 } }
         },
     }
 }

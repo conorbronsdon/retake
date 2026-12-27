@@ -106,6 +106,9 @@ pub fn Span.time(s: Span, x: f32, width: f32) -> f32 { s.t0 + x / width * s.dur 
 
 /// Scales the span by `factor` and keeps the time at `frac` of the width where it is.
 pub fn zoom_at(s: Span, factor: f32, frac: f32, song_s: f32) -> Span {
+    if song_s <= 0.0 {
+        return Span { t0: 0.0, dur: std.num.max(s.dur, 0.5) }
+    }
     let dur = std.num.clamp(s.dur * factor, std.num.min(0.5, song_s), song_s)
     let t = s.t0 + frac * s.dur
     Span { t0: std.num.clamp(t - frac * dur, 0.0, std.num.max(song_s - dur, 0.0)), dur }
@@ -116,16 +119,23 @@ pub fn pan_by(s: Span, seconds: f32, song_s: f32) -> Span {
 }
 
 /// Index range of the blocks that touch the span.
+/// `blocks` is sorted by `start` (not `start + len`), so `end` uses binary search on `start`
+/// and `lo` scans back over `0..end` so long notes overlapped by shorter ones are never dropped.
 pub fn visible(blocks: Vec<Block>, s: Span) -> (u64, u64) {
     let t1 = s.t0 + s.dur
-    let lo: u64 = 0
+    let lo_end: u64 = 0
     let hi = blocks.len()
-    while lo < hi {
-        let mid = (lo + hi) / 2
-        if blocks[mid].start + blocks[mid].len <= s.t0 { lo = mid + 1 } else { hi = mid }
+    while lo_end < hi {
+        let mid = (lo_end + hi) / 2
+        if blocks[mid].start < t1 { lo_end = mid + 1 } else { hi = mid }
     }
-    let end = lo
-    while end < blocks.len() && blocks[end].start < t1 { end = end + 1 }
+    let end = lo_end
+    let lo = end
+    let i = end
+    while i > 0 {
+        i -= 1
+        if blocks[i].start + blocks[i].len > s.t0 { lo = i }
+    }
     (lo, end)
 }
 
@@ -204,13 +214,34 @@ pub fn grid_step(t: TakeView, span: Span, w: f32, least: f32) -> f32 {
     bar * 32.0
 }
 
+/// Byte index <= `max_bytes` that lies on a UTF-8 character boundary.
+pub fn utf8_floor(s: str, max_bytes: u64) -> u64 {
+    let n = std.num.min(max_bytes, s.len())
+    while n > 0 && n < s.len() && (s.byte(n) & 0xC0u8) == 0x80u8 {
+        n -= 1
+    }
+    n
+}
+
+/// Byte index of the end of the first UTF-8 character in `s` (0 if empty).
+pub fn utf8_first_end(s: str) -> u64 {
+    if s.is_empty() { return 0 }
+    let n: u64 = 1
+    while n < s.len() && (s.byte(n) & 0xC0u8) == 0x80u8 {
+        n += 1
+    }
+    n
+}
+
 /// The name on a clip, cut to `w` points. The lane is known, so its name goes.
 pub fn clip_label(pattern: str, lane: str, w: f32) -> str {
     let name = if pattern.starts_with("${lane} ") { pattern[lane.len() + 1..pattern.len()].clone() } else { pattern.clone() }
     let most = std.f32.floor(std.num.max(w - 12.0, 0.0) / 6.0).to_u64()
     if name.len() <= most { return name }
     if most < 3 { return "" }
-    name[0..most].clone()
+    let cut = utf8_floor(name, most)
+    if cut == 0 { return "" }
+    name[0..cut].clone()
 }
 
 pub fn clock_text(s: f32) -> str {
@@ -221,6 +252,8 @@ pub fn clock_text(s: f32) -> str {
 /// "kick" -> "Kick".
 pub fn title(s: str) -> str {
     if s.is_empty() { return "" }
+    let end = utf8_first_end(s)
+    if end > 1 { return s.clone() }
     "${std.text.ascii_upper_str(s[0..1].clone())}${s[1..s.len()].clone()}"
 }
 
