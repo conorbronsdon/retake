@@ -42,132 +42,147 @@ const LOOP = 6.857142857; // four bars at 140 BPM
 const LEAD = 0.5;         // the files start this much before the first bar
 
 // ---- the story of one mark ----
-const FROM = 0.235 * LOOP, LONG = 0.275 * LOOP; // the clip shows this part of the loop
-const flow = $("#flow"), clip = $("#clip"), box = $("#boxbadge"), said = $("#said"), doing = $("#doing");
-const pointer = $("#pointer"), head = $("#head"), status = $("#status");
-const steps = all(".steps li"), words = all(".notes i"), lines = all(".diff code > *");
-const WORDS = said.textContent;
+const LEFT = 23.5, RIGHT = 51; // the zoomed timeline shows this part of the loop, in percent
+const daw = $("#daw"), ask = $("#ask"), card = $("#card"), said = $("#said"), doing = $("#doing");
+const pointer = $("#pointer"), head = $("#head"), clock = $("#clock"), status = $("#status");
+const steps = all(".steps li"), notes = all(".daw .notes i"), lines = all(".daw .diff code > *");
+const badges = [$("#boxbadge"), $("#cardbadge")];
+const WORDS = $("strong", card).textContent;
 const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
 let run = 0; // a new number stops the story that plays
+
+const sign = (text) => badges.forEach((badge) => (badge.textContent = text));
 
 function step(n) { // 1 to 4; 0 is before the story and 5 after it
   steps.forEach((li, i) => {
     li.classList.toggle("now", i + 1 === n);
     li.classList.toggle("later", i + 1 > n);
   });
-  $(".said").classList.toggle("now", n === 2);
-  $(".said").classList.toggle("later", n < 2);
-  $(".work").classList.toggle("now", n === 3);
-  $(".work").classList.toggle("later", n < 3);
 }
 function shape(old) {
-  clip.classList.toggle("was", old);
+  daw.classList.toggle("was", old);
   $("#take").textContent = old ? "Take 9" : "Take 10";
+}
+function hidePointer() {
+  pointer.setAttribute("class", "pointer");
+  pointer.style.cssText = "";
 }
 function start() {
   step(0);
   shape(true);
-  clip.classList.add("unmarked");
-  clip.classList.remove("drag", "busy");
-  pointer.setAttribute("class", "pointer");
-  pointer.style.cssText = "";
-  said.textContent = "What bothers you?";
-  said.className = "empty";
-  doing.textContent = "";
+  daw.classList.add("unmarked");
+  daw.classList.remove("drag", "busy", "zoom");
+  hidePointer();
+  ask.classList.remove("open");
+  card.classList.add("none");
   for (const line of lines) line.classList.add("soon");
 }
 function end() {
   step(5);
   shape(false);
-  clip.classList.remove("unmarked", "drag", "busy");
-  pointer.setAttribute("class", "pointer");
-  box.textContent = "✓";
-  said.textContent = WORDS;
-  said.className = "";
+  daw.classList.remove("unmarked", "drag", "busy");
+  hidePointer();
+  ask.classList.remove("open");
+  card.classList.remove("none");
+  sign("✓");
   doing.textContent = "Take 10 is ready";
   for (const line of lines) line.classList.remove("soon");
 }
 
-// The line passes the clip, and each word lights up in its turn.
+// The line passes over the tracks, and each note lights up in its turn.
 let sweep = 0;
-function pass() {
-  const me = ++sweep, from = performance.now();
-  const spans = words.map((word) => {
-    const css = getComputedStyle(word), old = clip.classList.contains("was") ? 0 : 1;
-    const left = parseFloat(css.getPropertyValue(`--l${old}`));
-    return [left, left + parseFloat(css.getPropertyValue(`--w${old}`))];
+function pass(from, to, ms) {
+  const me = ++sweep, begin = performance.now(), old = daw.classList.contains("was") ? 0 : 1;
+  const spans = notes.map((note) => {
+    const get = (name, own) => parseFloat(note.style.getPropertyValue(own) || note.style.getPropertyValue(name));
+    const left = get("left", `--l${old}`);
+    return [left, left + get("width", `--w${old}`)];
   });
   head.style.opacity = 1;
   return new Promise((done) => {
     const frame = () => {
-      const at = me === sweep ? (performance.now() - from) / (LONG * 1000) * 100 : 101;
-      if (at > 100) {
-        if (me === sweep) { head.style.opacity = 0; for (const word of words) word.classList.remove("on"); }
-        done();
-        return;
-      }
+      if (me !== sweep) { done(); return; }
+      const at = from + (performance.now() - begin) / ms * (to - from);
+      if (at >= to) { dark(); done(); return; }
       head.style.left = `${at}%`;
-      words.forEach((word, i) => word.classList.toggle("on", at >= spans[i][0] && at < spans[i][1]));
+      clock.textContent = `${5 + Math.floor(at / 25)}.${1 + Math.floor(at / 6.25) % 4}`;
+      notes.forEach((note, i) => note.classList.toggle("on", at >= spans[i][0] && at < spans[i][1]));
       requestAnimationFrame(frame);
     };
     requestAnimationFrame(frame);
   });
 }
+function dark() {
+  sweep++;
+  head.style.opacity = 0;
+  for (const note of notes) note.classList.remove("on");
+}
 
 async function story() {
   const me = ++run;
   const wait = (ms) => new Promise((go, stop) => setTimeout(() => (me === run ? go() : stop(story)), ms));
+  // The place of the voice track inside the tracks, in points.
+  const voiceTop = () => $(".lane.voice").offsetTop, voiceEnd = () => voiceTop() + $(".lane.voice").offsetHeight;
   try {
     stopVoice();
     start();
-    await wait(500);
-    pass();
-    await wait(LONG * 1000 + 200);
+    await wait(600);
+    pass(0, 54, 2900);
+    await wait(3000);
 
     step(1);
+    void pointer.getBoundingClientRect();
     pointer.classList.add("move");
-    pointer.style.cssText = "left: 4.2%; top: 3.1rem";
+    pointer.style.cssText = `left: 24.5%; top: ${voiceTop() + 8}px`;
     await wait(950);
     pointer.classList.replace("move", "pull");
-    pointer.style.cssText = "left: 96.2%; top: calc(100% - 1rem)";
-    clip.classList.add("drag");
-    void clip.offsetWidth;
-    clip.classList.remove("unmarked");
-    await wait(1200);
-    clip.classList.remove("drag");
-    box.textContent = "1";
-    await wait(600);
+    pointer.style.cssText = `left: 50%; top: ${voiceEnd() - 6}px`;
+    sign("1");
+    daw.classList.add("drag");
+    void daw.offsetWidth;
+    daw.classList.remove("unmarked");
+    await wait(1000);
+    daw.classList.remove("drag");
+    await wait(450);
+    pointer.style.opacity = 0;
+    daw.classList.add("zoom");
+    await wait(1100);
 
     step(2);
-    pointer.style.opacity = 0;
-    said.className = "typing";
     said.textContent = "";
-    for (const letter of WORDS) { said.textContent += letter; await wait(letter === " " ? 90 : 55); }
+    ask.style.top = `${voiceEnd() - 18}px`;
+    ask.classList.add("open");
     await wait(500);
+    for (const letter of WORDS) { said.textContent += letter; await wait(letter === " " ? 90 : 55); }
+    await wait(450);
     $("#enter").classList.add("hit");
-    await wait(220);
+    await wait(260);
     $("#enter").classList.remove("hit");
-    said.className = "";
-    await wait(250);
+    ask.classList.remove("open");
 
     step(3);
-    clip.classList.add("busy");
-    box.textContent = "…";
+    sign("…");
     doing.textContent = "Reads the notes and the code";
-    await wait(1300);
+    daw.classList.add("busy");
+    card.classList.remove("none");
+    (async () => { while (me === run && daw.classList.contains("busy")) await pass(LEFT, RIGHT, LOOP * 10 * (RIGHT - LEFT)); })();
+    await wait(1400);
     doing.textContent = "Rewrites the singer";
-    for (const line of lines) { line.classList.remove("soon"); await wait(380); }
+    for (const line of lines) { line.classList.remove("soon"); await wait(420); }
     doing.textContent = "Builds and checks the song";
     await wait(1300);
 
     step(4);
     doing.textContent = "Take 10 is ready";
-    clip.classList.remove("busy");
-    box.textContent = "✓";
+    daw.classList.remove("busy");
+    dark();
+    sign("✓");
     shape(false);
     await wait(1300);
-    await pass();
-    await wait(300);
+    await pass(LEFT, RIGHT, LOOP * 10 * (RIGHT - LEFT));
+    await wait(700);
+    daw.classList.remove("zoom");
+    await wait(1100);
     end();
   } catch (stopped) {
     if (stopped !== story) throw stopped;
@@ -182,12 +197,12 @@ if (!calm) {
     seen.disconnect();
     story();
   }, { threshold: 0.6 });
-  seen.observe(clip);
+  seen.observe($("#lanes"));
 } else {
   $("#again").hidden = true;
 }
 $("#again").addEventListener("click", () => {
-  clip.scrollIntoView({ block: "center" });
+  daw.scrollIntoView({ block: "center" });
   story();
 });
 
@@ -196,17 +211,16 @@ let voice, voices, sounding;
 function stopVoice() {
   sounding?.stop();
   sounding = undefined;
-  sweep++;
-  head.style.opacity = 0;
-  for (const word of words) word.classList.remove("on");
+  dark();
   for (const b of all("[data-hear]")) b.classList.remove("on");
 }
 for (const b of all("[data-hear]")) b.addEventListener("click", async () => {
   const again = b.classList.contains("on");
   stopVoice();
   if (again) return;
-  const me = ++run;
+  const me = ++run, near = daw.classList.contains("zoom");
   end();
+  daw.classList.add("zoom");
   shape(b.dataset.hear === "before");
   b.classList.add("on");
   status.textContent = "";
@@ -219,12 +233,15 @@ for (const b of all("[data-hear]")) b.addEventListener("click", async () => {
       if (!file.ok) throw new Error(name);
       return [name, await voice.decodeAudioData(await file.arrayBuffer())];
     })));
+    // The words come into view first, then they sound.
+    if (!near && !calm) await new Promise((go) => setTimeout(go, 800));
     if (me !== run || !b.classList.contains("on")) return;
+    const long = LOOP * (RIGHT - LEFT) / 100;
     const source = new AudioBufferSourceNode(voice, { buffer: voices[b.dataset.hear] });
     source.connect(voice.destination);
-    source.start(0, LEAD + FROM, LONG);
+    source.start(0, LEAD + LOOP * LEFT / 100, long);
     sounding = source;
-    await pass();
+    await pass(LEFT, RIGHT, long * 1000);
     if (sounding === source) stopVoice();
   } catch {
     voices = undefined;
