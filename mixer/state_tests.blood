@@ -3,7 +3,7 @@ namespace retake.mixer
 fn ids() -> Vec<str> { ["kick", "bass"] }
 
 test "the table holds every PRD control with its range, off state and screen place" {
-    assert controls().len() == 17
+    assert controls().len() == CONTROL_COUNT
     let level = Control.Level.spec()
     assert level.min == -48.0 && level.max == 12.0 && level.always
     assert level.off == Option.Some(OFF_DB)

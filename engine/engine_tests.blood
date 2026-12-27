@@ -253,3 +253,14 @@ test "curves are written with the line of their trace call, pitch and level firs
         assert retake.song.load_curves("s/none")?.curves.is_empty()
     }
 }
+
+test "zero-release and zero-attack ADSR never produce NaN" {
+    let e = Adsr { attack: 0.01, decay: 0.1, sustain: 0.7, release: 0.0 }
+    let at_gate = e.at(0.5, 0.5)
+    let after = e.at(0.51, 0.5)
+    assert std.f64.is_finite(at_gate) && at_gate == 0.0
+    assert std.f64.is_finite(after) && after == 0.0
+    let e0 = Adsr { attack: 0.0, decay: 0.1, sustain: 0.7, release: 0.0 }
+    assert std.f64.is_finite(e0.at(0.0, 0.2)) && e0.at(0.0, 0.2) == 1.0
+    assert std.f64.is_finite(e0.at(0.2, 0.2)) && e0.at(0.2, 0.2) == 0.0
+}

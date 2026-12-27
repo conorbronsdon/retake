@@ -48,6 +48,34 @@ On Linux and Windows, use `Ctrl` where this page says `Cmd`. To zoom, hold `Ctrl
 - Or drag to select a part, or click a note. Then tap `M` or click the Mark button. A drag alone makes no mark.
 - Press `Esc` to discard the open mark. Press `Esc` again to clear the selection.
 
+## Mix with effects
+
+Click a lane name, then its **FX** button at the bottom of the window. Click **Master FX** to open the full stereo rack. Choose **‹ Mix** to return to the faders. Click a power switch to enable an insert.
+
+In the master rack, drag a knob vertically, hold Shift for fine changes, use the arrow keys or click the number to type. Double-click a knob to reset its value. Drag an EQ point horizontally for frequency and vertically for gain. One undo restores both. Select a band by number to edit overlapping points.
+
+The curves preview the filter and dynamics settings, including while bypassed. The dynamics plots show steady-state response before automatic makeup. The top strip shows live playback loudness, output sample peak and limiter gain reduction.
+
+Press Play to see the stereo output spectrum behind the EQ. The spectrum covers −84 to 0 dBFS, independently of the EQ gain scale. Cyan marks signal level, including the compressor detector or external key and the limiter input. The amber trace at the top of each dynamics graph shows roughly three seconds of gain reduction, with the newest reading on the right. The compressor reading is before makeup. OTT shows each band's boost or cut at the current depth before makeup. Finish shows input, clipper reduction and output. Reverb shows send and return levels.
+
+The order is **EQ → OTT → Comp**. The master inserts process the combined signal, including effects returns, before the final limiter. All three inserts start off. Playback and WAV export use the same settings.
+
+- **EQ 1–2** and **EQ 3–4** share one switch. Each band has gain, frequency, Q and a choice of low shelf, bell or high shelf. Set gain to zero to bypass one band.
+- **OTT** splits at 120 Hz and 2.5 kHz. Depth blends in compression, Time scales attack and release, and Up and Down control how strongly the processor lifts quiet sounds and restrains loud ones.
+- **Comp** uses stereo-linked detection and automatic makeup with **Key** set to **Self**. To duck the bass when the kick hits, open Bass FX, turn on Comp and set Key to Kick. Type the lane name or its number, starting at 1. The source follows lane order and is tapped before effects, mute and fader. External keys disable makeup. Key HP filters only the detector.
+- **Master FX → Reverb** blends the existing room into a stereo plate. Raise **Space** on a lane to send it to the shared return. Reverb sets decay in seconds. Damp darkens the plate tail. Plate at 0% retains the original room sound.
+
+### Master FX → Finish
+
+Switch **Finish** on to process the stereo mix after compression. It starts bypassed. The safety limiter and its shared **Ceiling** control stay active even when Finish is off.
+
+- **Low cut** removes rumble from both channels. **Tilt** brightens the mix at positive values and warms it at negative values.
+- **Mono bass** filters low frequencies out of the stereo difference signal. **Width** adjusts that signal across the remaining spectrum. Use 100% for the original width or 0% to check the mono mix.
+- **Push** adds gain before **Soft clip**. At 0% the clipper is bypassed. Increasing it rounds peaks progressively earlier, reaching a knee near −6 dBFS at 100%. Both channels share the same gain reduction.
+- **Trim** adjusts the level after clipping. Match loudness with the bypassed mix before comparing.
+
+The dynamics, four-band EQ and plate algorithms are adapted from FableSynth's `src/engine/ott-worklet.js` (AGPL-3.0). Retake uses its own control smoothing and shared reverb send.
+
 ## Set the scope of a mark
 
 The card of a mark shows how your agent understood it, and the scope of the change. Click the scope to choose "Only here", "This sound everywhere" or "The whole song".

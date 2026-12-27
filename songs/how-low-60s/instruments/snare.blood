@@ -7,6 +7,7 @@ const SNARE_GAIN: f32 = 0.36
 pub fn snare(t: retake.engine.Trigger) -> retake.engine.Sound {
     let e = start(t, 0.55, SNARE_GAIN)
     bigsnare(mut e, 0.0, 1.0)
+    snap(mut e, 0.41)
     finish(move e)
 }
 
@@ -14,7 +15,9 @@ pub fn snare(t: retake.engine.Trigger) -> retake.engine.Sound {
 pub fn crack(t: retake.engine.Trigger) -> retake.engine.Sound {
     let e = start(t, 0.4, SNARE_GAIN)
     crack_hit(mut e, 0.0, 1.0)
-    finish(move e)
+    snap(mut e, 0.34)
+    let shell = retake.instruments.drumx.snare(t, retake.instruments.drumx.snare_tight_funk())
+    layer(finish(move e), shell, 0.84, 0.40)
 }
 
 /// The garage snare behind a high pass. The note's pitch is the filter frequency.
@@ -29,7 +32,7 @@ pub fn crack_far(t: retake.engine.Trigger) -> retake.engine.Sound {
 /// The soft snare of the intro.
 pub fn snare_soft(t: retake.engine.Trigger) -> retake.engine.Sound {
     let e = start(t, 0.4, SNARE_GAIN)
-    hit(mut e, Snare { f: 230.0, nd: 0.05, g: 0.36, bright: 3000.0, drive: 1.0 }, 0.0, 1.0)
+    hit(mut e, Snare { f: 224.0, tone: 0.67, nd: 0.043, g: 0.38, bright: 3000.0, drive: 1.0 }, 0.0, 1.0)
     finish(move e)
 }
 
@@ -50,7 +53,8 @@ pub fn rim(t: retake.engine.Trigger) -> retake.engine.Sound {
 pub fn clap(t: retake.engine.Trigger) -> retake.engine.Sound {
     let e = start(t, 0.3, SNARE_GAIN)
     claps(mut e, 0.0, 1.0, true)
-    finish(move e)
+    let hands = retake.instruments.drumx.clap(t, retake.instruments.drumx.clap_studio())
+    layer(finish(move e), hands, 0.55, 0.42)
 }
 
 pub fn tom(t: retake.engine.Trigger) -> retake.engine.Sound {
@@ -66,6 +70,7 @@ fn hit(mut e: Eng, k: Snare, t: f32, vel: f32) {
     let i0 = at(t)
     let n = at(std.f32.min(k.gate, k.nd * 7.0))
     let p: f32 = 0.0
+    let ring: f32 = 0.0
     let a = Svf {}
     let b = Svf {}
     let g = svg(k.bright)
@@ -73,7 +78,10 @@ fn hit(mut e: Eng, k: Snare, t: f32, vel: f32) {
         let x = i.to_f32() / SR
         let f = k.f * (1.0 + 0.9 * std.f32.exp(-x / 0.012))
         p = wrap1(p + f / SR)
-        let tone = (std.f32.sin(TAU * p) + 0.5 * std.f32.sin(TAU * p * 1.0 * 1.83)) * std.f32.exp(-x / k.td) * k.tone
+        // The shell mode must keep its own phase across each wrap of the head.
+        ring = wrap1(ring + 1.83 * f / SR)
+        let shell = 0.54 * std.f32.sin(TAU * ring) * std.f32.exp(-x / 0.041)
+        let tone = (std.f32.sin(TAU * p) + shell) * std.f32.exp(-x / k.td) * k.tone
         a.tick(rnd(mut e.seed), g, 0.9)
         b.tick(rnd(mut e.seed), g, 0.9)
         let en = std.f32.exp(-x / k.nd) * k.noise
@@ -104,17 +112,26 @@ fn claps(mut e: Eng, t: f32, vel: f32, draw: bool) {
     }
 }
 
-/// Five layers: a 200 Hz body, a crack, a long bright tail, a clap, and a metal ring.
+// Accentuate the stick and first few cycles of the shell, then tuck the wires back.
+fn snap(mut e: Eng, amount: f32) {
+    for i in 0..e.snd.frames() {
+        let x = i.to_f32() / SR
+        let gain = 1.0 + amount * (1.0 - ss(0.008, 0.035, x)) - 0.14 * ss(0.042, 0.102, x)
+        for c in 0..2u64 { e.snd.samples[i * 2 + c] *= gain }
+    }
+}
+
+/// Five layers: a 200 Hz body, a crack, a short wire tail, a clap, and a metal ring.
 fn bigsnare(mut e: Eng, t: f32, vel: f32) {
-    hit(mut e, Snare { f: 196.0, tone: 1.0, td: 0.055, noise: 0.45, nd: 0.05, bright: 2600.0, drive: 1.2, g: 0.66, rv: 0.08 }, t, vel)
-    tone(mut e, Patch { wave: 5, ftype: 1, cut: 1900.0, q: 0.8, d: 0.045, s: 0.0, a: 0.0003, g: 0.50, rv: 0.20 }, t, 60.0, 0.12, vel)
-    tone(mut e, Patch { wave: 5, uni: 2, wide: 1.0, ftype: 2, cut: 4300.0, d: 0.10, s: 0.0, a: 0.0006, g: 0.46, rv: 0.40 }, t, 60.0, 0.5, vel)
-    claps(mut e, t + 0.004, vel * 0.55, false)
+    hit(mut e, Snare { f: 196.0, tone: 1.16, td: 0.060, noise: 0.45, nd: 0.05, bright: 2600.0, drive: 1.2, g: 0.66, rv: 0.08 }, t, vel)
+    tone(mut e, Patch { wave: 5, ftype: 1, cut: 2150.0, q: 0.92, d: 0.026, s: 0.0, a: 0.0003, g: 0.50, rv: 0.20 }, t, 60.0, 0.12, vel)
+    tone(mut e, Patch { wave: 5, uni: 2, wide: 1.0, ftype: 2, cut: 3700.0, d: 0.061, s: 0.0, a: 0.0006, g: 0.46, rv: 0.40 }, t, 60.0, 0.5, vel)
+    claps(mut e, t + 0.004, vel * 0.68, false)
     for m in [83.3f32, 90.7, 97.2] { tone(mut e, Patch { wave: 0, d: 0.05, s: 0.0, a: 0.0004, g: 0.075, rv: 0.3 }, t, m, 0.12, vel) }
 }
 
 /// Garage snare: short, high, dry.
 fn crack_hit(mut e: Eng, t: f32, vel: f32) {
-    hit(mut e, Snare { f: 245.0, td: 0.04, nd: 0.055, noise: 0.7, bright: 3900.0, drive: 1.1, g: 0.58, rv: 0.10 }, t, vel)
+    hit(mut e, Snare { f: 232.0, tone: 0.71, td: 0.042, nd: 0.043, noise: 0.7, bright: 3900.0, drive: 1.1, g: 0.58, rv: 0.10 }, t, vel)
     claps(mut e, t + 0.006, vel * 0.5, false)
 }

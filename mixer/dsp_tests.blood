@@ -106,7 +106,8 @@ test "drive keeps a -12 dBFS peak and squashes above it; punch sharpens or softe
     let quiet = render(sine(4800, 1000.0, 0.25), [(.Drive, 100.0)], 0)
     assert (peak(quiet.view_of(), 0, 0, 4800) - 0.25).abs() < 0.001
     let loud = render(sine(4800, 1000.0, 0.8), [(.Drive, 100.0)], 0)
-    assert peak(loud.view_of(), 0, 0, 4800) < 0.26
+    // Band-limited tanh(9.6 * sin(1 kHz)) has ~9% Gibbs overshoot above its 0.251 plateau (~0.275).
+    assert peak(loud.view_of(), 0, 0, 4800) > 0.24 && peak(loud.view_of(), 0, 0, 4800) < 0.28
     let sharp = render(sine(24000, 1000.0, 0.2), [(.Punch, 100.0)], 0)
     let soft = render(sine(24000, 1000.0, 0.2), [(.Punch, -100.0)], 0)
     assert peak(sharp.view_of(), 0, 0, 480) > 0.3
@@ -378,5 +379,118 @@ test "a second thread moves controls while audio runs" {
         }
         assert c.position() == 46080
         assert c.get(0, .Level) == -19.0
+    }
+}
+
+/// 4-term Blackman-Harris windowed FFT spur measurement in true dBFS.
+/// Excludes only the fundamental bin neighborhood (f0 +- guard_hz).
+fn bh_max_spur_dbfs(sig: [f32], f0: f64, guard_hz: f64) -> f64 {
+    let n = sig.len()
+    let re = Vec.filled<f64>(n, 0.0)
+    let im = Vec.filled<f64>(n, 0.0)
+    for i in 0..n {
+        let ph = 6.283185307179586 * i.to_f64() / n.to_f64()
+        let w = 0.35875 - 0.48829 * std.f64.cos(ph) + 0.14128 * std.f64.cos(2.0 * ph) - 0.01168 * std.f64.cos(3.0 * ph)
+        re[i] = sig[i].to_f64() * w
+    }
+    let j: u64 = 0
+    for i in 1..n {
+        let bit = n >> 1
+        while (j & bit) != 0 { j = j ^ bit; bit = bit >> 1 }
+        j = j ^ bit
+        if i < j {
+            let tr = re[i]; re[i] = re[j]; re[j] = tr
+        }
+    }
+    let len: u64 = 2
+    while len <= n {
+        let ang = -6.283185307179586 / len.to_f64()
+        let wr = std.f64.cos(ang)
+        let wi = std.f64.sin(ang)
+        let half = len >> 1
+        let i: u64 = 0
+        while i < n {
+            let cr: f64 = 1.0
+            let ci: f64 = 0.0
+            for k in 0..half {
+                let a = i + k
+                let b = a + half
+                let ur = re[a]; let ui = im[a]
+                let xr = re[b]; let xi = im[b]
+                let vr = xr * cr - xi * ci
+                let vi = xr * ci + xi * cr
+                re[a] = ur + vr; im[a] = ui + vi
+                re[b] = ur - vr; im[b] = ui - vi
+                let ncr = cr * wr - ci * wi
+                ci = cr * wi + ci * wr
+                cr = ncr
+            }
+            i += len
+        }
+        len = len << 1
+    }
+    let scale = 2.0 / (0.35875 * n.to_f64())
+    let spur: f64 = 0.0
+    let half = n >> 1
+    for k in 4..half {
+        let hz = k.to_f64() * 48000.0 / n.to_f64()
+        if (hz - f0).abs() > guard_hz {
+            let amp = std.f64.sqrt(re[k] * re[k] + im[k] * im[k]) * scale
+            if amp > spur { spur = amp }
+        }
+    }
+    20.0 * std.f64.log10(std.f64.max(spur, 1.0e-12))
+}
+
+test "adversarial: Drive8x 15 kHz -1 dBFS Blackman-Harris aliasing <= -70 dBFS" {
+    let n_fft: u64 = 4096
+    let warmup: u64 = 1024
+    let amp = std.f64.pow(10.0, -1.0 / 20.0).to_f32()
+    for d in [0.5f32, 1.0f32] {
+        let drv = Drive8x {}
+        drv.snap(true)
+        let os_buf: Vec<f32> = Vec.filled(n_fft, 0.0f32)
+        let naive_buf: Vec<f32> = Vec.filled(n_fft, 0.0f32)
+        for i in 0..warmup + n_fft {
+            let x = std.f64.sin(6.283185307179586 * 15000.0 * i.to_f64() / 48000.0).to_f32() * amp
+            let y = drv.step(x, d)
+            let yn = saturate(x, d)
+            if i >= warmup {
+                os_buf[i - warmup] = y
+                naive_buf[i - warmup] = yn
+            }
+        }
+        assert bh_max_spur_dbfs(naive_buf.view_of(), 15000.0, 250.0) > -30.0
+        assert bh_max_spur_dbfs(os_buf.view_of(), 15000.0, 250.0) <= -70.0
+    }
+}
+
+fn run_rapid_ab(block_size: u64) -> Vec<f32> {
+    let c = Controls.new()
+    c.apply(default_state(lane_ids().view_of()), lane_ids().view_of())
+    let m = Mixer.new(one_lane(sine(4096, 220.0, 0.4)))
+    let _ = m.put_set(1, one_lane(sine(4096, 660.0, 0.3)))
+    c.play()
+    m.start_at(c, 0)
+    let out: Vec<f32> = Vec.filled(2048 * 2, 0.0f32)
+    let done: u64 = 0
+    while done < 2048 {
+        if done == 256 { c.select_set(1u32) }
+        if done == 512 { c.select_set(0u32) }
+        if done == 1024 { c.select_set(1u32) }
+        if done == 1280 { c.select_set(0u32) }
+        let n = std.num.min(block_size, 2048 - done)
+        process(mut m, c, mut out.items.slice_mut(done * 2, (done + n) * 2))
+        done += n
+    }
+    out
+}
+
+test "adversarial: rapid A/B/A switching is bit-identical across 32- and 64-frame blocks" {
+    let a = run_rapid_ab(32)
+    let b = run_rapid_ab(64)
+    assert a.len() == b.len()
+    for i in 0..a.len() {
+        assert a[i] == b[i]
     }
 }

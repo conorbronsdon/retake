@@ -83,10 +83,11 @@ pub fn Svf.run(mut f: Svf, x: f64) -> Bands {
 pub struct Adsr { pub attack: f64, pub decay: f64, pub sustain: f64, pub release: f64 }
 
 priv fn Adsr.held(e: Adsr, t: f64) -> f64 {
-    if t < e.attack {
-        t / e.attack
+    if e.attack > 0.0 && t < e.attack {
+        std.f64.max(0.0, t / e.attack)
     } else {
-        e.sustain + (1.0 - e.sustain) * (-(t - e.attack) * 4.0 / std.f64.max(e.decay, 0.001)).exp()
+        let dt = std.f64.max(0.0, t - std.f64.max(e.attack, 0.0))
+        e.sustain + (1.0 - e.sustain) * (-dt * 4.0 / std.f64.max(e.decay, 0.001)).exp()
     }
 }
 
@@ -94,6 +95,8 @@ priv fn Adsr.held(e: Adsr, t: f64) -> f64 {
 pub fn Adsr.at(e: Adsr, t: f64, gate: f64) -> f64 {
     if t < gate {
         e.held(t)
+    } else if e.release <= 0.0 {
+        0.0
     } else {
         let left = 1.0 - (t - gate) / e.release
         if left <= 0.0 { 0.0 } else { e.held(gate) * left * left }

@@ -21,6 +21,7 @@ pub struct Pending { pub seq: u64, pub note: u64, pub after: retake.song.Note }
 
 /// One change that Cmd+Z can take back, oldest first.
 pub enum Change {
+    Band { band: u64, hz: retake.mixer.Entry, db: retake.mixer.Entry }
     Mix { lane: u64, control: retake.mixer.Control, entry: retake.mixer.Entry }
     /// The edits of one gesture, in the order they were made.
     Notes { edits: Vec<HandEdit> }

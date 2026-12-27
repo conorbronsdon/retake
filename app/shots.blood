@@ -310,6 +310,10 @@ pub fn shots(o: Options, dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.
             s.focus = .None
             settle(mut s, events, cmds, 600)
             snap(mut s, mut sh, mut w, controls, "${dir}/lane.png")
+            for page in 1..6u64 {
+                update(mut s, Msg.FxPage { master: page == 5, page })
+                snap(mut s, mut sh, mut w, controls, "${dir}/fx-${page}.png")
+            }
             update(mut s, Msg.Close)
             s.focus = .None
             // A drag inside one lane.

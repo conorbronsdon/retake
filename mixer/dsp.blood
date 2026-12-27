@@ -116,6 +116,154 @@ pub fn saturate(x: f32, d: f32) -> f32 {
     x + std.f32.min(1.0, 4.0 * d) * (shaped - x)
 }
 
+@inline
+fn flush64(x: f64) -> f64 { if x.abs() < 1.0e-24 { 0.0 } else { x } }
+
+/// Overflow-proof first antiderivative of tanh(x): ln(cosh(x)).
+@inline
+fn adaa_tanh_f1(x: f64) -> f64 {
+    let a = x.abs()
+    a + std.f64.log1p((-2.0 * a).exp()) - 0.693147180559945309417
+}
+
+/// 6th-order (3+3) polyphase HIIR half-band 2x upsampler (<0.01 dB ripple to 0.44*Fs, >94 dB stopband).
+@derive(Copy)
+pub struct HalfbandUp {
+    a0_0: f64 = 0.0, a0_1: f64 = 0.0, a0_2: f64 = 0.0,
+    a1_0: f64 = 0.0, a1_1: f64 = 0.0, a1_2: f64 = 0.0,
+}
+
+@inline
+pub fn HalfbandUp.step(mut h: HalfbandUp, x: f64) -> (f64, f64) {
+    let p0 = 0.045362164348961 * x + h.a0_0
+    h.a0_0 = flush64(x - 0.045362164348961 * p0)
+    let p1 = 0.337149687979074 * p0 + h.a0_1
+    h.a0_1 = flush64(p0 - 0.337149687979074 * p1)
+    let out_old = 0.708064136363538 * p1 + h.a0_2
+    h.a0_2 = flush64(p1 - 0.708064136363538 * out_old)
+
+    let q0 = 0.168087481234502 * x + h.a1_0
+    h.a1_0 = flush64(x - 0.168087481234502 * q0)
+    let q1 = 0.522377854308354 * q0 + h.a1_1
+    h.a1_1 = flush64(q0 - 0.522377854308354 * q1)
+    let out_new = 0.897445591172774 * q1 + h.a1_2
+    h.a1_2 = flush64(q1 - 0.897445591172774 * out_new)
+    (out_old, out_new)
+}
+
+/// 6th-order (3+3) polyphase HIIR half-band 2x decimator (>94 dB stopband rejection).
+@derive(Copy)
+pub struct HalfbandDown {
+    a0_0: f64 = 0.0, a0_1: f64 = 0.0, a0_2: f64 = 0.0,
+    a1_0: f64 = 0.0, a1_1: f64 = 0.0, a1_2: f64 = 0.0,
+}
+
+@inline
+pub fn HalfbandDown.step(mut h: HalfbandDown, older: f64, newer: f64) -> f64 {
+    let p0 = 0.045362164348961 * newer + h.a0_0
+    h.a0_0 = flush64(newer - 0.045362164348961 * p0)
+    let p1 = 0.337149687979074 * p0 + h.a0_1
+    h.a0_1 = flush64(p0 - 0.337149687979074 * p1)
+    let out_a0 = 0.708064136363538 * p1 + h.a0_2
+    h.a0_2 = flush64(p1 - 0.708064136363538 * out_a0)
+
+    let q0 = 0.168087481234502 * older + h.a1_0
+    h.a1_0 = flush64(older - 0.168087481234502 * q0)
+    let q1 = 0.522377854308354 * q0 + h.a1_1
+    h.a1_1 = flush64(q0 - 0.522377854308354 * q1)
+    let out_a1 = 0.897445591172774 * q1 + h.a1_2
+    h.a1_2 = flush64(q1 - 0.897445591172774 * out_a1)
+    0.5 * (out_a0 + out_a1)
+}
+
+/// 8x cascaded HIIR + ADAA1 saturation stage (zero allocations, exact bypass at d == 0).
+@derive(Copy)
+pub struct Drive8x {
+    up1: HalfbandUp = HalfbandUp {},
+    up2: HalfbandUp = HalfbandUp {},
+    up3: HalfbandUp = HalfbandUp {},
+    dn3: HalfbandDown = HalfbandDown {},
+    dn2: HalfbandDown = HalfbandDown {},
+    dn1: HalfbandDown = HalfbandDown {},
+    xp: f64 = 0.0,
+    w: f64 = 0.0,
+    primed: bool = false,
+}
+
+@inline
+fn adaa_drive_sample(a: f64, xp: f64, fp: f64, k: f64, scale: f64, kf: f64, tiny: f64, wet: f64) -> (f64, f64) {
+    let fa = adaa_tanh_f1(k * a)
+    let dx = a - xp
+    let shaped = if dx.abs() <= tiny {
+        let mid: f64 = k * 0.5 * (a + xp)
+        scale * mid.tanh()
+    } else {
+        kf * (fa - fp) / dx
+    }
+    (a + wet * (shaped - a), fa)
+}
+
+pub fn Drive8x.snap(mut s: Drive8x, active: bool) {
+    s.w = if active { 1.0 } else { 0.0 }
+}
+
+pub fn Drive8x.step(mut s: Drive8x, x_in: f32, d_in: f32) -> f32 {
+    let d = d_in.to_f64()
+    if d <= 0.0 && s.w <= 0.0 {
+        s.xp = x_in.to_f64()
+        s.primed = false
+        return x_in
+    }
+    let step_w: f64 = 1.0 / SMOOTH_FRAMES.to_f64()
+    if d > 0.0 {
+        s.w = std.f64.min(1.0, s.w + step_w)
+    } else {
+        s.w = std.f64.max(0.0, s.w - step_w)
+        if s.w <= 0.0 {
+            s.xp = x_in.to_f64()
+            s.primed = false
+            return x_in
+        }
+    }
+    let x = x_in.to_f64()
+    let (u0, u1) = s.up1.step(x)
+    let (v0, v1) = s.up2.step(u0)
+    let (v2, v3) = s.up2.step(u1)
+    let (a0, a1) = s.up3.step(v0)
+    let (a2, a3) = s.up3.step(v1)
+    let (a4, a5) = s.up3.step(v2)
+    let (a6, a7) = s.up3.step(v3)
+
+    let k = 1.0 + 11.0 * d
+    let k25: f64 = k * 0.25
+    let scale = 0.25 / k25.tanh()
+    let kf = scale / k
+    let tiny = 1.0e-5 / k
+    let wet = std.f64.min(1.0, 4.0 * d)
+
+    let xp0 = if s.primed { s.xp } else { a0 }
+    s.primed = true
+    let fp0 = adaa_tanh_f1(k * xp0)
+    let (o0, f0) = adaa_drive_sample(a0, xp0, fp0, k, scale, kf, tiny, wet)
+    let (o1, f1) = adaa_drive_sample(a1, a0, f0, k, scale, kf, tiny, wet)
+    let (o2, f2) = adaa_drive_sample(a2, a1, f1, k, scale, kf, tiny, wet)
+    let (o3, f3) = adaa_drive_sample(a3, a2, f2, k, scale, kf, tiny, wet)
+    let (o4, f4) = adaa_drive_sample(a4, a3, f3, k, scale, kf, tiny, wet)
+    let (o5, f5) = adaa_drive_sample(a5, a4, f4, k, scale, kf, tiny, wet)
+    let (o6, f6) = adaa_drive_sample(a6, a5, f5, k, scale, kf, tiny, wet)
+    let (o7, _) = adaa_drive_sample(a7, a6, f6, k, scale, kf, tiny, wet)
+    s.xp = a7
+
+    let d0 = s.dn3.step(o0, o1)
+    let d1 = s.dn3.step(o2, o3)
+    let d2 = s.dn3.step(o4, o5)
+    let d3 = s.dn3.step(o6, o7)
+    let e0 = s.dn2.step(d0, d1)
+    let e1 = s.dn2.step(d2, d3)
+    let y = s.dn1.step(e0, e1)
+    (x + s.w * (y - x)).to_f32()
+}
+
 /// Transient shaper state: a peak follower and a fast and a slow average of it.
 @derive(Copy)
 pub struct Punch { peak: f32, fast: f32, slow: f32 }
