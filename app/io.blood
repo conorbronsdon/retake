@@ -639,7 +639,7 @@ priv struct HandResult { upto: u64, error: str }
 /// The `retake` program that stands next to this one.
 priv fn retake_program() -> str needs { std.sys.Fs, std.sys.Process } {
     let me = try { std.sys.Process.self_path()? } catch { _ => "" }
-    std.path.join(std.path.parent(me) ?? "", "retake")
+    std.path.join(std.path.parent(me) ?? "", retake.song.program_name("retake"))
 }
 
 priv fn run_hand(dir: str, file: retake.song.HandFile) -> str needs { std.sys.Fs, std.sys.Process } {
@@ -799,11 +799,20 @@ priv fn run_or_report(mut io: Io, move cmd: IoCmd, sets: std.sync.Channel<SetMsg
     }
 }
 
-/// The dark appearance of the system. The command fails in light mode.
+priv fn says(program: str, args: Vec<str>) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    try { std.sys.Process.run(cmd)?.stdout.clone() } catch { _ => "" }
+}
+
+/// The dark appearance of the system. A system that does not say gets the dark window.
 pub fn system_dark() -> bool needs { std.sys.Process } {
-    let cmd = std.sys.command("defaults")
-    cmd.args = ["read", "-g", "AppleInterfaceStyle"]
-    try { !std.sys.Process.run(cmd)?.stdout.is_empty() } catch { _ => false }
+    match std.os.target() {
+        // The command fails in light mode.
+        .MacOs => !says("defaults", ["read", "-g", "AppleInterfaceStyle"]).is_empty(),
+        .Windows => !says("reg.exe", ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "/v", "AppsUseLightTheme"]).contains("0x1"),
+        _ => !says("gsettings", ["get", "org.gnome.desktop.interface", "color-scheme"]).contains("light"),
+    }
 }
 
 /// Runs until `Quit`. Files are polled about four times a second.

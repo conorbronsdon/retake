@@ -19,6 +19,9 @@ pub fn atomic_write_text(path: str, text: str) needs { std.sys.Fs } fails { Song
     atomic_write(path, std.bytes.of_str(text))?
 }
 
+/// The file name of a program: Windows needs `.exe`.
+pub fn program_name(name: str) -> str { if std.os.target() is .Windows { "${name}.exe" } else { name.clone() } }
+
 pub fn file_exists(path: str) -> bool needs { std.sys.Fs } {
     std.sys.Fs.exists(path) ?? false
 }

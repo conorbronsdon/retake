@@ -11,9 +11,15 @@ pub fn tool_root() -> str needs { std.sys.Fs, std.sys.Process } fails { Stop } {
     root
 }
 
+/// The home folder of the person. Windows names it USERPROFILE.
+fn user_home() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("HOME") is .Some(home) { return .Some(home.clone()) }
+    std.sys.Env.var("USERPROFILE")
+}
+
 fn home_dir() -> str needs { std.sys.Env } fails { Stop } {
     if std.sys.Env.var("RETAKE_HOME") is .Some(v) { return v.clone() }
-    let .Some(home) = std.sys.Env.var("HOME") else { fail stop("set HOME or RETAKE_HOME") }
+    let .Some(home) = user_home() else { fail stop("set HOME or RETAKE_HOME") }
     std.path.join(home, ".config/retake")
 }
 
@@ -55,7 +61,11 @@ priv fn trust_path() -> str needs { std.sys.Env } fails { Stop } { std.path.join
 /// True for the bundled songs and for folders the user trusted with `retake trust`.
 pub fn is_trusted(song: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop } {
     let songs = std.path.join(tool_root()?, "songs")
-    if song == std.path.join(songs, "how-low") || song == std.path.join(songs, "how-low-60s") { return true }
+    for name in ["how-low", "how-low-60s"] {
+        // `song` is a resolved path, so compare it with one.
+        let bundled = try { std.sys.Fs.resolve(std.path.join(songs, name))? } catch { _ => "" }
+        if song == bundled { return true }
+    }
     let path = trust_path()?
     if !retake.song.file_exists(path) { return false }
     try {

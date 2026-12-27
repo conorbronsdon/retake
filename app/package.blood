@@ -10,8 +10,18 @@ Package {
     ffi: .Some { value: Ffi {
         symbols: ["rt_audio_*", "retake_bg_*", "retake_gesture_*"]
         macos: Link {
-            c_sources: ["rt_audio.c", "background.m", "gestures.m"]
+            c_sources: ["rt_audio_mac.c", "background.m", "gestures.m"]
             frameworks: ["AppKit", "AudioToolbox", "CoreAudio", "CoreFoundation"]
+        }
+        // miniaudio loads the sound system when it runs, so a build needs no sound packages.
+        linux: Link {
+            c_sources: ["rt_audio_other.c", "desktop_other.c"]
+            libs: ["m", "pthread", "dl"]
+        }
+        windows: Link {
+            c_sources: ["rt_audio_other.c", "desktop_other.c"]
+            c_flags: ["-DUNICODE", "-D_UNICODE"]
+            libs: ["ole32", "user32", "advapi32"]
         }
     } }
 }

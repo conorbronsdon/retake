@@ -1,16 +1,10 @@
-// Retake audio output bridge for macOS (CoreAudio).
+// The part of the audio output that every platform shares. One backend file includes it, after
+// it defined `rt_device` and `rt_wake`, and then defines the static functions below.
 //
-// One producer thread writes interleaved stereo f32 frames at 48 kHz into a
-// single-producer single-consumer ring. The CoreAudio render callback reads the
-// ring. The callback does not allocate, lock, do I/O, or call into Blood.
-#include <AudioToolbox/AudioToolbox.h>
-#include <CoreAudio/CoreAudio.h>
-#include <mach/mach.h>
-#include <mach/mach_time.h>
-#include <mach/semaphore.h>
-#include <mach/thread_policy.h>
-#include <pthread.h>
-#include <sys/mman.h>
+// One producer thread writes interleaved stereo f32 frames at 48 kHz into a single-producer
+// single-consumer ring. The device callback reads the ring. The callback does not allocate,
+// lock, do I/O, or call into Blood.
+#pragma once
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -47,11 +41,10 @@ typedef struct rt_audio {
     _Atomic uint64_t head; // written by the producer
     _Atomic uint64_t tail; // written by the callback
 
-    AudioUnit unit;
-    AudioDeviceID device;
-    semaphore_t wake;
+    rt_device dev;
+    rt_wake wake;
     int offline; // no device: tests drive the callback path with rt_audio_pull
-    uint32_t target;
+    _Atomic uint32_t target;
     uint32_t want_device_frames;
     float ceiling;
 
@@ -66,12 +59,20 @@ typedef struct rt_audio {
     _Atomic uint64_t capture_len;
 } rt_audio;
 
-static mach_timebase_info_data_t timebase;
+// ---- what a backend defines ----
 
-static uint64_t host_to_ns(uint64_t t) {
-    return (uint64_t)((__uint128_t)t * timebase.numer / timebase.denom);
-}
-static uint64_t now_ns(void) { return host_to_ns(mach_absolute_time()); }
+static uint64_t now_ns(void);
+static int wake_init(rt_wake *w); // 0 is success
+static void wake_free(rt_wake *w);
+static void wake_signal(rt_wake *w); // called on the callback thread
+static void wake_wait(rt_wake *w, uint64_t timeout_ns);
+static void keep_in_memory(void *p, size_t size); // no page fault in the callback
+static int32_t device_open(rt_audio *a); // the system default device; 0 is success
+static int32_t device_start(rt_audio *a);
+static void device_stop(rt_audio *a); // also without an open device
+static void device_close(rt_audio *a); // also without an open device
+
+// ---- the callback path ----
 
 static void max_store(_Atomic uint64_t *a, uint64_t v) {
     if (v > atomic_load_explicit(a, memory_order_relaxed))
@@ -123,11 +124,8 @@ static void consume(rt_audio *a, float *out, uint32_t n, uint64_t present_ns) {
     max_store(&a->max_request, n);
 }
 
-static OSStatus render_cb(void *ctx, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *ts,
-                          UInt32 bus, UInt32 n, AudioBufferList *io) {
-    (void)flags; (void)bus;
-    rt_audio *a = ctx;
-    uint64_t now = now_ns();
+// The device callback: `present_ns` is when the first frame reaches the hardware.
+static void device_callback(rt_audio *a, float *out, uint32_t n, uint64_t now, uint64_t present_ns) {
     uint64_t prev = atomic_load_explicit(&a->last_cb_ns, memory_order_relaxed);
     if (prev) {
         uint64_t gap = now - prev;
@@ -136,127 +134,14 @@ static OSStatus render_cb(void *ctx, AudioUnitRenderActionFlags *flags, const Au
             atomic_fetch_add_explicit(&a->late, 1, memory_order_relaxed);
     }
     atomic_store_explicit(&a->last_cb_ns, now, memory_order_relaxed);
-
-    uint64_t present = (ts->mFlags & kAudioTimeStampHostTimeValid) ? host_to_ns(ts->mHostTime) : now;
     atomic_store_explicit(&a->output_delay_ns,
-                          (present > now ? present - now : 0) + a->device_latency_ns,
+                          (present_ns > now ? present_ns - now : 0) + a->device_latency_ns,
                           memory_order_relaxed);
-    consume(a, io->mBuffers[0].mData, n, present);
-    semaphore_signal(a->wake);
-    return noErr;
-}
-
-// ---- device notices (HAL notification thread) ----
-
-static const AudioObjectPropertyAddress addr_default = {
-    kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
-static const AudioObjectPropertyAddress addr_alive = {
-    kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
-static const AudioObjectPropertyAddress addr_overload = {
-    kAudioDeviceProcessorOverload, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
-
-static OSStatus device_notice(AudioObjectID obj, UInt32 n, const AudioObjectPropertyAddress *addrs, void *ctx) {
-    (void)obj;
-    rt_audio *a = ctx;
-    for (UInt32 i = 0; i < n; i++) {
-        if (addrs[i].mSelector == kAudioDeviceProcessorOverload) {
-            atomic_fetch_add(&a->overloads, 1);
-        } else if (addrs[i].mSelector == kAudioHardwarePropertyDefaultOutputDevice) {
-            AudioDeviceID d = 0;
-            UInt32 size = sizeof d;
-            AudioObjectGetPropertyData(kAudioObjectSystemObject, &addr_default, 0, NULL, &size, &d);
-            if (d != a->device) atomic_store(&a->lost, 1);
-        } else {
-            UInt32 alive = 0, size = sizeof alive;
-            OSStatus e = AudioObjectGetPropertyData(a->device, &addr_alive, 0, NULL, &size, &alive);
-            if (e != noErr || !alive) atomic_store(&a->lost, 1);
-        }
-        semaphore_signal(a->wake); // a waiting producer learns about the loss now
-    }
-    return noErr;
-}
-
-static uint32_t device_u32(AudioDeviceID d, AudioObjectPropertySelector sel, AudioObjectPropertyScope scope) {
-    AudioObjectPropertyAddress p = {sel, scope, kAudioObjectPropertyElementMain};
-    UInt32 v = 0, size = sizeof v;
-    if (AudioObjectGetPropertyData(d, &p, 0, NULL, &size, &v) != noErr) return 0;
-    return v;
-}
-
-static void device_close(rt_audio *a) {
-    if (!a->unit) return;
-    AudioOutputUnitStop(a->unit);
-    AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &addr_default, device_notice, a);
-    if (a->device) {
-        AudioObjectRemovePropertyListener(a->device, &addr_alive, device_notice, a);
-        AudioObjectRemovePropertyListener(a->device, &addr_overload, device_notice, a);
-    }
-    AudioUnitUninitialize(a->unit);
-    AudioComponentInstanceDispose(a->unit);
-    a->unit = NULL;
-    a->device = 0;
-}
-
-// Opens the unit that plays on the system default device.
-static int32_t device_open(rt_audio *a) {
-    AudioComponentDescription desc = {kAudioUnitType_Output, kAudioUnitSubType_DefaultOutput,
-                                      kAudioUnitManufacturer_Apple, 0, 0};
-    AudioComponent comp = AudioComponentFindNext(NULL, &desc);
-    if (!comp) return -1;
-    OSStatus e = AudioComponentInstanceNew(comp, &a->unit);
-    if (e != noErr) { a->unit = NULL; return e; }
-
-    AudioStreamBasicDescription f = {0};
-    f.mSampleRate = RT_RATE;
-    f.mFormatID = kAudioFormatLinearPCM;
-    f.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked;
-    f.mBytesPerPacket = f.mBytesPerFrame = 2 * sizeof(float);
-    f.mFramesPerPacket = 1;
-    f.mChannelsPerFrame = 2;
-    f.mBitsPerChannel = 32;
-    AURenderCallbackStruct cb = {render_cb, a};
-    UInt32 slice = RT_MAX_SLICE, frames = a->want_device_frames;
-
-    if ((e = AudioUnitSetProperty(a->unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &f, sizeof f)) ||
-        (e = AudioUnitSetProperty(a->unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &slice, sizeof slice)) ||
-        (e = AudioUnitSetProperty(a->unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &cb, sizeof cb)))
-        goto fail;
-    // Ask for a small device buffer. A device may refuse; the stats report the result.
-    AudioUnitSetProperty(a->unit, kAudioDevicePropertyBufferFrameSize, kAudioUnitScope_Global, 0, &frames, sizeof frames);
-    if ((e = AudioUnitInitialize(a->unit))) goto fail;
-
-    UInt32 size = sizeof a->device;
-    if ((e = AudioUnitGetProperty(a->unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &a->device, &size)))
-        goto fail;
-    AudioObjectPropertyAddress rate = {kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal,
-                                       kAudioObjectPropertyElementMain};
-    Float64 hz = 0;
-    size = sizeof hz;
-    AudioObjectGetPropertyData(a->device, &rate, 0, NULL, &size, &hz);
-    a->device_rate = (uint64_t)hz;
-    a->device_frames = device_u32(a->device, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal);
-
-    uint64_t lat = device_u32(a->device, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput);
-    AudioObjectPropertyAddress streams = {kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput,
-                                          kAudioObjectPropertyElementMain};
-    AudioStreamID ids[8];
-    size = sizeof ids;
-    if (AudioObjectGetPropertyData(a->device, &streams, 0, NULL, &size, ids) == noErr && size >= sizeof ids[0])
-        lat += device_u32(ids[0], kAudioStreamPropertyLatency, kAudioObjectPropertyScopeGlobal);
-    a->device_latency_ns = hz > 0 ? (uint64_t)(lat * 1e9 / hz) : 0;
-
-    AudioObjectAddPropertyListener(kAudioObjectSystemObject, &addr_default, device_notice, a);
-    AudioObjectAddPropertyListener(a->device, &addr_alive, device_notice, a);
-    AudioObjectAddPropertyListener(a->device, &addr_overload, device_notice, a);
-    return 0;
-fail:
-    AudioComponentInstanceDispose(a->unit);
-    a->unit = NULL;
-    return e;
+    consume(a, out, n, present_ns);
+    wake_signal(&a->wake);
 }
 
 static rt_audio *create(uint32_t target, uint32_t device_frames, float ceiling) {
-    mach_timebase_info(&timebase);
     if (target < 64 || target > RT_CAP / 2 || !(ceiling > 0.0f)) return NULL;
     rt_audio *a = calloc(1, sizeof *a);
     if (!a) return NULL;
@@ -264,16 +149,16 @@ static rt_audio *create(uint32_t target, uint32_t device_frames, float ceiling) 
     a->want_device_frames = device_frames;
     a->ceiling = ceiling;
     atomic_store(&a->mark_pos, UINT64_MAX);
-    if (semaphore_create(mach_task_self(), &a->wake, SYNC_POLICY_FIFO, 0) != KERN_SUCCESS) {
+    if (wake_init(&a->wake) != 0) {
         free(a);
         return NULL;
     }
-    mlock(a, sizeof *a); // no page fault in the callback
+    keep_in_memory(a, sizeof *a);
     return a;
 }
 
 static void destroy(rt_audio *a) {
-    semaphore_destroy(mach_task_self(), a->wake);
+    wake_free(&a->wake);
     free(a->capture);
     free(a);
 }
@@ -293,22 +178,21 @@ rt_audio *rt_audio_open(uint32_t target, uint32_t device_frames, float ceiling, 
 
 int32_t rt_audio_start(rt_audio *a) {
     if (!a->offline) {
-        if (!a->unit) return -1;
         atomic_store(&a->last_cb_ns, 0);
-        OSStatus e = AudioOutputUnitStart(a->unit);
-        if (e != noErr) return e;
+        int32_t e = device_start(a);
+        if (e != 0) return e;
     }
     atomic_store(&a->running, 1);
     return 0;
 }
 
 void rt_audio_stop(rt_audio *a) {
-    if (a->unit) AudioOutputUnitStop(a->unit);
+    if (!a->offline) device_stop(a);
     atomic_store(&a->running, 0);
 }
 
 void rt_audio_close(rt_audio *a) {
-    device_close(a);
+    if (!a->offline) device_close(a);
     destroy(a);
 }
 
@@ -332,7 +216,8 @@ int32_t rt_audio_reopen(rt_audio *a) {
 static uint64_t writable(rt_audio *a) {
     uint64_t fill = atomic_load_explicit(&a->head, memory_order_relaxed) -
                     atomic_load_explicit(&a->tail, memory_order_acquire);
-    return fill < a->target ? a->target - fill : 0;
+    uint64_t target = atomic_load_explicit(&a->target, memory_order_relaxed);
+    return fill < target ? target - fill : 0;
 }
 
 // Blocks until at least `min_frames` fit below the target fill, the device is
@@ -350,9 +235,7 @@ uint64_t rt_audio_wait(rt_audio *a, uint32_t min_frames, uint32_t timeout_us) {
                 atomic_store(&a->lost, 1);
             return n;
         }
-        uint64_t left = deadline - now;
-        mach_timespec_t ts = {(unsigned int)(left / 1000000000ull), (clock_res_t)(left % 1000000000ull)};
-        semaphore_timedwait(a->wake, ts);
+        wake_wait(&a->wake, deadline - now);
     }
 }
 
@@ -426,30 +309,6 @@ uint64_t rt_audio_capture_read(rt_audio *a, uint64_t from, float *out, size_t le
 void rt_audio_pull(rt_audio *a, float *out, size_t len) {
     if (!a->offline) return;
     consume(a, out, (uint32_t)(len / 2), now_ns());
-    semaphore_signal(a->wake);
+    wake_signal(&a->wake);
 }
 
-// Gives the calling thread a time-constraint (real-time) schedule.
-int32_t rt_audio_realtime_thread(uint32_t period_frames) {
-    mach_timebase_info(&timebase);
-    double ticks_per_ns = (double)timebase.denom / timebase.numer;
-    double period = period_frames * 1e9 / RT_RATE * ticks_per_ns;
-    thread_time_constraint_policy_data_t p = {(uint32_t)period, (uint32_t)(period * 0.5), (uint32_t)period, 1};
-    return thread_policy_set(mach_thread_self(), THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&p,
-                             THREAD_TIME_CONSTRAINT_POLICY_COUNT);
-}
-
-// UTF-8 name of the device in use, without a terminator. Returns the bytes written.
-uint64_t rt_audio_device_name(rt_audio *a, uint8_t *out, size_t len) {
-    if (a->offline || !a->device || !len) return 0;
-    AudioObjectPropertyAddress name = {kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal,
-                                       kAudioObjectPropertyElementMain};
-    CFStringRef s = NULL;
-    UInt32 size = sizeof s;
-    if (AudioObjectGetPropertyData(a->device, &name, 0, NULL, &size, &s) != noErr || !s) return 0;
-    CFIndex used = 0;
-    CFStringGetBytes(s, CFRangeMake(0, CFStringGetLength(s)), kCFStringEncodingUTF8, '?', false,
-                     out, (CFIndex)len, &used);
-    CFRelease(s);
-    return (uint64_t)used;
-}

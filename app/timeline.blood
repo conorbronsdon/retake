@@ -449,7 +449,7 @@ pub fn timeline(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, gaps: Ve
             .Leave => .Send(Msg.Timeline { p: .Leave }),
             .Up { button: _ } | .Cancel => .Send(timeline_msg(.Up { x: e.x, w: e.rect.w }, e.mods)),
             .Wheel { dx, dy, precise: _ } => {
-                if e.mods.ctrl || e.mods.opt {
+                if e.mods.ctrl || e.mods.opt || e.mods.cmd {
                     .Send(Msg.Zoom { factor: std.f32.exp(dy * 0.01), frac: e.x / e.rect.w })
                 } else {
                     .Send(Msg.Pan { frac: dx / e.rect.w })

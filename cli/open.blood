@@ -27,7 +27,7 @@ priv fn adopt_edits(root: str, song: str) needs { std.sys.Fs, std.sys.Process, s
 fn open_command(song: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
     let root = tool_root()?
     refuse_links(song)?
-    let app = std.path.join(root, "build/retake-app")
+    let app = std.path.join(root, "build/${retake.song.program_name("retake-app")}")
     if !retake.song.file_exists(app) {
         fail stop("the window is not built; in ${line(root)} run: blood build --release retake.app.main -o build/retake-app")
     }

@@ -220,6 +220,7 @@ pub fn title(s: str) -> str {
 
 /// The last part of a path.
 pub fn folder_name(path: str) -> str {
+    if std.path.file_name_view_in(std.path.host_flavor(), path) is .Some(name) && !name.is_empty() { return name.to_owned() }
     let parts = path.split("/")
     for i in 0..parts.len() {
         let part = parts[parts.len() - 1 - i]

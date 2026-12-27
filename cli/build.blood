@@ -104,10 +104,13 @@ priv fn command(program: str, args: Vec<str>, cwd: str, seconds: u64) -> std.sys
 }
 
 priv fn run_blood(args: Vec<str>, cwd: str) -> std.sys.Output needs { std.sys.Process, std.sys.Env } fails { Stop } {
-    try { command("blood", args, cwd, 300)? } catch {
+    try { command(retake.song.program_name("blood"), args, cwd, 300)? } catch {
         _ => {
-            let home = std.sys.Env.var("HOME") ?? ""
-            try { command(std.path.join(home, ".blood/bin/blood"), args, cwd, 300)? } catch {
+            // Where the installers put it.
+            let place = if std.os.target() is .Windows {
+                std.path.join(std.sys.Env.var("LOCALAPPDATA") ?? "", "Programs/Blood/bin/blood.exe")
+            } else { std.path.join(user_home() ?? "", ".blood/bin/blood") }
+            try { command(place, args, cwd, 300)? } catch {
                 e => { fail stop("cannot run `blood` (${e.kind}); install Blood 0.0.25, see SKILL.md") }
             }
         }
@@ -136,7 +139,7 @@ pub fn build_song(root: str, song: str) -> Built needs { std.sys.Fs, std.sys.Pro
     }
     let fingerprint = "${print_of(parts)}"
     let work = std.path.join(root, "build/work/${retake.engine.seed_of(song)}")
-    let program = std.path.join(work, "render")
+    let program = std.path.join(work, retake.song.program_name("render"))
     let mark = std.path.join(work, "fingerprint")
     if retake.song.file_exists(program) && retake.song.file_exists(mark) && read(mark)? == fingerprint {
         return Built { program, fresh: false }
@@ -148,16 +151,16 @@ pub fn build_song(root: str, song: str) -> Built needs { std.sys.Fs, std.sys.Pro
     }
     for f in files { write(std.path.join(work, f.name), f.text)? }
     let ns = song_namespace(read(std.path.join(song, "instruments/band.blood"))?)?
-    let done = run_blood(["build", "--release", "${ns}.main", "-o", "render.new"], work)?
+    let done = run_blood(["build", "--release", "${ns}.main", "-o", retake.song.program_name("render.new")], work)?
     // A build that was cut off can still hold the folder for a moment.
     let tries: u64 = 0
     while tries < 20 && done.status != (std.sys.Exit.Code { code: 0 }) && done.stderr.contains("superseded") {
         std.sys.Clock.sleep(std.time.Duration { ns: 500000000 })
-        done = run_blood(["build", "--release", "${ns}.main", "-o", "render.new"], work)?
+        done = run_blood(["build", "--release", "${ns}.main", "-o", retake.song.program_name("render.new")], work)?
         tries += 1
     }
     if done.status != (std.sys.Exit.Code { code: 0 }) { fail stop(compile_words(done)) }
-    try { std.sys.Fs.rename(std.path.join(work, "render.new"), program)? } catch {
+    try { std.sys.Fs.rename(std.path.join(work, retake.song.program_name("render.new")), program)? } catch {
         e => { fail stop("cannot install the built program (${e.kind})") }
     }
     write(mark, fingerprint)?
