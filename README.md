@@ -110,16 +110,50 @@ The card of a mark shows how your agent understood it, and the scope of the chan
 - The box moves with light while the agent works on it.
 - Point at a box to find its card. Point at a card to find its box. Click a badge to open the card.
 
-## Move and trim clips
+## Move, trim and edit clips
 
-- Drag the name bar of a clip to move it. It moves by whole bars. The pointer is a hand.
+- Drag the name bar of a clip to move it. It moves by whole bars. The pointer is a hand. Hold `Option` (or `Alt`) while dragging to copy the clip instead of moving it.
 - Drag the left or right edge of a clip to trim it. The pointer is a left-right arrow.
 - If you make a clip longer than its pattern, the pattern repeats.
 - A clip that you put on another clip cuts the part below it. `Cmd+Z` gives it back.
-- Click a name bar to select the clip. If a selected range holds several clips, they move together.
+- Click a name bar to select the clip. If a selected range holds several clips, they move together. `Cmd+A` selects all clips across the song.
+- Press `Delete` or `Backspace` to delete the selected clips.
+- Press `Cmd+C` to copy, `Cmd+X` to cut, and `Cmd+V` to paste at the playhead's bar.
+- Press `Cmd+D` to duplicate the selected clips immediately after their span.
+- Press `Cmd+T` to split the selected clips at the bar line nearest the playhead.
 - Below the name bar, drag to select. The pointer is a cross. Hold `Shift` to select from any place.
 
 A track that is less than 44 points high has no name bar. You can trim its clips, but you cannot move them.
+
+## Menus
+
+On macOS, the menu bar has these commands. On Linux and Windows, they are buttons in the top bar.
+
+- **Retake → Settings** (`Cmd+,`)
+- **File → Export Song** (`Shift+Cmd+E`)
+- **Take:** hear an older take, go back, or make the older take current. A check mark shows the take that plays.
+- **View → Side Panel** (`Shift+Cmd+P`), when the window is too narrow to show the panel at all times
+
+## Add and delete tracks
+
+- Click **+ Track** in the track header column next to **Mix** (or press `Cmd+Shift+N`) to add a new track with any built-in instrument (Synth Bass, Analog Lead, Poly Synth, Keys, Wavetable, Choir & Pad, Drums) or any instrument from the current song. The new track arms automatically for MIDI playing and recording.
+- To delete a track, click its name to open its strip and click **Delete track**, or press `Cmd+Backspace` while the track is open or armed. `Cmd+Z` restores the track along with all of its patterns and clips.
+
+## MIDI Learn
+
+- Click **MIDI** in the lower bar or the **Master FX** header (or press `Cmd+Shift+M` / **View → MIDI Learn**) to enter MIDI Learn mode.
+- Click any slider, Master FX knob, power switch, Mute, or Solo key, then move a knob or fader on your MIDI controller to bind it immediately. Press `Backspace` while a control is selected to unmap it, or `Esc` to exit.
+- Click **Mappings** (or **View → MIDI Mappings…**) to view live incoming CC values, switch a track mapping between **Track** (pinned to one track) and **Active** (follows whichever track is open or armed), invert a control, or clear bindings. Mappings are saved automatically in `~/.config/retake/settings.json`.
+
+## Record MIDI and controllers
+
+- Open **Settings** with `Cmd+,` (on macOS also in the Retake menu, on Linux and Windows in the top bar) to choose your **Audio output** device and buffer size (`64`, `128`, `256`, `512` frames), select a **MIDI input** port (or All devices), filter by **MIDI channel**, and toggle **Live MIDI monitor** and **Recording click**. Settings persist in `~/.config/retake/settings.json`.
+- Connect any USB or virtual MIDI keyboard or controller (CoreMIDI on macOS, WinMM on Windows). Retake connects automatically and monitors notes and controllers live when a lane is armed.
+- Click `R` on a track header to arm that lane for MIDI recording, then press `R` (or the Record button in the transport) to start recording along with playback and a click track.
+- Press `R` or `Space` to stop and commit the recording as a new pattern and clip in `song.json`, or press `Esc` to discard it. `Cmd+Z` takes back the entire recording in one step.
+- Recorded notes preserve velocity, micro-timing, chords, and sustain pedal (`CC 64`).
+- Recorded controllers — Mod Wheel (`CC 1`), Volume (`CC 7`), Pan (`CC 10`), Expression (`CC 11`), Sustain (`CC 64`), Resonance (`CC 71`), Filter Cutoff (`CC 74`), any other `CC 0–127`, Pitch Bend, and Aftertouch — are simplified into clean breakpoints on the pattern in `song.json`, shape the rendered sound, and appear as automation curves when you open the lane.
+- Recording only controllers (without playing notes) over an existing clip preserves the notes in that span so you can overdub filter sweeps, expression, or mod wheel passes.
 
 ## Change a note
 

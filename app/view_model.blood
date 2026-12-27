@@ -45,6 +45,9 @@ pub struct Block {
 
 pub struct SectionView { pub name: str, pub start: f32, pub end: f32 }
 
+/// One pattern declared in song.json, even when no clip currently plays it.
+pub struct PatternInfo { pub name: str, pub lane: str, pub bars: u64 }
+
 /// Everything the window shows about one loaded take.
 pub struct TakeView {
     pub take: u64
@@ -66,6 +69,9 @@ pub struct TakeView {
     pub info: Vec<LaneInfo> = []
     pub clips: Vec<Vec<ClipView>> = []
     pub notes: Vec<NoteInfo> = []
+    pub patterns: Vec<PatternInfo> = []
+    /// Available sound names declared for each lane in song.json.
+    pub lane_sounds: Vec<Vec<str>> = []
     /// The song writes flats, so a moved pitch does too.
     pub flats: bool = false
 }
@@ -146,11 +152,11 @@ pub struct Layout {
 }
 
 /// `strips` is the total height of the open curve rows. `channel`: the slider strip shows.
-pub fn layout(win_w: f32, win_h: f32, lanes: u64, strips: f32, lower_open: u64, channel: bool = false) -> Layout {
+pub fn layout(win_w: f32, win_h: f32, lanes: u64, strips: f32, lower_open: u64, channel: bool = false, learn_bar: bool = false) -> Layout {
     let side_inline = win_w >= 1300.0
     let main_w = if side_inline { win_w - 361.0 } else { win_w }
     let body_h = win_h - 48.0 - 72.0
-    let lower_h = 40.0 + lower_open.to_f32() * 56.0 + if channel { 112.0 } else { 0.0 }
+    let lower_h = 40.0 + lower_open.to_f32() * 56.0 + if channel { 112.0 } else { 0.0 } + if learn_bar { 36.0 } else { 0.0 }
     let room = body_h - 1.0 - lower_h - 148.0 - strips
     let n = std.num.max(lanes, 1).to_f32()
     Layout {

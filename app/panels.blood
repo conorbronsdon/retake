@@ -21,9 +21,44 @@ priv fn play_button(mut v: ui.View<Msg>, playing: bool, p: Palette) {
     }
 }
 
+/// MIDI record button: circle dot when idle, filled red disc with stop square while recording.
+priv fn record_button(mut v: ui.View<Msg>, recording: bool, p: Palette) {
+    v.stack("rec", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 } }) { mut v =>
+        let hit = v.style(ui.Style {
+            bg: .Some(if recording { p.red } else { ui.Color.clear() })
+            hover_bg: .Some(if recording { p.red } else { p.fill })
+            border: .Some(if recording { p.red } else { ui.Color.scale_alpha(p.red, 0.65) })
+            border_w: 1.5
+            color: .Some(ui.Color.clear())
+            pad: ui.Insets.zero()
+            font: ui.Font.sized(0.0, 0u8)
+            corners: .Circle
+            focus_for: v.scope_id().child("hit")
+        })
+        v.button_box("hit", if recording { "Stop recording" } else { "Record MIDI" }, .Fill, .Fill, hit, Msg.ToggleRecord)
+        v.col("icon", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            if recording {
+                v.rect("stop", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 }, style: v.style(ui.Style { bg: .Some(p.bg), radius: 2.0 }) })
+            } else {
+                v.rect("dot", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 }, style: v.style(ui.Style { bg: .Some(p.red), corners: .Circle }) })
+            }
+        }
+    }
+}
+
 priv fn push_quad(mut tris: Vec<ui.engine.TriInst>, x0: f32, y0: f32, x1: f32, y1: f32, ink: ui.Color) {
     tris.push(ui.engine.tri_solid(x0, y0, x1, y0, x1, y1, ink, 1.0, std.u32.MAX, ui.engine.TRI_SHARP_CA))
     tris.push(ui.engine.tri_solid(x0, y0, x1, y1, x0, y1, ink, 1.0, std.u32.MAX, ui.engine.TRI_SHARP_AB))
+}
+
+priv fn take_buttons(mut v: ui.View<Msg>, s: State, p: Palette, current: u64) {
+    if s.viewing != 0 {
+        text_button(mut v, "back", "Back to take ${current}", 112.0, p.text, p, Msg.ReturnTake)
+        text_button(mut v, "menu", "Takes", 56.0, p.muted, p, Msg.TakeMenu)
+    } else {
+        text_button(mut v, "menu", "Take ${current}", 72.0, if s.take_menu { p.text } else { p.muted }, p, Msg.TakeMenu)
+    }
 }
 
 /// The window buttons of macOS stand at the left of the top bar.
@@ -37,18 +72,20 @@ pub fn top_bar(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
         v.spacer("l", .Fill, .Fixed { pt: 1.0 })
         if s.lost is .Some(device) {
             v.text("lost", "Sound device lost: ${device}", text_st(mut v, 13.0, p.accent))
-            text_button(mut v, "continue", "Continue", 72.0, p.text, p, Msg.Continue)
+            if !s.native_menu { text_button(mut v, "continue", "Continue", 72.0, p.text, p, Msg.Continue) }
         } else if s.cur is .Some(t) {
             if s.viewing != 0 {
                 v.text("take", "Listening to take ${s.viewing}", text_st(mut v, 13.0, p.accent))
-                text_button(mut v, "back", "Back to take ${t.take}", 112.0, p.text, p, Msg.ReturnTake)
-                text_button(mut v, "menu", "Takes", 56.0, p.muted, p, Msg.TakeMenu)
-            } else {
-                text_button(mut v, "menu", "Take ${t.take}", 72.0, if s.take_menu { p.text } else { p.muted }, p, Msg.TakeMenu)
+            } else if s.native_menu {
+                v.text("take", "Take ${t.take}", text_st(mut v, 13.0, p.muted))
             }
+            if !s.native_menu { take_buttons(mut v, s, p, t.take) }
         }
         v.spacer("r", .Fill, .Fixed { pt: 1.0 })
+        // macOS keeps the upper part of this bar for moving the window, so a button there misses clicks.
+        if s.native_menu { return }
         if !lay.side_inline { text_button(mut v, "drawer", "Panel", 56.0, if s.drawer { p.text } else { p.muted }, p, Msg.Drawer) }
+        text_button(mut v, "settings", "Settings", 64.0, if s.settings_open { p.text } else { p.muted }, p, Msg.Settings)
         let out = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(p.text), bg: .Some(p.fill), hover_bg: .Some(p.track), border: .Some(p.track), border_w: 1.0, text_align: .Some(ui.TextAlign.Center), radius: 13.0, pad: ui.Insets.zero(), focus_for: v.scope_id().child("export") })
         v.button_box("export", "Export", .Fixed { pt: 72.0 }, .Fixed { pt: 26.0 }, out, Msg.Export)
     }
@@ -59,6 +96,7 @@ pub fn top_bar(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
 pub fn lower(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
     let pad = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 0.0 } })
     v.col("lower", ui.Box { w: .Fill, h: .Fixed { pt: lay.lower_h } }) { mut v =>
+        if s.midi_learn { midi_learn_banner(mut v, s, p) }
         if s.fx_page == 0 { channel(mut v, s, p, lay) }
         else { fx_strip(mut v, s, p, lay) }
         let (held, suggested, note) = hidden(s, 0, true)
@@ -72,6 +110,18 @@ pub fn lower(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
                     let (la, lh, ls, ln) = hidden_lane_fx(s, lane)
                     opener(mut v, "lane_fx", "${lane_name(s, lane)} FX", if la { "On" } else { "" }, ln, 128.0, lh, ls, p, Msg.FxPage { master: false, page: 1 })
                 }
+                if s.armed is .Some(al) {
+                    let snd = chosen_sound(s, al)
+                    if !snd.is_empty() {
+                        let prep_txt = if s.prep_status is .Some(ps) && ps.sound == snd && ps.total > 0 && ps.ready < ps.total {
+                            " (${ps.ready}/${ps.total})"
+                        } else {
+                            ""
+                        }
+                        let lbl = "${lane_name(s, al)}: ${snd}${prep_txt} ▾"
+                        text_button(mut v, "armed_snd", lbl.clone(), std.f32.min(lbl.len().to_f32() * 7.2 + 16.0, 220.0), if s.sound_menu { p.text } else { p.muted }, p, Msg.SoundMenu)
+                    }
+                }
                 let (ma, mh, ms, mn) = hidden_master_fx(s)
                 opener(mut v, "master_fx", "Master FX", if ma { "On" } else { "" }, mn, 112.0, mh, ms, p, Msg.FxPage { master: true, page: 1 })
             }
@@ -83,6 +133,8 @@ pub fn lower(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
                     text_button(mut v, "c", source, source.len().to_f32() * 7.0 + 16.0, p.muted, p, Msg.ShowTab { tab: .Code })
                 }
             }
+            v.spacer("midi_sp", .Fill, .Fixed { pt: 1.0 })
+            midi_learn_pill(mut v, s, p)
         }
         if s.master_open && s.fx_page == 0 {
             let cell = std.f32.min(160.0, std.f32.floor((strip_width(lay, s.drawer) - 32.0 - 80.0) / 6.0))
@@ -373,6 +425,7 @@ pub fn transport(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
     v.row("transport", ui.Box { h: .Fixed { pt: 72.0 }, align: .Center, gap: 16.0, style: pad }) { mut v =>
         back_button(mut v, p)
         play_button(mut v, s.playing, p)
+        record_button(mut v, s.recording.is_some(), p)
         text_button(mut v, "loop", "Loop", 48.0, if s.loop_on is .Some(_) { p.text } else { p.muted }, p, Msg.ToggleLoop)
         display(mut v, s, p)
         // Orange, because it makes a mark. Full orange while the person holds it.
@@ -386,7 +439,10 @@ pub fn transport(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
                 _ => .Pass,
             }
         })
-        if s.offer is .Some(_) {
+        // Without a sound device nothing plays, so this takes the place of Now and Before.
+        if s.native_menu && s.lost is .Some(_) {
+            text_button(mut v, "continue", "Continue", 72.0, p.accent, p, Msg.Continue)
+        } else if s.offer is .Some(_) {
             v.row("ab", ui.Box { w: .Hug, gap: 2.0, style: groove(mut v, p) }) { mut v =>
                 let other = if s.viewing != 0 { "Take ${s.viewing}" } else { "Before" }
                 segment(mut v, "a", "Now", 56.0, !s.b_on, p, Msg.Listen { b: false })
@@ -430,6 +486,10 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 }
             }
             if s.take_menu { take_menu(mut v, s, p, lay) }
+            if s.settings_open { settings_panel(mut v, s, p, lay) }
+            if s.sound_menu { sound_menu(mut v, s, p, lay) }
+            if s.track_menu { add_track_menu(mut v, s, p, lay) }
+            if s.midi_map_open { midi_map_menu(mut v, s, p, lay) }
             // A narrow window shows the side panel as a drawer over the timeline.
             if !lay.side_inline && s.drawer {
                 let at = v.style(ui.Style { pad: ui.Insets { left: s.win_w - 361.0, top: 0.0, right: 0.0, bottom: 0.0 } })
@@ -450,6 +510,7 @@ priv fn global_keys(mut v: ui.View<Msg>) {
     let none = ui.Mods {}
     let shift = ui.Mods { shift: true }
     let cmd = ui.Mods { cmd: true }
+    let ctrl = ui.Mods { ctrl: true }
     v.key(ui.KeyIn.Space, none, Msg.TogglePlay)
     // Not a real key: `apply_focus` uses it to reach `on`.
     v.key(ui.KeyIn.F { n: 19 }, none, Msg.Nothing)
@@ -461,6 +522,7 @@ priv fn global_keys(mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Left, shift, Msg.Arrow { dir: -1, bar: true })
     v.key(ui.KeyIn.Right, shift, Msg.Arrow { dir: 1, bar: true })
     v.key(ch('l'), none, Msg.ToggleLoop)
+    v.key(ch('r'), none, Msg.ToggleRecord)
     // Zoom out and in as in Cubase, and Z to fit as in Logic.
     v.key(ch('g'), none, Msg.ZoomStep { dir: -1 })
     v.key(ch('h'), none, Msg.ZoomStep { dir: 1 })
@@ -472,9 +534,29 @@ priv fn global_keys(mut v: ui.View<Msg>) {
     let digits: [u8; 8] = ['1', '2', '3', '4', '5', '6', '7', '8']
     for i in 0..8u64 { v.key(ui.KeyIn.Char { ch: digits[i].to_u32() }, none, Msg.Solo { lane: i }) }
     v.key(ch('z'), cmd, Msg.Undo)
-    v.key(ch('z'), ui.Mods { ctrl: true }, Msg.Undo)
+    v.key(ch('z'), ctrl, Msg.Undo)
     v.key(ch('e'), cmd, Msg.ShowTab { tab: .Code })
-    v.key(ch('e'), ui.Mods { ctrl: true }, Msg.ShowTab { tab: .Code })
+    v.key(ch('e'), ctrl, Msg.ShowTab { tab: .Code })
+    v.key(ch('c'), cmd, Msg.CopyClips)
+    v.key(ch('c'), ctrl, Msg.CopyClips)
+    v.key(ch('x'), cmd, Msg.CutClips)
+    v.key(ch('x'), ctrl, Msg.CutClips)
+    v.key(ch('v'), cmd, Msg.PasteClips)
+    v.key(ch('v'), ctrl, Msg.PasteClips)
+    v.key(ch('d'), cmd, Msg.DuplicateClips)
+    v.key(ch('d'), ctrl, Msg.DuplicateClips)
+    v.key(ch('t'), cmd, Msg.SplitClips)
+    v.key(ch('t'), ctrl, Msg.SplitClips)
+    v.key(ch('a'), cmd, Msg.SelectAll)
+    v.key(ch('a'), ctrl, Msg.SelectAll)
+    v.key(ch(','), cmd, Msg.Settings)
+    v.key(ch(','), ctrl, Msg.Settings)
+    v.key(ch('n'), ui.Mods { cmd: true, shift: true }, Msg.TrackMenu)
+    v.key(ch('n'), ui.Mods { ctrl: true, shift: true }, Msg.TrackMenu)
+    v.key(ch('m'), ui.Mods { cmd: true, shift: true }, Msg.MidiLearn)
+    v.key(ch('m'), ui.Mods { ctrl: true, shift: true }, Msg.MidiLearn)
+    v.key(ui.KeyIn.Backspace, cmd, Msg.DeleteActiveTrack)
+    v.key(ui.KeyIn.Backspace, ctrl, Msg.DeleteActiveTrack)
 }
 
 pub fn ch(c: u8) -> ui.KeyIn { ui.KeyIn.Char { ch: c.to_u32() } }
@@ -532,4 +614,38 @@ pub fn take_label(s: State, t: TakeItem) -> str {
     }
     let now = if t.current { ", current" } else if s.viewing == t.number { ", playing" } else { "" }
     if what.is_empty() { "Take ${t.number}${now}" } else { "Take ${t.number}, ${what}${now}" }
+}
+
+/// Floating glass list of the armed lane's sounds. Clicking a sound prepares & selects it.
+priv fn sound_menu(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
+    let .Some(lane) = s.armed else { return }
+    let .Some(t) = s.cur else { return }
+    if lane >= t.lane_sounds.len() || t.lane_sounds[lane].is_empty() { return }
+    let sounds = t.lane_sounds[lane]
+    let current = chosen_sound(s, lane)
+    let layer = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.clear()) })
+    v.stack("sound_back", ui.Box { w: .Fill, h: .Fill, style: layer }) { mut v =>
+        v.rect("area", ui.Box { w: .Fill, h: .Fill })
+        v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
+            match e.kind { .Down { .. } => .Send(Msg.SoundMenu), _ => .Pass }
+        })
+        v.decorative()
+    }
+    let height = std.num.min(sounds.len().to_f32() * 28.0 + 52.0, std.num.max(lay.body_h - 48.0, 80.0))
+    let at = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 24.0, right: 0.0, bottom: 0.0 } })
+    v.row("sound_at", ui.Box { w: .Fill, h: .Hug, style: at }) { mut v =>
+        let look = v.style(ui.Style { overlay: true, ..glass(p, 12.0, ui.Insets.all(10.0)) })
+        v.col("menu", ui.Box { w: .Fixed { pt: 240.0 }, h: .Fixed { pt: height }, gap: 4.0, style: look }) { mut v =>
+            v.text("h", "${lane_name(s, lane)} sounds", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(p.muted) }))
+            v.scroll("list", ui.Box { w: .Fill, h: .Fill, gap: 2.0 }) { mut v =>
+                for i in 0..sounds.len() {
+                    let name = sounds[i]
+                    let mark = if name == current { "✓  " } else { "   " }
+                    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 24.0 } }) { mut v =>
+                        menu_item(mut v, "s", "${mark}${name}", 220.0, p, Msg.ChooseSound { sound: name.clone() })
+                    }
+                }
+            }
+        }
+    }
 }

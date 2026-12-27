@@ -1,0 +1,602 @@
+namespace retake.app
+
+priv fn midi_note_on(pitch: u8, vel: u8) -> MidiMsg { MidiMsg { status: 0x90u8, d1: pitch, d2: vel } }
+priv fn midi_note_off(pitch: u8) -> MidiMsg { MidiMsg { status: 0x80u8, d1: pitch, d2: 0u8 } }
+priv fn midi_cc(cc: u8, val: u8) -> MidiMsg { MidiMsg { status: 0xB0u8, d1: cc, d2: val } }
+priv fn midi_pb(val14: u64) -> MidiMsg {
+    MidiMsg { status: 0xE0u8, d1: (val14 & 0x7Fu64).to_u8(), d2: ((val14 >> 7) & 0x7Fu64).to_u8() }
+}
+priv fn midi_at(val: u8) -> MidiMsg { MidiMsg { status: 0xD0u8, d1: val, d2: 0u8 } }
+
+priv fn last_record(s: State) -> Option<RecordHand> {
+    let found: Option<RecordHand> = .None
+    for a in s.out {
+        if a is .Io { cmd } && cmd is .Record { hand } {
+            found = .Some(RecordHand { seq: hand.seq, restores: hand.restores, edit: retake.song.record_edit_copy(hand.edit) })
+        }
+    }
+    found
+}
+
+test "MIDI recording captures chords, sustain pedal, CC sweeps, pitch bend and aftertouch, and undoes cleanly" {
+    let s = with_clips()
+    update(mut s, Msg.Arm { lane: 0 })
+    assert s.armed == .Some(0)
+    s.pos = 12.0 // bar 7 (2 s per bar at 120 BPM)
+    update(mut s, Msg.ToggleRecord)
+    assert s.recording.is_some() && s.playing
+
+    // Play a C major chord (C3, E3, G3) with sustain pedal held past note-off.
+    update(mut s, Msg.Midi { msg: midi_cc(64u8, 127u8) })
+    update(mut s, Msg.Midi { msg: midi_note_on(48u8, 110u8) })
+    s.pos = 12.01
+    update(mut s, Msg.Midi { msg: midi_note_on(52u8, 100u8) })
+    s.pos = 12.015
+    update(mut s, Msg.Midi { msg: midi_note_on(55u8, 105u8) })
+    // Sweep CC 74 cutoff, CC 1 mod wheel, pitch bend, and aftertouch.
+    s.pos = 12.5
+    update(mut s, Msg.Midi { msg: midi_cc(74u8, 32u8) })
+    update(mut s, Msg.Midi { msg: midi_note_off(48u8) })
+    update(mut s, Msg.Midi { msg: midi_note_off(52u8) })
+    update(mut s, Msg.Midi { msg: midi_note_off(55u8) })
+    // Notes are still sustained while CC 64 >= 64.
+    if s.recording is .Some(rec) { assert rec.held.len() == 3 && rec.done.is_empty() } else { assert false }
+
+    s.pos = 13.0
+    update(mut s, Msg.Midi { msg: midi_cc(74u8, 110u8) })
+    update(mut s, Msg.Midi { msg: midi_cc(1u8, 90u8) })
+    update(mut s, Msg.Midi { msg: midi_pb(12288u64) }) // +0.5
+    update(mut s, Msg.Midi { msg: midi_at(80u8) })
+
+    // Release sustain in bar 8 (14.5 s): all three chord notes span into bar 8.
+    s.pos = 14.5
+    update(mut s, Msg.Midi { msg: midi_cc(64u8, 0u8) })
+    if s.recording is .Some(rec) { assert rec.held.is_empty() && rec.done.len() == 3 } else { assert false }
+
+    // Stop recording at bar 8 end (15.5 s).
+    s.pos = 15.5
+    update(mut s, Msg.ToggleRecord)
+    assert s.recording.is_none() && s.undo.len() == 1
+    let .Some(rh) = last_record(s) else { assert false; return }
+    assert !rh.edit.undo
+    assert rh.edit.pattern.name == "bass rec 1"
+    assert rh.edit.pattern.lane == "bass" && rh.edit.pattern.bars == 2
+    // Chord grouped into one note entry covering 3 pitches, lasting ~2.5 s (20 sixteenths).
+    assert rh.edit.pattern.notes.len() == 1
+    assert rh.edit.pattern.notes[0].pitch == .Some("C3 E3 G3")
+    assert rh.edit.pattern.notes[0].len >= 19.5 && rh.edit.pattern.notes[0].len <= 20.5
+    // All 5 controllers captured: sustain, cutoff, mod, pitch_bend, aftertouch.
+    let cnames: Vec<str> = [c.name.clone() for c in rh.edit.pattern.controllers]
+    assert cnames.contains("sustain") && cnames.contains("cutoff") && cnames.contains("mod")
+        && cnames.contains("pitch_bend") && cnames.contains("aftertouch")
+    // Immediately previews in the timeline before the render finishes.
+    assert clip_lines(s, 0) == "p@1+0x4 q@5+0x2 bass rec 1@7+0x2"
+
+    // Cmd+Z undoes the entire recording in one step.
+    update(mut s, Msg.Undo)
+    assert clip_lines(s, 0) == "p@1+0x4 q@5+0x2" && s.undo.is_empty()
+    let .Some(ru) = last_record(s) else { assert false; return }
+    assert ru.edit.undo && ru.restores == .Some(rh.seq)
+}
+
+test "controller-only MIDI recording preserves existing notes on the lane" {
+    let s = with_clips()
+    // Record ONLY CC 74 cutoff over bar 5..6 where clip "q" already lives on lane 0.
+    update(mut s, Msg.Arm { lane: 0 })
+    s.pos = 8.0 // bar 5
+    update(mut s, Msg.ToggleRecord)
+    for k in 0..20u64 {
+        s.pos = 8.0 + k.to_f32() * 0.15
+        let val = std.num.min(k * 6, 127u64).to_u8()
+        update(mut s, Msg.Midi { msg: midi_cc(74u8, val) })
+    }
+    s.pos = 11.5
+    update(mut s, Msg.ToggleRecord)
+    let .Some(rh) = last_record(s) else { assert false; return }
+    assert rh.edit.pattern.controllers.len() == 1 && rh.edit.pattern.controllers[0].name == "cutoff"
+    // Linear sweep thinned from 20 raw MIDI messages down to <= 4 clean breakpoints.
+    assert rh.edit.pattern.controllers[0].points.len() <= 4
+    // Existing note from clip "q" (at bar 5 = 1.2.1 locally) was preserved!
+    assert rh.edit.pattern.notes.len() == 1 && rh.edit.pattern.notes[0].at == "1.2.1"
+    // New clip replaced "q@5+0x2" cleanly.
+    assert clip_lines(s, 0) == "p@1+0x4 bass rec 1@5+0x2"
+}
+
+test "Esc discards an active recording, and R shortcut toggles recording in the UI" {
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    let s = with_clips()
+    step(mut w, mut sh, s)
+
+    // Press R to start recording (auto-arms lane 0 and starts playback).
+    w.input_with(mut s, ui.Input.Key { key: ch('r') }, draw, on)
+    assert s.recording.is_some() && s.armed == .Some(0) && s.playing
+    s.pos = 12.0
+    update(mut s, Msg.Midi { msg: midi_note_on(60u8, 100u8) })
+    s.pos = 12.5
+    step(mut w, mut sh, s) // Draws live red recording band & held note cleanly.
+
+    // Esc discards without touching clips or undo stack.
+    w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Escape }, draw, on)
+    assert s.recording.is_none() && s.undo.is_empty() && last_record(s).is_none()
+    assert s.notice == "Recording discarded."
+
+    // Start recording again, play a note, then press Space to stop playback and commit.
+    s.pos = 12.0
+    w.input_with(mut s, ui.Input.Key { key: ch('r') }, draw, on)
+    update(mut s, Msg.Midi { msg: midi_note_on(60u8, 100u8) })
+    s.pos = 12.5
+    update(mut s, Msg.Midi { msg: midi_note_off(60u8) })
+    w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Space }, draw, on)
+    assert s.recording.is_none() && !s.playing && last_record(s).is_some()
+}
+
+test "live MIDI monitor synth responds to notes, sustain, pitch bend, CC cutoff and click with finite output" {
+    let m = MonitorSynth.new()
+    m.handle(.Msg { msg: midi_cc(74u8, 96u8) })
+    m.handle(.Msg { msg: midi_cc(1u8, 64u8) })
+    m.handle(.Msg { msg: midi_pb(10240u64) })
+    m.handle(.Msg { msg: midi_cc(64u8, 127u8) })
+    m.handle(.Msg { msg: midi_note_on(60u8, 100u8) })
+    m.handle(.Msg { msg: midi_note_off(60u8) }) // held by sustain
+    let buf: Vec<f32> = Vec.filled(512, 0.0f32)
+    m.mix_into(mut buf.items.slice_mut(0, 512), true, 0, 120.0, 4)
+    let peak: f32 = 0.0
+    for x in buf {
+        assert std.f32.is_finite(x)
+        peak = std.f32.max(peak, x.abs())
+    }
+    assert peak > 0.01 && peak <= 0.98
+    let _ = m.handle(.Panic)
+}
+
+test "Audio & MIDI settings open via Cmd+, apply device/buffer/MIDI/channel/toggles, filter channels and close on Esc" {
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    let s = with_clips()
+    s.devices = DeviceSnapshot {
+        audio_outputs: ["MacBook Pro Speakers", "USB Audio Interface"],
+        active_audio: "MacBook Pro Speakers",
+        sample_rate: 48000,
+        actual_buffer: 64,
+        latency_ms: 4.2,
+        midi_inputs: ["Keystep 37", "Launchpad"],
+    }
+    step(mut w, mut sh, s)
+
+    // Cmd+, opens the Audio & MIDI settings panel and requests a device refresh.
+    w.input_with(mut s, ui.Input.Key { key: ch(','), mods: ui.Mods { cmd: true } }, draw, on)
+    assert s.settings_open
+    let refreshed = false
+    for a in s.out { if a is .RefreshDevices { refreshed = true } }
+    assert refreshed
+    step(mut w, mut sh, s)
+
+    // Select an audio device and buffer size -> emits ApplyAudio and SaveSettings.
+    s.out = []
+    update(mut s, Msg.SetAudioDevice { name: "USB Audio Interface" })
+    update(mut s, Msg.SetBufferSize { frames: 128u32 })
+    assert s.settings.audio_device == "USB Audio Interface" && s.settings.buffer_frames == 128u32
+    let applied_audio = false
+    let saved = false
+    for a in s.out {
+        if a is .ApplyAudio { device, buffer_frames } && device == "USB Audio Interface" && buffer_frames == 128u32 { applied_audio = true }
+        if a is .SaveSettings { .. } { saved = true }
+    }
+    assert applied_audio && saved
+
+    // Select a MIDI port and filter to MIDI channel 2.
+    s.out = []
+    update(mut s, Msg.SetMidiDevice { name: "Keystep 37" })
+    update(mut s, Msg.SetMidiChannel { channel: 2u64 })
+    let applied_midi = false
+    for a in s.out { if a is .ApplyMidi { device } && device == "Keystep 37" { applied_midi = true } }
+    assert applied_midi && s.settings.midi_channel == 2u64
+
+    // MIDI channel 1 message is ignored while channel 2 message is monitored & recorded.
+    update(mut s, Msg.Arm { lane: 0 })
+    s.out = []
+    update(mut s, Msg.Midi { msg: MidiMsg { status: 0x90u8, d1: 60u8, d2: 100u8 } }) // ch 1 -> ignored
+    assert s.out.is_empty()
+    update(mut s, Msg.Midi { msg: MidiMsg { status: 0x91u8, d1: 62u8, d2: 100u8 } }) // ch 2 -> monitored
+    let live_sent = false
+    for a in s.out { if a is .MidiLive { ev } && ev is .Msg { .. } { live_sent = true } }
+    assert live_sent
+
+    // Disabling live MIDI monitor sends Panic and suppresses live synth output.
+    s.out = []
+    update(mut s, Msg.ToggleMidiMonitor)
+    assert !s.settings.midi_monitor
+    let panicked = false
+    for a in s.out { if a is .MidiLive { ev } && ev is .Panic { panicked = true } }
+    assert panicked
+    s.out = []
+    update(mut s, Msg.Midi { msg: MidiMsg { status: 0x91u8, d1: 64u8, d2: 100u8 } })
+    assert s.out.is_empty()
+
+    // Toggling recording click updates settings.
+    update(mut s, Msg.ToggleRecClick)
+    assert !s.settings.rec_click
+
+    // Esc closes the settings sheet cleanly.
+    step(mut w, mut sh, s)
+    w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Escape }, draw, on)
+    assert !s.settings_open
+
+    // Settings sanitize & JSON round-trip.
+    let raw = sanitize_settings(AudioMidiSettings { audio_device: "DAC", buffer_frames: 99u32, midi_device: "Keystep", midi_channel: 42u64, midi_monitor: false, rec_click: false })
+    assert raw.buffer_frames == 128u32 && raw.midi_channel == 16u64 && target_for_buffer(512u32) == 1536u32
+}
+
+test "exact recording timestamps subtract output delay and prepared note matches final render" {
+    // 10 ms output delay at anchor frame 48000 (1.0 s), key pressed 5 ms after anchor -> 0.995 s.
+    let t_s = midi_song_seconds(true, 48000, 48000, 1000000000, 10000000, 1005000000)
+    assert (t_s - 0.995).abs() < 0.0005
+    // When paused, falls back to current position.
+    assert (midi_song_seconds(false, 24000, 48000, 1000000000, 10000000, 1005000000) - 0.5).abs() < 0.0001
+
+    // Prepared note played at full velocity with no CC 74 cutoff matches the prepared stereo buffer sample-for-sample!
+    let m = MonitorSynth.new()
+    let retired = std.sync.Channel<RetiredBuf>.new(16)
+    let meta = retake.engine.PrepMeta { lane: "bass", sound: "organ", pitched: true, one_shot: false, release_s: 0.08 }
+    m.apply_prep(.Reset { meta }, retired)
+    let prep: Vec<f32> = Vec.filled(4800 * 2, 0.0f32)
+    for i in 0..4800u64 {
+        let s = (i.to_f64() * 0.03).sin().to_f32() * 0.4
+        prep[i * 2] = s
+        prep[i * 2 + 1] = s * 0.75
+    }
+    let copy: Vec<f32> = [x for x in prep]
+    m.apply_prep(.Key { midi: 60u8, samples: copy }, retired)
+    // Pressing prepared key 60 returns .None (no urgent miss); pressing unprepared key 64 returns .Some(64).
+    assert m.handle(.Msg { msg: midi_note_on(60u8, 127u8) }) is .None
+    let out: Vec<f32> = Vec.filled(512 * 2, 0.0f32)
+    assert m.render_live(mut out.items.slice_mut(0, out.len()))
+    let max_err: f32 = 0.0
+    for i in 0..512u64 {
+        max_err = std.f32.max(max_err, (out[i * 2] - prep[i * 2]).abs())
+        max_err = std.f32.max(max_err, (out[i * 2 + 1] - prep[i * 2 + 1]).abs())
+    }
+    assert max_err < 0.0005
+    // Note off decays smoothly using measured release_s (~80 ms to -40 dB).
+    let _ = m.handle(.Msg { msg: midi_note_off(60u8) })
+    let tail: Vec<f32> = Vec.filled(4800 * 2, 0.0f32)
+    let _ = m.render_live(mut tail.items.slice_mut(0, tail.len()))
+    assert tail[4799 * 2].abs() < 0.01
+
+    // Unprepared key 64 triggers fallback synth AND reports .Some(64) for priority preparation.
+    assert m.handle(.Msg { msg: midi_note_on(64u8, 100u8) }) == .Some(64u8)
+    std.sync.Channel.close_drain(move retired) { move item => let _ = item }
+}
+
+test "armed track sound selector updates prepared sound and saves chosen sound in recorded notes" {
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    let s = with_clips()
+    if s.cur is .Some(t) {
+        let next = t.clone()
+        next.lane_sounds = [["organ", "growl", "sub"], ["kick", "kick_soft", "kick_far"]]
+        s.cur = .Some(next)
+    }
+    update(mut s, Msg.Arm { lane: 0 })
+    assert chosen_sound(s, 0) == "bass" || chosen_sound(s, 0) == "organ"
+    update(mut s, Msg.SoundMenu)
+    assert s.sound_menu
+    step(mut w, mut sh, s)
+    s.out = []
+    update(mut s, Msg.ChooseSound { sound: "growl" })
+    assert !s.sound_menu && chosen_sound(s, 0) == "growl"
+    let prepped = false
+    for a in s.out { if a is .Prepare { lane_id, sound, .. } && lane_id == "bass" && sound == "growl" { prepped = true } }
+    assert prepped
+
+    // Recording a note on bass now writes `"sound": "growl"` into the recorded pattern.
+    s.pos = 12.0
+    update(mut s, Msg.ToggleRecord)
+    update(mut s, Msg.MidiAt { msg: midi_note_on(48u8, 110u8), at_s: 12.0 })
+    update(mut s, Msg.MidiAt { msg: midi_note_off(48u8), at_s: 12.5 })
+    s.pos = 13.0
+    update(mut s, Msg.ToggleRecord)
+    let .Some(rh) = last_record(s) else { assert false; return }
+    assert rh.edit.pattern.notes.len() == 1 && rh.edit.pattern.notes[0].sound == .Some("growl")
+}
+
+test "instrument_print hashes instrument files without overflowing" {
+    provide { std.sys.MemFs } {
+        retake.song.atomic_write_text("s/instruments/band.blood", "namespace song.test\n// hello world 1234567890\n")?
+        let h1 = instrument_print("s", 1)
+        assert !h1.is_empty() && h1 != "t1"
+        retake.song.atomic_write_text("s/instruments/band.blood", "namespace song.test\n// changed\n")?
+        let h2 = instrument_print("s", 1)
+        assert h2 != h1
+    }
+}
+
+test "add track sheet, Cmd+Shift+N, auto-arm on load, delete track, Cmd+Backspace and Cmd+Z" {
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    let s = with_clips()
+    if s.cur is .Some(t) {
+        let next = t.clone()
+        next.lane_sounds = [["organ", "growl"], ["kick", "kick_soft"]]
+        s.cur = .Some(next)
+    }
+    step(mut w, mut sh, s)
+
+    // Cmd+Shift+N opens the Add Track sheet; draw renders it cleanly.
+    w.input_with(mut s, ui.Input.Key { key: ch('n'), mods: ui.Mods { cmd: true, shift: true } }, draw, on)
+    assert s.track_menu
+    step(mut w, mut sh, s)
+
+    // Adding a built-in Synth Bass track emits IoCmd.Track, pushes undo, and schedules auto-arm.
+    s.out = []
+    update(mut s, Msg.AddTrack { id: "synth_bass", name: "Synth Bass", sounds: ["rt_moog_bass", "rt_moog_growl"] })
+    assert !s.track_menu && s.undo.len() == 1 && s.auto_arm_lane == .Some("synth_bass")
+    let sent_add = false
+    for a in s.out { if a is .Io { cmd } && cmd is .Track { hand } && hand.edit.add && hand.edit.lane.id == "synth_bass" { sent_add = true } }
+    assert sent_add
+
+    // Deleting lane 1 via Cmd+Backspace when open sends a delete TrackHand and disarms/cleans up.
+    update(mut s, Msg.OpenLane { lane: 1 })
+    step(mut w, mut sh, s)
+    s.out = []
+    w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Backspace, mods: ui.Mods { cmd: true } }, draw, on)
+    assert s.undo.len() == 2
+    let sent_del = false
+    for a in s.out { if a is .Io { cmd } && cmd is .Track { hand } && !hand.edit.add && hand.edit.lane.id == "kick" { sent_del = true } }
+    assert sent_del
+
+    // Cmd+Z reverses the delete (add: true with restores set).
+    s.out = []
+    update(mut s, Msg.Undo)
+    let sent_undo = false
+    for a in s.out { if a is .Io { cmd } && cmd is .Track { hand } && hand.edit.add && hand.restores.is_some() { sent_undo = true } }
+    assert sent_undo
+
+    // Cannot delete the last remaining track.
+    if s.cur is .Some(t) {
+        let one = t.clone()
+        one.lane_ids = ["bass"]
+        one.lane_names = ["Bass"]
+        one.blocks = [one.blocks[0].clone()]
+        one.clips = [one.clips[0].clone()]
+        one.info = [one.info[0].clone()]
+        s.cur = .Some(one)
+    }
+    s.out = []
+    update(mut s, Msg.DeleteTrack { lane: 0 })
+    assert s.notice == "A song needs at least one track." && s.out.is_empty()
+}
+
+test "pointer clicks work inside add_track_menu, settings_panel and sound_menu" {
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    let s = with_clips()
+    if s.cur is .Some(t) {
+        let next = t.clone()
+        next.lane_sounds = [["organ", "growl"], ["kick", "kick_soft"]]
+        s.cur = .Some(next)
+    }
+    step(mut w, mut sh, s)
+
+    // Click "+ Track" in the Mix header row to open the sheet.
+    let add_btn = ui.key("root").child("body").child("row").child("main").child("upper").child("cols").child("mixer").child("Mix").child("add")
+    let .Some(ar) = w.rect_of(add_btn) else { assert false; return }
+    click(mut w, mut s, ar.x + ar.w * 0.5, ar.y + ar.h * 0.5)
+    assert s.track_menu
+    step(mut w, mut sh, s)
+
+    // Click the first built-in template row ("Synth Bass") inside the sheet.
+    let row0 = ui.key("root").child("body").child("track_at").child("tracks").child("list").index(0).child("tpl").child("hit")
+    let .Some(r0) = w.rect_of(row0) else { assert false; return }
+    s.out = []
+    click(mut w, mut s, r0.x + r0.w * 0.5, r0.y + r0.h * 0.5)
+    assert !s.track_menu && s.auto_arm_lane == .Some("synth_bass")
+    let sent_add = false
+    for a in s.out { if a is .Io { cmd } && cmd is .Track { hand } && hand.edit.add && hand.edit.lane.id == "synth_bass" { sent_add = true } }
+    assert sent_add
+    step(mut w, mut sh, s)
+
+    // Reopen and click Cancel inside the sheet.
+    click(mut w, mut s, ar.x + ar.w * 0.5, ar.y + ar.h * 0.5)
+    assert s.track_menu
+    step(mut w, mut sh, s)
+    let cancel_btn = ui.key("root").child("body").child("track_at").child("tracks").child("head").child("close")
+    let .Some(cr) = w.rect_of(cancel_btn) else { assert false; return }
+    click(mut w, mut s, cr.x + cr.w * 0.5, cr.y + cr.h * 0.5)
+    assert !s.track_menu
+    step(mut w, mut sh, s)
+
+    // Reopen and click outside the sheet on the backdrop.
+    click(mut w, mut s, ar.x + ar.w * 0.5, ar.y + ar.h * 0.5)
+    assert s.track_menu
+    step(mut w, mut sh, s)
+    click(mut w, mut s, 60.0, 400.0)
+    assert !s.track_menu
+    step(mut w, mut sh, s)
+
+    // Open Audio & MIDI settings and click a buffer size button, then click outside.
+    update(mut s, Msg.Settings)
+    assert s.settings_open
+    step(mut w, mut sh, s)
+    let b64 = ui.key("root").child("body").child("settings_at").child("settings").child("body").child("audio").child("buf_row").child("sizes").child("b64")
+    let .Some(br) = w.rect_of(b64) else { assert false; return }
+    click(mut w, mut s, br.x + br.w * 0.5, br.y + br.h * 0.5)
+    assert s.settings_open && s.settings.buffer_frames == 64u32
+    step(mut w, mut sh, s)
+    click(mut w, mut s, 60.0, 400.0)
+    assert !s.settings_open
+    step(mut w, mut sh, s)
+
+    // Arm lane 0, open sound menu, click the second sound ("growl").
+    update(mut s, Msg.Arm { lane: 0 })
+    update(mut s, Msg.SoundMenu)
+    assert s.sound_menu
+    step(mut w, mut sh, s)
+    let snd1 = ui.key("root").child("body").child("sound_at").child("menu").child("list").index(1).child("s")
+    let .Some(sr) = w.rect_of(snd1) else { assert false; return }
+    click(mut w, mut s, sr.x + sr.w * 0.5, sr.y + sr.h * 0.5)
+    assert !s.sound_menu && chosen_sound(s, 0) == "growl"
+}
+
+test "MIDI Learn end-to-end: pointer pick, CC bind, live control, Active track follow, invert, and Mappings sheet" {
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    let s = with_clips()
+    step(mut w, mut sh, s)
+
+    // Click the "MIDI" pill in the lower bar to enter MIDI Learn mode (auto-opens lane 0 strip).
+    let pill = ui.key("root").child("body").child("row").child("main").child("lower").child("head").child("midi_learn")
+    let .Some(pr) = w.rect_of(pill) else { assert false; return }
+    click(mut w, mut s, pr.x + pr.w * 0.5, pr.y + pr.h * 0.5)
+    assert s.midi_learn && strip_lane(s) == .Some(0u64)
+    step(mut w, mut sh, s)
+
+    // Click the Tone slider (index 2 in lane 0) -> arms it for MIDI Learn without altering its value.
+    let before_tone = s.mix.value("bass", .Tone)
+    let tone_id = lane_slider_id(0, 2)
+    let .Some(tr) = w.rect_of(tone_id) else { assert false; return }
+    click(mut w, mut s, tr.x + tr.w * 0.5, tr.y + tr.h * 0.5)
+    assert s.learn_target == .Some(LearnTarget { lane: 0, control: .Tone })
+    assert s.mix.value("bass", .Tone) == before_tone
+    assert midi_learn_badge(s, 0, .Tone) == "Move CC…"
+    step(mut w, mut sh, s)
+
+    // Move hardware CC 74 on channel 1 -> binds CC 74 -> bass · tone and saves settings.
+    s.out = []
+    update(mut s, Msg.Midi { msg: midi_cc(74u8, 64u8) })
+    assert s.learn_target is .None && s.settings.midi_mappings.len() == 1
+    assert s.settings.midi_mappings[0].cc == 74 && s.settings.midi_mappings[0].lane == "bass" && s.settings.midi_mappings[0].control == "tone"
+    assert midi_learn_badge(s, 0, .Tone) == "CC 74"
+    let saved = false
+    for a in s.out { if a is .SaveSettings { .. } { saved = true } }
+    assert saved
+
+    // Click "Done" in the MIDI Learn banner to exit Learn mode.
+    step(mut w, mut sh, s)
+    let done_btn = ui.key("root").child("body").child("row").child("main").child("lower").child("learn_bar").child("inner").child("done")
+    let .Some(dr) = w.rect_of(done_btn) else { assert false; return }
+    click(mut w, mut s, dr.x + dr.w * 0.5, dr.y + dr.h * 0.5)
+    assert !s.midi_learn
+
+    // Moving CC 74 to 127 now drives bass Tone to its max and emits Mix + Claim.
+    s.out = []
+    update(mut s, Msg.Midi { msg: midi_cc(74u8, 127u8) })
+    assert (s.mix.value("bass", .Tone) - retake.mixer.Control.Tone.spec().max).abs() < 0.01
+    let sent_mix = false
+    for a in s.out { if a is .Mix { .. } { sent_mix = true } }
+    assert sent_mix
+
+    // Open the floating MIDI Mappings sheet and toggle Track -> Active follow ("*") and Invert by pointer.
+    update(mut s, Msg.MidiMapMenu)
+    assert s.midi_map_open
+    step(mut w, mut sh, s)
+    let follow_btn = ui.key("root").child("body").child("map_at").child("maps").child("list").index(0).child("follow")
+    let .Some(fr) = w.rect_of(follow_btn) else { assert false; return }
+    click(mut w, mut s, fr.x + fr.w * 0.5, fr.y + fr.h * 0.5)
+    assert s.settings.midi_mappings[0].lane == "*"
+
+    step(mut w, mut sh, s)
+    let inv_btn = ui.key("root").child("body").child("map_at").child("maps").child("list").index(0).child("inv")
+    let .Some(ir) = w.rect_of(inv_btn) else { assert false; return }
+    click(mut w, mut s, ir.x + ir.w * 0.5, ir.y + ir.h * 0.5)
+    assert s.settings.midi_mappings[0].invert
+
+    // Switch open lane to lane 1 ("kick"): CC 74 = 127 (inverted -> 0.0) drives kick Tone to min.
+    update(mut s, Msg.OpenLane { lane: 1 })
+    update(mut s, Msg.Midi { msg: midi_cc(74u8, 127u8) })
+    assert (s.mix.value("kick", .Tone) - retake.mixer.Control.Tone.spec().min).abs() < 0.01
+
+    // Click "×" in the Mappings sheet to delete the mapping, then click outside to close.
+    step(mut w, mut sh, s)
+    let del_btn = ui.key("root").child("body").child("map_at").child("maps").child("list").index(0).child("del")
+    let .Some(xr) = w.rect_of(del_btn) else { assert false; return }
+    click(mut w, mut s, xr.x + xr.w * 0.5, xr.y + xr.h * 0.5)
+    assert s.settings.midi_mappings.is_empty()
+    step(mut w, mut sh, s)
+    click(mut w, mut s, 40.0, 400.0)
+    assert !s.midi_map_open
+}
+
+test "MIDI Learn settings persistence and backward-compatible JSON load" {
+    provide { std.sys.MemFs } {
+        // Older settings.json without midi_mappings loads cleanly with empty mappings.
+        retake.song.atomic_write_text("old.json", "{\"audio_device\":\"\",\"buffer_frames\":128,\"midi_device\":\"\",\"midi_channel\":0,\"midi_monitor\":true,\"rec_click\":true}")?
+        let old = sanitize_settings(retake.song.read_json<AudioMidiSettings>("old.json")?)
+        assert old.buffer_frames == 128u32 && old.midi_mappings.is_empty()
+
+        // Round-trip with mappings preserves cc, channel, lane, control, and invert.
+        old.midi_mappings.push(MidiMapping { cc: 21, channel: 2, lane: "*", control: "drive", invert: true })
+        old.midi_mappings.push(MidiMapping { cc: 71, channel: 1, lane: "", control: "plate", invert: false })
+        retake.song.write_json("new.json", old)?
+        let got = sanitize_settings(retake.song.read_json<AudioMidiSettings>("new.json")?)
+        assert got.midi_mappings.len() == 2
+        assert got.midi_mappings[0].cc == 21 && got.midi_mappings[0].lane == "*" && got.midi_mappings[0].invert
+        assert got.midi_mappings[1].cc == 71 && got.midi_mappings[1].lane.is_empty() && got.midi_mappings[1].control == "plate"
+    }
+}
+
+test "newly added empty synth tracks are pitched, not drums, and recording preserves all pitches" {
+    assert !looks_like_drum_lane(retake.song.Lane { id: "lead", name: "Lead", sounds: ["rt_moog_lead", "rt_prophet_sync", "rt_wt_lead"] })
+    assert !looks_like_drum_lane(retake.song.Lane { id: "synth_bass", name: "Synth Bass", sounds: ["rt_moog_bass"] })
+    assert looks_like_drum_lane(retake.song.Lane { id: "drums", name: "Drums", sounds: ["rt_kick", "rt_snare"] })
+
+    // Even if `t.info[lane].drum` was stale true, prep_status.pitched == true overrides it and writes real pitches.
+    let s = with_clips()
+    if s.cur is .Some(t) {
+        let next = t.clone()
+        next.lane_sounds = [["rt_moog_lead", "rt_prophet_sync", "rt_wt_lead"], ["kick"]]
+        next.info = [LaneInfo { drum: true, params: [] }, LaneInfo { drum: true, params: [] }]
+        s.cur = .Some(next)
+    }
+    s.armed = .Some(0)
+    s.prep_status = .Some(PrepStatus {
+        lane_id: "bass", sound: "rt_moog_lead", ready: 61, total: 61,
+        pitched: true, drum_sounds: [],
+    })
+    s.pos = 12.0
+    update(mut s, Msg.ToggleRecord)
+    update(mut s, Msg.MidiAt { msg: midi_note_on(60u8, 100u8), at_s: 12.0 })
+    update(mut s, Msg.MidiAt { msg: midi_note_off(60u8), at_s: 12.4 })
+    update(mut s, Msg.MidiAt { msg: midi_note_on(67u8, 110u8), at_s: 12.5 })
+    update(mut s, Msg.MidiAt { msg: midi_note_off(67u8), at_s: 12.9 })
+    s.pos = 13.0
+    update(mut s, Msg.ToggleRecord)
+    let .Some(rh) = last_record(s) else { assert false; return }
+    assert rh.edit.pattern.notes.len() == 2
+    assert rh.edit.pattern.notes[0].pitch == .Some("C4")
+    assert rh.edit.pattern.notes[1].pitch == .Some("G4")
+    // Both notes stay on the chosen sound (default rt_moog_lead -> None), not cycled across lead presets.
+    assert rh.edit.pattern.notes[0].sound is .None && rh.edit.pattern.notes[1].sound is .None
+}
+
+test "mono MonitorSynth chokes earlier voice when a later note plays" {
+    let m = MonitorSynth.new()
+    let retired = std.sync.Channel<RetiredBuf>.new(0)
+    let meta = retake.engine.PrepMeta {
+        lane: "lead", sound: "rt_moog_lead", pitched: true, one_shot: false, release_s: 0.3, mono: true,
+    }
+    let tone = Vec.filled<f32>(96000, 0.5f32)
+    m.apply_prep(.Reset { meta }, retired)
+    m.apply_prep(.Key { midi: 60u8, samples: tone.clone() }, retired)
+    m.apply_prep(.Key { midi: 64u8, samples: tone }, retired)
+
+    let _ = m.handle(.Msg { msg: midi_note_on(60u8, 127u8) })
+    let buf = Vec.filled<f32>(4000, 0.0f32) // 2000 frames (> 25 ms)
+    assert m.render_live(mut buf.items.slice_mut(0, 4000))
+
+    // Playing note 64 > 25 ms later chokes note 60; after 200 frames (> 144 choke fade) only note 64 rings.
+    let _ = m.handle(.Msg { msg: midi_note_on(64u8, 127u8) })
+    let tail = Vec.filled<f32>(512, 0.0f32)
+    assert m.render_live(mut tail.items.slice_mut(0, 512))
+    // Peak should settle near 0.5 (1 voice), not 1.0 (2 overlapping voices).
+    let end_amp = tail[510].abs()
+    assert end_amp > 0.35 && end_amp < 0.65
+    std.sync.Channel.close_drain(move retired) { move item => let _ = item }
+}

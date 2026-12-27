@@ -64,10 +64,12 @@ static OSStatus device_notice(AudioObjectID obj, UInt32 n, const AudioObjectProp
         if (addrs[i].mSelector == kAudioDeviceProcessorOverload) {
             atomic_fetch_add(&a->overloads, 1);
         } else if (addrs[i].mSelector == kAudioHardwarePropertyDefaultOutputDevice) {
-            AudioDeviceID d = 0;
-            UInt32 size = sizeof d;
-            AudioObjectGetPropertyData(kAudioObjectSystemObject, &addr_default, 0, NULL, &size, &d);
-            if (d != a->dev.id) atomic_store(&a->lost, 1);
+            if (a->want_device_name[0] == '\0') {
+                AudioDeviceID d = 0;
+                UInt32 size = sizeof d;
+                AudioObjectGetPropertyData(kAudioObjectSystemObject, &addr_default, 0, NULL, &size, &d);
+                if (d != a->dev.id) atomic_store(&a->lost, 1);
+            }
         } else {
             UInt32 alive = 0, size = sizeof alive;
             OSStatus e = AudioObjectGetPropertyData(a->dev.id, &addr_alive, 0, NULL, &size, &alive);
@@ -99,16 +101,113 @@ static void device_close(rt_audio *a) {
     a->dev.id = 0;
 }
 
-// Opens the unit that plays on the system default device.
+static int device_has_output(AudioDeviceID d) {
+    AudioObjectPropertyAddress p = {kAudioDevicePropertyStreamConfiguration, kAudioDevicePropertyScopeOutput,
+                                    kAudioObjectPropertyElementMain};
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(d, &p, 0, NULL, &size) != noErr || size < sizeof(AudioBufferList)) return 0;
+    AudioBufferList *list = malloc(size);
+    if (!list) return 0;
+    int ch = 0;
+    if (AudioObjectGetPropertyData(d, &p, 0, NULL, &size, list) == noErr) {
+        for (UInt32 i = 0; i < list->mNumberBuffers; i++) ch += (int)list->mBuffers[i].mNumberChannels;
+    }
+    free(list);
+    return ch > 0;
+}
+
+static uint64_t copy_device_name(AudioDeviceID d, uint8_t *out, size_t len) {
+    if (!d || !out || !len) return 0;
+    AudioObjectPropertyAddress name = {kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal,
+                                       kAudioObjectPropertyElementMain};
+    CFStringRef s = NULL;
+    UInt32 size = sizeof s;
+    if (AudioObjectGetPropertyData(d, &name, 0, NULL, &size, &s) != noErr || !s) return 0;
+    CFIndex used = 0;
+    CFStringGetBytes(s, CFRangeMake(0, CFStringGetLength(s)), kCFStringEncodingUTF8, '?', false,
+                     out, (CFIndex)len, &used);
+    CFRelease(s);
+    return (uint64_t)used;
+}
+
+static AudioDeviceID find_output_device_by_name(const char *want) {
+    if (!want || !want[0]) return 0;
+    AudioObjectPropertyAddress p = {kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal,
+                                    kAudioObjectPropertyElementMain};
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &p, 0, NULL, &size) != noErr || size == 0) return 0;
+    UInt32 n = size / (UInt32)sizeof(AudioDeviceID);
+    AudioDeviceID *ids = malloc(size);
+    if (!ids) return 0;
+    AudioDeviceID found = 0;
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &p, 0, NULL, &size, ids) == noErr) {
+        for (UInt32 i = 0; i < n; i++) {
+            if (!device_has_output(ids[i])) continue;
+            uint8_t buf[128];
+            uint64_t m = copy_device_name(ids[i], buf, sizeof(buf) - 1);
+            buf[m] = '\0';
+            if (strcmp((const char *)buf, want) == 0) { found = ids[i]; break; }
+        }
+    }
+    free(ids);
+    return found;
+}
+
+uint64_t rt_audio_output_count(void) {
+    AudioObjectPropertyAddress p = {kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal,
+                                    kAudioObjectPropertyElementMain};
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &p, 0, NULL, &size) != noErr || size == 0) return 0;
+    UInt32 n = size / (UInt32)sizeof(AudioDeviceID);
+    AudioDeviceID *ids = malloc(size);
+    if (!ids) return 0;
+    uint64_t count = 0;
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &p, 0, NULL, &size, ids) == noErr) {
+        for (UInt32 i = 0; i < n; i++) {
+            if (device_has_output(ids[i])) count++;
+        }
+    }
+    free(ids);
+    return count;
+}
+
+uint64_t rt_audio_output_name(uint64_t index, uint8_t *out, size_t len) {
+    AudioObjectPropertyAddress p = {kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal,
+                                    kAudioObjectPropertyElementMain};
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &p, 0, NULL, &size) != noErr || size == 0) return 0;
+    UInt32 n = size / (UInt32)sizeof(AudioDeviceID);
+    AudioDeviceID *ids = malloc(size);
+    if (!ids) return 0;
+    uint64_t seen = 0, used = 0;
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &p, 0, NULL, &size, ids) == noErr) {
+        for (UInt32 i = 0; i < n; i++) {
+            if (!device_has_output(ids[i])) continue;
+            if (seen == index) { used = copy_device_name(ids[i], out, len); break; }
+            seen++;
+        }
+    }
+    free(ids);
+    return used;
+}
+
+// Opens the unit on the requested device (or the system default device when empty).
 static int32_t device_open(rt_audio *a) {
     const char *want = getenv("RETAKE_AUDIO");
     a->dev.silent = want && strcmp(want, "null") == 0;
-    AudioComponentDescription desc = {kAudioUnitType_Output, kAudioUnitSubType_DefaultOutput,
+    AudioDeviceID picked = a->want_device_name[0] ? find_output_device_by_name(a->want_device_name) : 0;
+    AudioComponentDescription desc = {kAudioUnitType_Output,
+                                      picked ? kAudioUnitSubType_HALOutput : kAudioUnitSubType_DefaultOutput,
                                       kAudioUnitManufacturer_Apple, 0, 0};
     AudioComponent comp = AudioComponentFindNext(NULL, &desc);
     if (!comp) return -1;
     OSStatus e = AudioComponentInstanceNew(comp, &a->dev.unit);
     if (e != noErr) { a->dev.unit = NULL; return e; }
+    if (picked) {
+        if ((e = AudioUnitSetProperty(a->dev.unit, kAudioOutputUnitProperty_CurrentDevice,
+                                      kAudioUnitScope_Global, 0, &picked, sizeof picked)))
+            goto fail;
+    }
 
     AudioStreamBasicDescription f = {0};
     f.mSampleRate = RT_RATE;
@@ -173,14 +272,5 @@ int32_t rt_audio_realtime_thread(uint32_t period_frames) {
 // UTF-8 name of the device in use, without a terminator. Returns the bytes written.
 uint64_t rt_audio_device_name(rt_audio *a, uint8_t *out, size_t len) {
     if (a->offline || !a->dev.id || !len) return 0;
-    AudioObjectPropertyAddress name = {kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal,
-                                       kAudioObjectPropertyElementMain};
-    CFStringRef s = NULL;
-    UInt32 size = sizeof s;
-    if (AudioObjectGetPropertyData(a->dev.id, &name, 0, NULL, &size, &s) != noErr || !s) return 0;
-    CFIndex used = 0;
-    CFStringGetBytes(s, CFRangeMake(0, CFStringGetLength(s)), kCFStringEncodingUTF8, '?', false,
-                     out, (CFIndex)len, &used);
-    CFRelease(s);
-    return (uint64_t)used;
+    return copy_device_name(a->dev.id, out, len);
 }

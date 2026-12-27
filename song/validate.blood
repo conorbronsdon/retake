@@ -135,6 +135,39 @@ priv fn validate_pattern(s: Song, i: u64, mut out: Vec<Problem>) {
             report(mut out, field, "two \"${sound}\" notes start at ${n.at}")
         }
     }
+    let total_beats = (p.bars * s.beats_per_bar).to_f64()
+    for ci in 0..p.controllers.len() {
+        let c = p.controllers[ci]
+        let cfield = "${here}.controllers[${ci}]"
+        if c.name.trim().is_empty() {
+            report(mut out, "${cfield}.name", "a controller needs a name")
+        }
+        if c.cc is .Some(num) && num > 127 {
+            report(mut out, "${cfield}.cc", "MIDI CC number must be 0 to 127, not ${num}")
+        }
+        if c.points.is_empty() {
+            report(mut out, "${cfield}.points", "a controller needs at least one point")
+            continue
+        }
+        let lo_v: f64 = if c.name == "pitch_bend" { -1.0 } else { 0.0 }
+        let prev_beat: f64 = -1.0
+        for pi in 0..c.points.len() {
+            let pt = c.points[pi]
+            if !(pt.beat >= 0.0 && pt.beat <= total_beats + 0.001) {
+                report(mut out, "${cfield}.points[${pi}].beat", "controller beat ${pt.beat} is outside 0..${total_beats}")
+                break
+            }
+            if pt.beat + 0.000001 < prev_beat {
+                report(mut out, "${cfield}.points[${pi}].beat", "controller points must be in time order")
+                break
+            }
+            if !(pt.value >= lo_v - 0.0001 && pt.value <= 1.0001) {
+                report(mut out, "${cfield}.points[${pi}].value", "controller value ${pt.value} is outside ${lo_v}..1")
+                break
+            }
+            prev_beat = pt.beat
+        }
+    }
 }
 
 pub fn note_sound(lane: Lane, n: Note) -> str {

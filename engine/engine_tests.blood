@@ -264,3 +264,47 @@ test "zero-release and zero-attack ADSR never produce NaN" {
     assert std.f64.is_finite(e0.at(0.0, 0.2)) && e0.at(0.0, 0.2) == 1.0
     assert std.f64.is_finite(e0.at(0.2, 0.2)) && e0.at(0.2, 0.2) == 0.0
 }
+
+test "recorded MIDI controllers flow into Trigger, modulate audio smoothly, and emit automation curves" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let with_cc = text().replace(
+            "{ \"at\": \"1.3.1\", \"len\": 2, \"pitch\": \"A1\" }\n    ] }",
+            "{ \"at\": \"1.3.1\", \"len\": 2, \"pitch\": \"A1\", \"off\": true }\n    ], \"controllers\": [{\"name\": \"expression\", \"cc\": 11, \"points\": [{\"beat\": 0, \"value\": 0.2}, {\"beat\": 2, \"value\": 1.0}]}, {\"name\": \"cutoff\", \"cc\": 74, \"points\": [{\"beat\": 0, \"value\": 0.2}, {\"beat\": 2, \"value\": 0.9}]}, {\"name\": \"mod\", \"cc\": 1, \"points\": [{\"beat\": 0, \"value\": 0.0}, {\"beat\": 2, \"value\": 0.8}]}] }"
+        )
+        retake.song.atomic_write_text("s/song.json", with_cc)?
+        let loaded = retake.song.load_song("s")?
+        let infos = Kit.sounds(Probe {})
+        let hits = plan(loaded, infos, ["" for _ in 0..infos.len()])?
+        let bass_i: u64 = 0
+        for i in 0..hits.len() { if hits[i].event.lane == "bass" { bass_i = i } }
+        assert hits[bass_i].trigger.cc(11, 0.0) == .Some(0.2)
+        assert hits[bass_i].trigger.control("mod", 0.5) is .Some(m) && (m - 0.4).abs() < 0.05
+        assert hits[bass_i].trigger.pitch_bend(0.0) == 0.0
+
+        let rendered = render_lane_rings(Probe {}, hits, "bass", 96000)
+        // All samples finite and expression ramp makes end of note louder than onset.
+        let early_rms: f64 = 0.0
+        let late_rms: f64 = 0.0
+        for i in 0..96000u64 {
+            let l = rendered.audio[i * 2].to_f64()
+            let r = rendered.audio[i * 2 + 1].to_f64()
+            assert std.f64.is_finite(l) && std.f64.is_finite(r)
+            if i >= 1200 && i < 4800 { early_rms += l * l + r * r }
+            if i >= 36000 && i < 48000 { late_rms += l * l + r * r }
+        }
+        assert late_rms > early_rms * 2.0
+        // Automation curves emitted for all 3 controllers.
+        assert !rendered.notes.is_empty()
+        let names: Vec<str> = [c.name.clone() for c in rendered.notes[0].curves]
+        assert names.contains("expression") && names.contains("cutoff") && names.contains("mod")
+    }
+}
+
+test "probe_sound detects pitched/gated vs one-shot drum sounds and middle_out_keys orders 61 keys" {
+    let keys = middle_out_keys(60)
+    assert keys.len() == 61 && keys[0] == 60 && keys[1] == 61 && keys[2] == 59
+    let lane_d = retake.song.Lane { id: "drums", name: "Drums", sounds: ["kick", "hat"] }
+    let pm = probe_sound(Probe {}, lane_d, "hat", 0.5)
+    assert !pm.pitched && pm.drum_sounds.len() == 2
+    assert pm.release_s >= 0.025 && pm.release_s <= 2.5
+}

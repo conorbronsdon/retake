@@ -524,7 +524,7 @@ fn run_strip(mut s: Strip, keys: [f32], lane: u64, duck: [f32], frame: u64, n: u
     }
 }
 
-fn run_chunk(mut m: Mixer, c: Controls, mut out: [f32]) {
+fn run_chunk(mut m: Mixer, c: Controls, live_lane: Option<u64>, live: [f32], mut out: [f32]) {
     let n = out.len() / 2
     plan(mut m, c, n)
     for i in 0..n * 2 {
@@ -543,6 +543,9 @@ fn run_chunk(mut m: Mixer, c: Controls, mut out: [f32]) {
         capture(data_a, data_b, trim_a, trim_b, m.cur.view_of(), m.old.view_of(),
             m.cur_slot.view_of(), m.old_slot_buf.view_of(), m.mix_old.view_of(),
             m.amp.view_of(), n, mut m.keys.items.slice_mut(base, base + n * 2))
+        if live_lane == .Some(lane) && live.len() >= n * 2 {
+            for i in 0..n * 2 { m.keys[base + i] = m.keys[base + i] + live[i] }
+        }
     }
     for lane in 0..lanes {
         run_strip(mut m.strips[lane], m.keys.view_of(), lane, m.duck.view_of(),
@@ -587,6 +590,13 @@ fn run_chunk(mut m: Mixer, c: Controls, mut out: [f32]) {
 
 /// Renders the next `out.len() / 2` frames of interleaved stereo. Any block size.
 pub fn process(mut m: Mixer, c: Controls, mut out: [f32]) {
+    let empty: Vec<f32> = []
+    process_with_live(mut m, c, .None, empty.view_of(), mut out)
+}
+
+/// Renders the next `out.len() / 2` frames, injecting interleaved stereo `live` into `live_lane`
+/// before its track effects, inserts, mute/solo, fader, sends, and master chain.
+pub fn process_with_live(mut m: Mixer, c: Controls, live_lane: Option<u64>, live: [f32], mut out: [f32]) {
     m.monitoring = c.monitor.enabled.load(std.sync.Ordering.Acquire)
     m.block = BlockLevels {}
     read_params(mut m, c)
@@ -594,7 +604,12 @@ pub fn process(mut m: Mixer, c: Controls, mut out: [f32]) {
     let done = 0u64
     while done < frames {
         let n = std.num.min(CHUNK, frames - done)
-        run_chunk(mut m, c, mut out[done * 2..(done + n) * 2])
+        let slice_live: [f32] = if live_lane.is_some() && live.len() >= (done + n) * 2 {
+            live[done * 2..(done + n) * 2]
+        } else {
+            live[0..0]
+        }
+        run_chunk(mut m, c, live_lane, slice_live, mut out[done * 2..(done + n) * 2])
         done = done + n
     }
     if m.monitoring { c.monitor.publish(m,out) }

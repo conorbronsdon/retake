@@ -1,0 +1,110 @@
+/// Wraps a song's own `Kit` with Retake's built-in pure-Blood instrument presets (`rt_*`).
+/// Any sound declared by the song itself wins; any `rt_*` sound plays directly from
+/// `retake.instruments` with zero edits required to the song's `instruments/*.blood`.
+namespace retake.instruments
+
+/// Built-in instrument kit wrapper. Used by generated song render/prepare binaries.
+pub struct WithBuiltins<K: retake.engine.Kit> {
+    pub song: K,
+}
+
+priv fn binfo(sound: str, file: str, symbol: str, mono: bool) -> retake.engine.SoundInfo {
+    retake.engine.SoundInfo { sound: sound.clone(), file: file.clone(), symbol: symbol.clone(), mono }
+}
+
+/// All built-in sounds available for newly added tracks in any song.
+pub fn builtin_sounds() -> Vec<retake.engine.SoundInfo> {
+    [
+        binfo("rt_moog_bass", "instruments/moogx.blood", "play", true),
+        binfo("rt_moog_growl", "instruments/moogx.blood", "play", true),
+        binfo("rt_moog_lead", "instruments/moogx.blood", "play", true),
+        binfo("rt_juno_sub", "instruments/junox.blood", "play", true),
+        binfo("rt_juno_strings", "instruments/junox.blood", "play", false),
+        binfo("rt_juno_pad", "instruments/junox.blood", "play", false),
+        binfo("rt_juno_pluck", "instruments/junox.blood", "play", false),
+        binfo("rt_prophet_brass", "instruments/prophetx.blood", "play", false),
+        binfo("rt_prophet_sync", "instruments/prophetx.blood", "play", true),
+        binfo("rt_epiano", "instruments/dxxx.blood", "play", false),
+        binfo("rt_fm_bell", "instruments/dxxx.blood", "play", false),
+        binfo("rt_clav", "instruments/dxxx.blood", "play", false),
+        binfo("rt_organ_jazz", "instruments/hammondx.blood", "play", false),
+        binfo("rt_organ_full", "instruments/hammondx.blood", "play", false),
+        binfo("rt_choir_aah", "instruments/choirx.blood", "play", false),
+        binfo("rt_choir_ooh", "instruments/choirx.blood", "play", false),
+        binfo("rt_strata_horizon", "instruments/grainy.blood", "play", false),
+        binfo("rt_strata_glass", "instruments/grainy.blood", "play", false),
+        binfo("rt_wt_velvet", "instruments/fablesynth.blood", "play", false),
+        binfo("rt_wt_acid", "instruments/fablesynth.blood", "play", true),
+        binfo("rt_wt_crystal", "instruments/fablesynth.blood", "play", false),
+        binfo("rt_wt_twin_sky", "instruments/fablesynth.blood", "play", false),
+        binfo("rt_wt_reese", "instruments/fablesynth.blood", "play", true),
+        binfo("rt_wt_lead", "instruments/fablesynth.blood", "play", true),
+        binfo("rt_kick", "instruments/drumx.blood", "kick", false),
+        binfo("rt_snare", "instruments/drumx.blood", "snare", false),
+        binfo("rt_clap", "instruments/drumx.blood", "clap", false),
+        binfo("rt_hat", "instruments/drumx.blood", "hat_closed", false),
+        binfo("rt_hat_open", "instruments/drumx.blood", "hat_open", false),
+        binfo("rt_tom", "instruments/drumx.blood", "tom", false),
+        binfo("rt_crash", "instruments/drumx.blood", "crash", false),
+    ]
+}
+
+/// Renders one built-in `rt_*` sound, or `.None` if `t.sound` is not a built-in preset.
+pub fn play_builtin(t: retake.engine.Trigger) -> Option<retake.engine.Sound> {
+    let s = t.sound
+    if !s.starts_with("rt_") { return .None }
+    if s == "rt_moog_bass" { return .Some(moogx.play(t, moogx.funky_worm_bass())) }
+    if s == "rt_moog_growl" { return .Some(moogx.play(t, moogx.cp3_overload_growl())) }
+    if s == "rt_moog_lead" { return .Some(moogx.play(t, moogx.lucky_man_lead())) }
+    if s == "rt_juno_sub" { return .Some(junox.play(t, junox.sub_bass())) }
+    if s == "rt_juno_strings" { return .Some(junox.play(t, junox.warm_strings())) }
+    if s == "rt_juno_pad" { return .Some(junox.play(t, junox.dreamy_pad())) }
+    if s == "rt_juno_pluck" { return .Some(junox.play(t, junox.synthwave_pluck())) }
+    if s == "rt_prophet_brass" { return .Some(prophetx.play(t, prophetx.prophet_brass_78())) }
+    if s == "rt_prophet_sync" { return .Some(prophetx.play(t, prophetx.sync_lead())) }
+    if s == "rt_epiano" { return .Some(dxxx.play(t, dxxx.epiano1())) }
+    if s == "rt_fm_bell" { return .Some(dxxx.play(t, dxxx.tubular_bells())) }
+    if s == "rt_clav" { return .Some(dxxx.play(t, dxxx.clav1())) }
+    if s == "rt_organ_jazz" { return .Some(hammondx.play(t, hammondx.jimmy_jazz())) }
+    if s == "rt_organ_full" { return .Some(hammondx.play(t, hammondx.full_organ())) }
+    if s == "rt_choir_aah" { return .Some(choirx.play(t, choirx.cathedral_satb_aah())) }
+    if s == "rt_choir_ooh" { return .Some(choirx.play(t, choirx.nordic_ooh())) }
+    if s == "rt_strata_horizon" { return .Some(grainy.play(t, grainy.nordic_horizon())) }
+    if s == "rt_strata_glass" { return .Some(grainy.play(t, grainy.glass_cathedral())) }
+    if s == "rt_wt_velvet" { return .Some(fablesynth.play(t, fablesynth.velvet_pad())) }
+    if s == "rt_wt_acid" { return .Some(fablesynth.play(t, fablesynth.acid_line())) }
+    if s == "rt_wt_crystal" { return .Some(fablesynth.play(t, fablesynth.crystal_pluck())) }
+    if s == "rt_wt_twin_sky" { return .Some(fablesynth.play(t, fablesynth.twin_sky())) }
+    if s == "rt_wt_reese" { return .Some(fablesynth.play(t, fablesynth.reese_bass())) }
+    if s == "rt_wt_lead" { return .Some(fablesynth.play(t, fablesynth.sync_lead())) }
+    if s == "rt_kick" { return .Some(drumx.kick(t, drumx.kick_acoustic())) }
+    if s == "rt_snare" { return .Some(drumx.snare(t, drumx.snare_maple())) }
+    if s == "rt_clap" { return .Some(drumx.clap(t, drumx.clap_studio())) }
+    if s == "rt_hat" { return .Some(drumx.hat_closed(t, drumx.hat_closed_crisp())) }
+    if s == "rt_hat_open" { return .Some(drumx.hat_open(t, drumx.hat_open_wash())) }
+    if s == "rt_tom" { return .Some(drumx.tom(t, drumx.tom_mid())) }
+    if s == "rt_crash" { return .Some(drumx.crash(t, drumx.crash_bronze())) }
+    .None
+}
+
+impl<K: retake.engine.Kit> retake.engine.Kit for WithBuiltins<K> {
+    fn sounds(kit: WithBuiltins<K>) -> Vec<retake.engine.SoundInfo> {
+        let out = retake.engine.Kit.sounds(kit.song)
+        let seen: Set<str> = Set.new()
+        for s in out { let _ = seen.insert(s.sound.clone()) }
+        for b in move builtin_sounds() {
+            if !seen.contains(b.sound) { out.push(move b) }
+        }
+        out
+    }
+
+    fn play(kit: WithBuiltins<K>, t: retake.engine.Trigger) -> retake.engine.Sound {
+        for s in retake.engine.Kit.sounds(kit.song) {
+            if s.sound == t.sound { return retake.engine.Kit.play(kit.song, t) }
+        }
+        match play_builtin(t) {
+            .Some(sound) => sound,
+            .None => retake.engine.Kit.play(kit.song, t),
+        }
+    }
+}

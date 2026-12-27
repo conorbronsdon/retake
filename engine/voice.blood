@@ -1,5 +1,31 @@
 namespace retake.engine
 
+/// One recorded MIDI controller curve in note-local seconds (0.0 at note onset).
+pub struct ControlLane {
+    pub name: str,
+    pub cc: Option<u64>,
+    pub times: Vec<f64>,
+    pub values: Vec<f64>,
+}
+
+/// Piecewise-linear value of this controller at `t_s` seconds from note onset.
+pub fn ControlLane.at(c: ControlLane, t_s: f64) -> f64 {
+    let n = c.times.len()
+    if n == 0 { return 0.0 }
+    if t_s <= c.times[0] { return c.values[0] }
+    if t_s >= c.times[n - 1] { return c.values[n - 1] }
+    let lo: u64 = 0
+    let hi: u64 = n - 1
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if c.times[mid] <= t_s { lo = mid } else { hi = mid }
+    }
+    let dt = c.times[hi] - c.times[lo]
+    if dt <= 0.0000001 { return c.values[hi] }
+    let f = (t_s - c.times[lo]) / dt
+    c.values[lo] + (c.values[hi] - c.values[lo]) * f
+}
+
 /// What an instrument gets for one note. It knows nothing of the rest of the song, so its
 /// sound depends only on these values.
 pub struct Trigger {
@@ -16,10 +42,33 @@ pub struct Trigger {
     pub seed: u64,
     /// Seconds per beat, for sounds that move with the tempo.
     pub beat: f64,
+    /// Recorded MIDI controllers overlapping this note, in note-local seconds.
+    pub controls: Vec<ControlLane> = [],
 }
 
 pub fn Trigger.frequency(t: Trigger, fallback: f64) -> f64 {
     if t.hz.is_empty() { fallback } else { t.hz[0] }
+}
+
+/// Value of a named controller ("mod", "cutoff", "pitch_bend", ...) at `at_s` seconds from onset.
+pub fn Trigger.control(t: Trigger, name: str, at_s: f64) -> Option<f64> {
+    for c in t.controls {
+        if c.name == name { return .Some(c.at(at_s)) }
+    }
+    .None
+}
+
+/// Value of MIDI CC `num` (0..127) at `at_s` seconds from onset.
+pub fn Trigger.cc(t: Trigger, num: u64, at_s: f64) -> Option<f64> {
+    for c in t.controls {
+        if c.cc == .Some(num) { return .Some(c.at(at_s)) }
+    }
+    .None
+}
+
+/// Recorded pitch bend (-1..1) at `at_s` seconds from onset, or 0 when none was recorded.
+pub fn Trigger.pitch_bend(t: Trigger, at_s: f64) -> f64 {
+    t.control("pitch_bend", at_s) ?? 0.0
 }
 
 /// Interleaved stereo being written by one note. Index 0 is the note's onset.

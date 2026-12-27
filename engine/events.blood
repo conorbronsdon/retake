@@ -59,6 +59,39 @@ pub fn clips(loaded: retake.song.Loaded) -> Vec<retake.song.Clip> {
     out
 }
 
+/// Extracts note-local controller lanes (in seconds from `onset_beat`) for one hit.
+priv fn note_controls(
+    pattern: retake.song.Pattern, clip: retake.song.ClipPlace, repeat: u64,
+    onset_beat: f64, clip_end_beat: f64, bpb: u64, spb: f64,
+) -> Vec<ControlLane> {
+    if pattern.controllers.is_empty() { return [] }
+    let out: Vec<ControlLane> = []
+    let pat_beats = (std.num.max(pattern.bars, 1) * bpb).to_f64()
+    let rep0_start = ((clip.bar - 1) * bpb).to_f64() - (clip.skip * bpb).to_f64()
+    let total_reps = retake.song.clip_repeats(clip, pattern.bars)
+    for c in pattern.controllers {
+        if c.points.is_empty() { continue }
+        let times: Vec<f64> = []
+        let values: Vec<f64> = []
+        let local0 = onset_beat - (rep0_start + repeat.to_f64() * pat_beats)
+        let v0 = retake.song.sample_controller(c, local0) ?? c.points[0].value
+        times.push(0.0)
+        values.push(v0)
+        for rep in repeat..total_reps {
+            let base = rep0_start + rep.to_f64() * pat_beats
+            for pt in c.points {
+                let song_b = base + pt.beat
+                if song_b <= onset_beat + 0.000001 { continue }
+                if song_b > clip_end_beat + 0.001 { break }
+                times.push((song_b - onset_beat) * spb)
+                values.push(pt.value)
+            }
+        }
+        out.push(ControlLane { name: c.name.clone(), cc: c.cc, times, values })
+    }
+    out
+}
+
 /// Unrolls the arrangement into notes in time order. `sources[i]` is the "file:line" of the
 /// instrument of `infos[i]`, or "".
 pub fn plan(loaded: retake.song.Loaded, infos: Vec<SoundInfo>, sources: Vec<str>) -> Vec<Hit> fails { retake.song.SongError } {
@@ -130,6 +163,7 @@ pub fn plan(loaded: retake.song.Loaded, infos: Vec<SoundInfo>, sources: Vec<str>
                         vowel: if n.vowel is .Some(v) { v.clone() } else { "a" },
                         seed: seed_of(id),
                         beat: seconds_per_beat,
+                        controls: note_controls(pattern, clip, repeat, beat, clip_end, bpb, seconds_per_beat),
                     },
                     mono: infos[info].mono,
                 })

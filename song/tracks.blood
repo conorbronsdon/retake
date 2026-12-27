@@ -1,0 +1,128 @@
+/// Adding and deleting tracks (lanes) in song.json. Pure text edits with byte-for-byte undo.
+namespace retake.song
+
+/// One track edit: adds `lane` (when `add` is true) or deletes `lane` together with its patterns
+/// and placements (when `add` is false). `restore` holds the exact prior song.json text for Cmd+Z.
+@derive(std.Json)
+pub struct TrackEdit {
+    pub add: bool,
+    pub lane: Lane,
+    pub index: u64 = 0,
+    @std.Json(omit_empty)
+    pub patterns: Vec<Pattern> = [],
+    @std.Json(omit_empty)
+    pub clips: Vec<ClipPlace> = [],
+    @std.Json(omit_empty)
+    pub restore: Option<str> = .None,
+}
+
+pub fn lane_copy(l: Lane) -> Lane {
+    Lane { id: l.id.clone(), name: l.name.clone(), sounds: [s.clone() for s in l.sounds] }
+}
+
+pub fn track_edit_copy(e: TrackEdit) -> TrackEdit {
+    TrackEdit {
+        add: e.add,
+        lane: lane_copy(e.lane),
+        index: e.index,
+        patterns: [pattern_copy(p) for p in e.patterns],
+        clips: [clip_copy(c) for c in e.clips],
+        restore: e.restore.clone(),
+    }
+}
+
+priv fn lane_text(l: Lane) -> str {
+    let snds = [std.json.encode(s) for s in l.sounds]
+    "{\"id\": ${std.json.encode(l.id)}, \"name\": ${std.json.encode(l.name)}, \"sounds\": [${std.text.join(snds, ", ")}]}"
+}
+
+priv fn insert_lane_text(text: str, l: Lane, index: u64) -> str fails { SongError } {
+    let b: [u8] = text
+    let .Some(open) = member(text, skip_blank(b, 0), "lanes") else { fail problem("song.json", "lanes", "there is no lanes array") }
+    let close = value_end(b, open)
+    let starts = items(b, open)
+    let pos = std.num.min(index, starts.len())
+    let lines: Vec<str> = []
+    for i in 0..starts.len() {
+        if i == pos { lines.push(lane_text(l)) }
+        lines.push(text[starts[i]..value_end(b, starts[i])].clone())
+    }
+    if pos == starts.len() { lines.push(lane_text(l)) }
+    let lead = if starts.is_empty() { "\n    " } else { text[open + 1..starts[0]].clone() }
+    let tail = if starts.is_empty() { "\n  " } else { text[value_end(b, starts[starts.len() - 1])..close - 1].clone() }
+    let between = if lead.contains("\n") { ",${lead}" } else { ", " }
+    splice(text, (open, close), "[${lead}${std.text.join(lines, between)}${tail}]")
+}
+
+priv fn remove_lane_text(text: str, lane_id: str) -> str fails { SongError } {
+    let song = decode_json<Song>("song.json", text)?
+    let .Some(idx) = song.lane_index(lane_id) else { fail problem("song.json", "lanes", "there is no lane \"${lane_id}\"") }
+    if song.lanes.len() <= 1 { fail problem("song.json", "lanes", "a song needs at least one track") }
+    let b: [u8] = text
+    let .Some(open) = member(text, skip_blank(b, 0), "lanes") else { fail problem("song.json", "lanes", "there is no lanes array") }
+    let close = value_end(b, open)
+    let starts = items(b, open)
+    let lines: Vec<str> = [text[starts[i]..value_end(b, starts[i])].clone() for i in 0..starts.len() if i != idx]
+    let lead = text[open + 1..starts[0]].clone()
+    let tail = text[value_end(b, starts[starts.len() - 1])..close - 1].clone()
+    let between = if lead.contains("\n") { ",${lead}" } else { ", " }
+    splice(text, (open, close), "[${lead}${std.text.join(lines, between)}${tail}]")
+}
+
+/// Applies one add-track or delete-track edit to song.json text.
+pub fn apply_track(text: str, e: TrackEdit) -> Applied fails { SongError } {
+    let old = text.clone()
+    let song = decode_json<Song>("song.json", text)?
+    if e.restore is .Some(kept) {
+        try {
+            let restored = decode_json<Song>("song.json", kept)?
+            let has = restored.lane_index(e.lane.id).is_some()
+            if has == e.add { return Applied { text: kept.clone(), old } }
+        } catch { _ => {} }
+    }
+    if e.add {
+        if song.lane_index(e.lane.id) is .Some(_) {
+            fail problem("song.json", "lanes", "track \"${e.lane.id}\" already exists")
+        }
+        let out = insert_lane_text(text, e.lane, e.index)?
+        for p in e.patterns { out = add_pattern_text(out, p)? }
+        if !e.clips.is_empty() {
+            out = apply_clips(out, ClipEdit { removed: [], added: [clip_copy(c) for c in e.clips] })?.text
+        }
+        return Applied { text: out, old }
+    }
+    if song.lane_index(e.lane.id) is .None {
+        fail problem("song.json", "lanes", "there is no track \"${e.lane.id}\"")
+    }
+    if song.lanes.len() <= 1 {
+        fail problem("song.json", "lanes", "a song needs at least one track")
+    }
+    // Remove all placements and patterns belonging to this lane, then remove the lane itself.
+    let pat_names: Vec<str> = [p.name.clone() for p in song.patterns if p.lane == e.lane.id]
+    let gone_clips: Vec<ClipPlace> = []
+    for pl in song.arrangement {
+        if pat_names.contains(pl.pattern) { gone_clips.push(song.clip(pl)) }
+    }
+    let out = text.clone()
+    if !gone_clips.is_empty() {
+        out = apply_clips(out, ClipEdit { removed: gone_clips, added: [] })?.text
+    }
+    for name in pat_names {
+        out = remove_pattern_text(out, name)?
+    }
+    out = remove_lane_text(out, e.lane.id)?
+    Applied { text: out, old }
+}
+
+/// Merges a track edit into a working song.json that an agent may have touched concurrently.
+pub fn merge_track(working: str, e: TrackEdit) -> str fails { SongError } {
+    let plain = track_edit_copy(e)
+    plain.restore = .None
+    try { return apply_track(working, plain)?.text } catch { _ => {} }
+    working.clone()
+}
+
+/// Human-readable take note for an add-track or delete-track edit.
+pub fn track_words(e: TrackEdit) -> str {
+    if e.add { "added track ${e.lane.name}" } else { "deleted track ${e.lane.name}" }
+}

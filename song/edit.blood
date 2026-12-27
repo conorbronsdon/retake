@@ -21,6 +21,12 @@ pub struct HandFile {
     /// Moved and trimmed clips. They touch no note, so their order with `edits` is free.
     @std.Json(omit_empty)
     pub clips: Vec<ClipEdit> = [],
+    /// Recorded MIDI patterns and their placements.
+    @std.Json(omit_empty)
+    pub recordings: Vec<RecordEdit> = [],
+    /// Added or deleted tracks.
+    @std.Json(omit_empty)
+    pub tracks: Vec<TrackEdit> = [],
     @std.Json(omit_empty)
     pub keep: Vec<u64> = [],
 }

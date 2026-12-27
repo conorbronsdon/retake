@@ -21,6 +21,10 @@ pub shareable extern service Device {
     fn pull(o: Output, mut out: [f32]) = "rt_audio_pull";
     fn realtime_thread(period_frames: u32) -> i32 = "rt_audio_realtime_thread";
     fn device_name(o: Output, mut out: [u8]) -> u64 = "rt_audio_device_name";
+    fn output_count() -> u64 = "rt_audio_output_count";
+    fn output_name(index: u64, mut out: [u8]) -> u64 = "rt_audio_output_name";
+    fn configure(o: Output, name: [u8], device_frames: u32, target_frames: u32) -> i32 = "rt_audio_configure";
+    fn now_ns() -> u64 = "rt_audio_now_ns";
 }
 
 /// An open output. Release it with `close`. It is not `linear`, because a
@@ -136,3 +140,27 @@ pub fn Output.device_name(o: Output) -> str needs { Device } {
     let bytes: [u8] = buf.view_of()[0..n]
     std.text.from_utf8_lossy(bytes)
 }
+
+/// Lists available audio output devices on this machine.
+pub fn list_output_devices() -> Vec<str> needs { Device } {
+    let count = Device.output_count()
+    let out: Vec<str> = []
+    let buf: Vec<u8> = Vec.filled(128, 0u8)
+    for i in 0..count {
+        let n = Device.output_name(i, mut buf.items.slice_mut(0, 128))
+        let bytes: [u8] = buf.view_of()[0..n]
+        let name = std.text.from_utf8_lossy(bytes)
+        if !name.is_empty() && !out.contains(name) { out.push(name) }
+    }
+    out
+}
+
+/// Switches output device (empty = System Default) and buffer size on the producer thread.
+pub fn Output.configure(o: Output, name: str, device_frames: u32, target_frames: u32) needs { Device } fails { DeviceError } {
+    let bytes: [u8] = name
+    let code = Device.configure(o, bytes, device_frames, target_frames)
+    if code != 0 { fail DeviceError { code } }
+}
+
+/// Monotonic host clock in nanoseconds, matching CoreAudio and CoreMIDI timestamps.
+pub fn clock_now_ns() -> u64 needs { Device } { Device.now_ns() }

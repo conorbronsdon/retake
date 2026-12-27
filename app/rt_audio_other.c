@@ -146,6 +146,19 @@ static int32_t device_open(rt_audio *a) {
         cc.pulse.pApplicationName = "Retake";
         e = ma_context_init(silent ? nothing : &order[i], 1, &cc, &a->dev.context);
         if (e != MA_SUCCESS) continue;
+        c.playback.pDeviceID = NULL;
+        if (!silent && a->want_device_name[0]) {
+            ma_device_info *pInfo = NULL;
+            ma_uint32 pCount = 0;
+            if (ma_context_get_devices(&a->dev.context, &pInfo, &pCount, NULL, NULL) == MA_SUCCESS) {
+                for (ma_uint32 j = 0; j < pCount; j++) {
+                    if (strcmp(pInfo[j].name, a->want_device_name) == 0) {
+                        c.playback.pDeviceID = &pInfo[j].id;
+                        break;
+                    }
+                }
+            }
+        }
         e = ma_device_init(&a->dev.context, &c, &a->dev.device);
         if (e == MA_SUCCESS) break;
         ma_context_uninit(&a->dev.context);
@@ -191,4 +204,32 @@ uint64_t rt_audio_device_name(rt_audio *a, uint8_t *out, size_t len) {
     if (n > len) n = len;
     memcpy(out, a->dev.device.playback.name, n);
     return n;
+}
+
+uint64_t rt_audio_output_count(void) {
+    ma_context ctx;
+    if (ma_context_init(NULL, 0, NULL, &ctx) != MA_SUCCESS) return 0;
+    ma_device_info *pInfo = NULL;
+    ma_uint32 pCount = 0;
+    uint64_t n = 0;
+    if (ma_context_get_devices(&ctx, &pInfo, &pCount, NULL, NULL) == MA_SUCCESS) n = pCount;
+    ma_context_uninit(&ctx);
+    return n;
+}
+
+uint64_t rt_audio_output_name(uint64_t index, uint8_t *out, size_t len) {
+    if (!out || !len) return 0;
+    ma_context ctx;
+    if (ma_context_init(NULL, 0, NULL, &ctx) != MA_SUCCESS) return 0;
+    ma_device_info *pInfo = NULL;
+    ma_uint32 pCount = 0;
+    uint64_t used = 0;
+    if (ma_context_get_devices(&ctx, &pInfo, &pCount, NULL, NULL) == MA_SUCCESS && index < pCount) {
+        size_t n = strlen(pInfo[index].name);
+        if (n > len) n = len;
+        memcpy(out, pInfo[index].name, n);
+        used = n;
+    }
+    ma_context_uninit(&ctx);
+    return used;
 }

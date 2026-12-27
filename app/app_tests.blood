@@ -1452,3 +1452,56 @@ test "a box on a curve highlights the curve and not the notes; in a closed lane 
     update(mut s, Msg.OpenLane { lane: 0 })
     assert on_curve(s, sel) && !on_curve(s, Select { start: 1.0, end: 1.4, lane: .Some(0), param: .None })
 }
+
+test "keyboard shortcuts copy, paste, duplicate, split, select all and delete clips, and stay quiet while typing" {
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    let s = with_clips()
+    step(mut w, mut sh, s)
+    let cmd = ui.Mods { cmd: true }
+    let ctrl = ui.Mods { ctrl: true }
+
+    // Select "q@5+0x2" via its clip selection range, then Cmd+C, seek to bar 7, Ctrl+V.
+    s.select = .Some(Select { start: 8.0, end: 12.0, lane: .Some(0) })
+    w.input_with(mut s, ui.Input.Key { key: ch('c'), mods: cmd }, draw, on)
+    assert s.clip_board.len() == 1
+    s.pos = 12.0
+    w.input_with(mut s, ui.Input.Key { key: ch('v'), mods: ctrl }, draw, on)
+    assert clip_lines(s, 0) == "p@1+0x4 q@5+0x2 q@7+0x2"
+
+    // Cmd+T splits the selected clip "q@7+0x2" at bar 8 (14.0 s).
+    s.pos = 14.0
+    w.input_with(mut s, ui.Input.Key { key: ch('t'), mods: cmd }, draw, on)
+    assert clip_lines(s, 0) == "p@1+0x4 q@5+0x2 q@7+0x1 q@8+1x1"
+
+    // Backspace deletes the selected right half "q@8+1x1".
+    w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Backspace }, draw, on)
+    assert clip_lines(s, 0) == "p@1+0x4 q@5+0x2 q@7+0x1"
+
+    // Cmd+D duplicates "q@7+0x1" onto bar 8.
+    s.select = .Some(Select { start: 12.0, end: 14.0, lane: .Some(0) })
+    w.input_with(mut s, ui.Input.Key { key: ch('d'), mods: cmd }, draw, on)
+    assert clip_lines(s, 0) == "p@1+0x4 q@5+0x2 q@7+0x1 q@8+0x1"
+
+    // Cmd+A selects all clips; Cmd+X cuts them; Cmd+Z brings them back.
+    w.input_with(mut s, ui.Input.Key { key: ch('a'), mods: cmd }, draw, on)
+    assert s.select is .Some(all) && all.start == 0.0 && all.end == 16.0 && all.lane is .None
+    w.input_with(mut s, ui.Input.Key { key: ch('x'), mods: cmd }, draw, on)
+    assert clip_lines(s, 0) == "" && clip_lines(s, 1) == ""
+    w.input_with(mut s, ui.Input.Key { key: ch('z'), mods: cmd }, draw, on)
+    assert clip_lines(s, 0) == "p@1+0x4 q@5+0x2 q@7+0x1 q@8+0x1" && clip_lines(s, 1) == "k@1+0x8"
+
+    // While the mark field is open, clip shortcuts do not edit clips.
+    open_field(mut s, Select { start: 8.0, end: 12.0, lane: .Some(0) })
+    step(mut w, mut sh, s)
+    apply_focus(mut w, mut s)
+    step(mut w, mut sh, s)
+    let before = sent(s)
+    w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Backspace }, draw, on)
+    w.input_with(mut s, ui.Input.Key { key: ch('x'), mods: cmd }, draw, on)
+    w.input_with(mut s, ui.Input.Key { key: ch('v'), mods: cmd }, draw, on)
+    w.input_with(mut s, ui.Input.Key { key: ch('d'), mods: cmd }, draw, on)
+    w.input_with(mut s, ui.Input.Key { key: ch('t'), mods: cmd }, draw, on)
+    assert sent(s) == before
+}

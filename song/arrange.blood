@@ -87,7 +87,7 @@ pub fn rearrange(list: Vec<ClipPlace>, e: ClipEdit) -> Option<Vec<ClipPlace>> {
 
 priv fn clips_of(s: Song) -> Vec<ClipPlace> { [s.clip(p) for p in s.arrangement] }
 
-priv fn same_clips(a: Vec<ClipPlace>, b: Vec<ClipPlace>) -> bool {
+pub fn same_clips(a: Vec<ClipPlace>, b: Vec<ClipPlace>) -> bool {
     if a.len() != b.len() { return false }
     rearrange(a, ClipEdit { removed: [clip_copy(c) for c in b], added: [] }).is_some()
 }
@@ -133,6 +133,7 @@ pub fn apply_clips(text: str, e: ClipEdit) -> Applied fails { SongError } {
     }
     if !placed { for c in e.added { lines.push(placement_text(c, loop_of(song, c.pattern))) } }
     // The blank text before the first and after the last item stays.
+    if lines.is_empty() { return Applied { text: splice(text, (open, close), "[]"), old } }
     let lead = if starts.is_empty() { "" } else { text[open + 1..starts[0]].clone() }
     let tail = if starts.is_empty() { "" } else { text[value_end(b, starts[starts.len() - 1])..close - 1].clone() }
     let between = if lead.contains("\n") { ",${lead}" } else { ", " }
@@ -149,6 +150,7 @@ pub fn merge_clips(working: str, after: str, e: ClipEdit) -> str fails { SongErr
     let song = decode_json<Song>("song.json", working)?
     let own = decode_json<Song>("song.json", after)?
     let lanes: Set<str> = Set.new()
+    for c in e.removed { if own.pattern_index(c.pattern) is .Some(i) { let _ = lanes.insert(own.patterns[i].lane.clone()) } }
     for c in e.added { if own.pattern_index(c.pattern) is .Some(i) { let _ = lanes.insert(own.patterns[i].lane.clone()) } }
     let swap = ClipEdit { removed: [], added: [] }
     for p in song.arrangement { if song.pattern_index(p.pattern) is .Some(i) && lanes.contains(song.patterns[i].lane) { swap.removed.push(song.clip(p)) } }
@@ -164,9 +166,22 @@ pub fn merge_clips(working: str, after: str, e: ClipEdit) -> str fails { SongErr
 
 /// "clip bass drop from bar 5 to 7", for the note of a take.
 pub fn clip_words(e: ClipEdit) -> str {
-    if e.removed.is_empty() || e.added.is_empty() { return "clips changed" }
+    if e.added.is_empty() {
+        if e.removed.is_empty() { return "clips changed" }
+        if e.removed.len() == 1 { return "deleted clip ${e.removed[0].pattern} at bar ${e.removed[0].bar}" }
+        return "deleted ${e.removed.len()} clips"
+    }
+    if e.removed.is_empty() {
+        if e.added.len() == 1 { return "added clip ${e.added[0].pattern} at bar ${e.added[0].bar}" }
+        return "added ${e.added.len()} clips"
+    }
     let a = e.removed[0]
     let b = e.added[0]
+    if e.removed.len() == 1 && e.added.len() == 2 && b.pattern == a.pattern && e.added[1].pattern == a.pattern
+        && b.bar == a.bar && b.bar + b.bars == e.added[1].bar && b.bars + e.added[1].bars == a.bars
+    {
+        return "split clip ${a.pattern} at bar ${e.added[1].bar}"
+    }
     let name = "clip ${a.pattern}"
     if a.pattern != b.pattern { return "${name} changed" }
     if a.bars != b.bars { return "${name} ${a.bars} to ${b.bars} bars" }

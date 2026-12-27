@@ -25,6 +25,25 @@ pub struct Section { pub name: str, pub bars: u64 }
 @std.Json(deny_unknown_fields)
 pub struct Lane { pub id: str, pub name: str, pub sounds: Vec<str> }
 
+/// One breakpoint of a recorded MIDI controller lane. `beat` is in pattern-local beats
+/// (0 to `bars * beats_per_bar`), `value` is 0..1 for CCs/aftertouch or -1..1 for pitch bend.
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+pub struct ControlPoint {
+    pub beat: f64,
+    pub value: f64,
+}
+
+/// One recorded MIDI controller curve on a pattern (CC, pitch bend, or aftertouch).
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Controller {
+    pub name: str,
+    @std.Json(omit_empty)
+    pub cc: Option<u64> = .None,
+    pub points: Vec<ControlPoint>,
+}
+
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 pub struct Pattern {
@@ -33,8 +52,11 @@ pub struct Pattern {
     pub bars: u64,
     /// Delay of every second sixteenth, as a part of a sixteenth (0 to 0.5).
     @std.Json(omit_empty)
-    pub swing: Option<f64>,
+    pub swing: Option<f64> = .None,
     pub notes: Vec<Note>,
+    /// Recorded MIDI controllers (CC, pitch bend, aftertouch) over this pattern.
+    @std.Json(omit_empty)
+    pub controllers: Vec<Controller> = [],
 }
 
 /// One hit, note or chord. `at` is a position inside the pattern; `len` is in sixteenths.
@@ -130,3 +152,61 @@ pub fn parse_pitch(text: str) -> Option<f64> {
 
 /// Frequency in Hz of a MIDI number (69 = 440 Hz).
 pub fn pitch_hz(midi: f64) -> f64 { 440.0 * std.f64.pow(2.0, (midi - 69.0) / 12.0) }
+
+/// Pitch text for a MIDI note number, clamped to C0..B8 (12..119) so `parse_pitch` accepts it.
+pub fn format_pitch(midi: u64, flats: bool) -> str {
+    let m = std.num.clamp(midi, 12u64, 119u64)
+    let names_sharp: [str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+    let names_flat: [str; 12] = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"]
+    let oct = m / 12 - 1
+    let pc = m % 12
+    let name = if flats { names_flat[pc] } else { names_sharp[pc] }
+    "${name}${oct}"
+}
+
+/// Human-readable name for a MIDI Control Change number.
+pub fn controller_name(cc: u64) -> str {
+    match cc {
+        1 => "mod",
+        2 => "breath",
+        7 => "volume",
+        10 => "pan",
+        11 => "expression",
+        64 => "sustain",
+        71 => "resonance",
+        74 => "cutoff",
+        _ => "cc${cc}",
+    }
+}
+
+pub fn controller_copy(c: Controller) -> Controller {
+    Controller { name: c.name.clone(), cc: c.cc, points: [ControlPoint { beat: p.beat, value: p.value } for p in c.points] }
+}
+
+pub fn pattern_copy(p: Pattern) -> Pattern {
+    Pattern {
+        name: p.name.clone(), lane: p.lane.clone(), bars: p.bars, swing: p.swing,
+        notes: [note_copy(n) for n in p.notes],
+        controllers: [controller_copy(c) for c in p.controllers],
+    }
+}
+
+/// Piecewise-linear value of a controller at pattern-local `beat`.
+pub fn sample_controller(c: Controller, beat: f64) -> Option<f64> {
+    let n = c.points.len()
+    if n == 0 { return .None }
+    if beat <= c.points[0].beat { return .Some(c.points[0].value) }
+    if beat >= c.points[n - 1].beat { return .Some(c.points[n - 1].value) }
+    let lo: u64 = 0
+    let hi: u64 = n - 1
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if c.points[mid].beat <= beat { lo = mid } else { hi = mid }
+    }
+    let a = c.points[lo]
+    let b = c.points[hi]
+    let dt = b.beat - a.beat
+    if dt <= 0.0000001 { return .Some(b.value) }
+    let f = (beat - a.beat) / dt
+    .Some(a.value + (b.value - a.value) * f)
+}

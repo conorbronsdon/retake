@@ -30,6 +30,105 @@ priv fn ring(sound: Sound, n: u64) -> f64 {
     last.to_f64() / 48000.0
 }
 
+/// Applies recorded expression/volume/pan/cutoff MIDI controllers smoothly to a rendered note.
+/// Leaves notes untouched when none of those controllers are present.
+priv fn apply_controls(mut sound: Sound, controls: Vec<ControlLane>, n: u64) {
+    if controls.is_empty() || n == 0 { return }
+    let vol_i: Option<u64> = .None
+    let exp_i: Option<u64> = .None
+    let pan_i: Option<u64> = .None
+    let cut_i: Option<u64> = .None
+    let res_i: Option<u64> = .None
+    for i in 0..controls.len() {
+        let c = controls[i]
+        if c.cc == .Some(7) || c.name == "volume" { vol_i = .Some(i) }
+        else if c.cc == .Some(11) || c.name == "expression" { exp_i = .Some(i) }
+        else if c.cc == .Some(10) || c.name == "pan" { pan_i = .Some(i) }
+        else if c.cc == .Some(74) || c.name == "cutoff" { cut_i = .Some(i) }
+        else if c.cc == .Some(71) || c.name == "resonance" { res_i = .Some(i) }
+    }
+    if vol_i is .None && exp_i is .None && pan_i is .None && cut_i is .None { return }
+    // 5 ms 1-pole smoother prevents zipper noise on stepped MIDI CCs.
+    let alpha: f64 = 1.0 - (-1.0f64 / (0.005 * 48000.0)).exp()
+    let g_cur: f64 = 1.0
+    if vol_i is .Some(k) { g_cur = g_cur * std.f64.clamp(controls[k].at(0.0), 0.0, 1.0) }
+    if exp_i is .Some(k) { g_cur = g_cur * std.f64.clamp(controls[k].at(0.0), 0.0, 1.0) }
+    let pan_cur: f64 = if pan_i is .Some(k) { std.f64.clamp(controls[k].at(0.0), 0.0, 1.0) } else { 0.5 }
+    let cut_cur: f64 = if cut_i is .Some(k) { std.f64.clamp(controls[k].at(0.0), 0.0, 1.0) } else { 1.0 }
+    let res_cur: f64 = if res_i is .Some(k) { std.f64.clamp(controls[k].at(0.0), 0.0, 1.0) } else { 0.0 }
+    let hz0 = 80.0 * std.f64.pow(225.0, cut_cur)
+    let q0 = 0.707 + res_cur * 5.0
+    let fl = Svf.new(hz0, q0)
+    let fr = Svf.new(hz0, q0)
+    for i in 0..n {
+        let t_s = i.to_f64() / 48000.0
+        let g_tgt: f64 = 1.0
+        if vol_i is .Some(k) { g_tgt = g_tgt * std.f64.clamp(controls[k].at(t_s), 0.0, 1.0) }
+        if exp_i is .Some(k) { g_tgt = g_tgt * std.f64.clamp(controls[k].at(t_s), 0.0, 1.0) }
+        g_cur += alpha * (g_tgt - g_cur)
+
+        let l = sound.samples[i * 2].to_f64()
+        let r = sound.samples[i * 2 + 1].to_f64()
+
+        if cut_i is .Some(k) {
+            let ct = std.f64.clamp(controls[k].at(t_s), 0.0, 1.0)
+            cut_cur += alpha * (ct - cut_cur)
+            if res_i is .Some(rk) {
+                let rt = std.f64.clamp(controls[rk].at(t_s), 0.0, 1.0)
+                res_cur += alpha * (rt - res_cur)
+            }
+            if cut_cur < 0.995 || res_cur > 0.02 {
+                let hz = 80.0 * std.f64.pow(225.0, cut_cur)
+                let q = 0.707 + res_cur * 5.0
+                fl.set(hz, q)
+                fr.set(hz, q)
+                l = fl.run(l).low
+                r = fr.run(r).low
+            }
+        }
+
+        if pan_i is .Some(k) {
+            let pt = std.f64.clamp(controls[k].at(t_s), 0.0, 1.0)
+            pan_cur += alpha * (pt - pan_cur)
+            let ang = pan_cur * (std.f64.PI * 0.5)
+            // Normalize so center (0.5) has unity gain (1.0, 1.0).
+            l = l * ang.cos() * 1.4142135623730951
+            r = r * ang.sin() * 1.4142135623730951
+        }
+
+        l = l * g_cur
+        r = r * g_cur
+        sound.samples[i * 2] = l.to_f32()
+        sound.samples[i * 2 + 1] = r.to_f32()
+    }
+}
+
+/// Turns recorded MIDI controllers into curves.json entries so they show in the automation lanes.
+priv fn control_curves(controls: Vec<ControlLane>, existing: Vec<retake.song.Curve>, event: str, n: u64) -> Vec<retake.song.Curve> {
+    if controls.is_empty() || n == 0 { return [] }
+    let used: Set<str> = Set.new()
+    for c in existing { let _ = used.insert(c.name.clone()) }
+    let out: Vec<retake.song.Curve> = []
+    for ctrl in controls {
+        let name = if used.contains(ctrl.name) { "midi_${ctrl.name}" } else { ctrl.name.clone() }
+        let frames: Vec<u32> = []
+        let values: Vec<f32> = []
+        let i: u64 = 0
+        while i < n {
+            frames.push(i.to_u32())
+            values.push(ctrl.at(i.to_f64() / 48000.0).to_f32())
+            if i + 1 == n { break }
+            i = std.num.min(i + TRACE_EVERY, n - 1)
+        }
+        let unit = if ctrl.name == "pitch_bend" { "" } else { "" }
+        let points = reduce(name, unit, frames.view_of(), values.view_of(), n)
+        if !points.is_empty() {
+            out.push(retake.song.Curve { event: event.clone(), name, unit, source: "", chord_note: .None, points })
+        }
+    }
+    out
+}
+
 pub fn render_lane_rings<K: Kit>(kit: K, hits: Vec<Hit>, lane: str, frames: u64) -> Lane {
     let notes: Vec<Played> = []
     let out = Vec.filled<f32>(frames * 2, 0.0)
@@ -48,7 +147,10 @@ pub fn render_lane_rings<K: Kit>(kit: K, hits: Vec<Hit>, lane: str, frames: u64)
                 n = std.num.min(n, hits[mine[j]].event.start_frame - start + 144)
             }
         }
-        notes.push(Played { hit: mine[k], ring_s: ring(sound, n), frames: n, curves: curves_of(sound.traces, hit.event.id, n) })
+        apply_controls(mut sound, hit.trigger.controls, n)
+        let curves = curves_of(sound.traces, hit.event.id, n)
+        for cc in move control_curves(hit.trigger.controls, curves, hit.event.id, n) { curves.push(move cc) }
+        notes.push(Played { hit: mine[k], ring_s: ring(sound, n), frames: n, curves })
         let fade = std.num.min(n, 144)
         for i in 0..n {
             let gain: f32 = if i + fade >= n { (n - 1 - i).to_f64().to_f32() / fade.to_f64().to_f32() } else { 1.0 }

@@ -44,8 +44,10 @@ pub fn fx_strip(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
             v.text("title", label, text_st(mut v, 13.0, p.text))
             let control: retake.mixer.Control = match s.fx_page { 1 => .CompOn, 2 => .OttOn, _ => .EqOn }
             let enabled = s.mix.value(lane_id(s, lane), control) > 0.5
-            let caption = if enabled { "On" } else { "Off" }
-            text_button(mut v, "enable", "${control.spec().title}  ${caption}", 88.0, if enabled { p.accent } else { p.muted }, p, Msg.FxToggle { lane, control })
+            let badge = if s.midi_learn { midi_learn_badge(s, lane, control) } else { "" }
+            let caption = if !badge.is_empty() { badge } else if enabled { "${control.spec().title}  On" } else { "${control.spec().title}  Off" }
+            let ink = if !badge.is_empty() || enabled { p.accent } else { p.muted }
+            text_button(mut v, "enable", caption, 88.0, ink, p, Msg.FxToggle { lane, control })
         }
         v.col("grid", ui.Box { gap: 0.0 }) { mut v =>
             for row in 0..2u64 {

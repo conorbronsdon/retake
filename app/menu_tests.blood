@@ -1,0 +1,38 @@
+namespace retake.app
+
+test "on macOS the top bar has no buttons; the menu does their work" {
+    let s = with_clips()
+    let top = ui.key("root").child("top")
+    for native in [false, true] {
+        let w = ui.Scene.open<Msg>(65, 1440.0, 900.0)
+        w.prefer(ui.MotionPref.Instant)
+        let sh = ui.FakeShell {}
+        s.native_menu = native
+        step(mut w, mut sh, s)
+        for name in ["menu", "settings", "export"] { assert w.rect_of(top.child(name)).is_some() != native }
+        assert w.rect_of(top.child("take")).is_some() == native
+    }
+
+    assert menu_msg(1) is .Some(.Settings) && menu_msg(2) is .Some(.Export) && menu_msg(3) is .Some(.Drawer)
+    assert menu_msg(4) is .Some(.MakeCurrent) && menu_msg(5) is .Some(.ReturnTake)
+    assert menu_msg(6) is .Some(.TrackMenu) && menu_msg(7) is .Some(.DeleteActiveTrack)
+    assert menu_msg(8) is .Some(.MidiLearn) && menu_msg(9) is .Some(.MidiMapMenu)
+    assert menu_msg(0) is .None && menu_msg(10) is .None && menu_msg(1000) is .None
+    assert menu_msg(1012) is .Some(.OpenTake { n }) && n == 12
+}
+
+test "a lost sound device: Continue stands in the transport on macOS" {
+    let s = with_clips()
+    s.native_menu = true
+    s.lost = .Some("Speakers")
+    for width in [860.0f32, 1440.0] {
+        s.win_w = width
+        let w = ui.Scene.open<Msg>(66, width, 900.0)
+        w.prefer(ui.MotionPref.Instant)
+        let sh = ui.FakeShell {}
+        step(mut w, mut sh, s)
+        let .Some(r) = w.rect_of(ui.key("root").child("transport").child("continue")) else { assert false
+            return }
+        assert r.x >= 0.0 && r.x + r.w <= width
+    }
+}

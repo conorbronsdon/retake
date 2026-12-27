@@ -23,6 +23,15 @@ void retake_bg_order_back(void) {
 #endif
 }
 
+// menu.m for Linux and Windows: no native menus.
+uint64_t retake_menu_install(void) { return 0; }
+uint64_t retake_menu_next(void) { return 0; }
+void retake_menu_state(uint64_t on, uint64_t can_panel, uint64_t panel_open) { (void)on; (void)can_panel; (void)panel_open; }
+void retake_menu_takes(uint64_t current, uint64_t viewing) { (void)current; (void)viewing; }
+void retake_menu_take(uint64_t number, const uint8_t *label, uint64_t len, uint64_t ready, uint64_t heard) {
+    (void)number; (void)label; (void)len; (void)ready; (void)heard;
+}
+
 void retake_gesture_start(void) {}
 double retake_gesture_take_zoom(void) { return 1.0; }
 uint64_t retake_gesture_take_smart(void) { return 0; }

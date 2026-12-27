@@ -19,7 +19,17 @@ priv fn pattern_lane(song: retake.song.Song, pattern: str) -> retake.song.Lane {
     retake.song.Lane { id: "", name: "", sounds: [""] }
 }
 
-priv fn take_note(song: retake.song.Song, edits: Vec<retake.song.NoteEdit>, clips: Vec<retake.song.ClipEdit>) -> str {
+priv fn take_note(song: retake.song.Song, edits: Vec<retake.song.NoteEdit>, clips: Vec<retake.song.ClipEdit>, recordings: Vec<retake.song.RecordEdit>, tracks: Vec<retake.song.TrackEdit>) -> str {
+    if !tracks.is_empty() {
+        let head = "By hand: ${retake.song.track_words(tracks[tracks.len() - 1])}"
+        let rest = edits.len() + clips.len() + recordings.len() + tracks.len() - 1
+        return if rest == 0 { head } else { "${head}, and ${rest} more" }
+    }
+    if !recordings.is_empty() {
+        let head = "By hand: ${retake.song.record_words(recordings[recordings.len() - 1])}"
+        let rest = edits.len() + clips.len() + recordings.len() - 1
+        return if rest == 0 { head } else { "${head}, and ${rest} more" }
+    }
     if !clips.is_empty() {
         let head = "By hand: ${retake.song.clip_words(clips[clips.len() - 1])}"
         let rest = edits.len() + clips.len() - 1
@@ -83,7 +93,7 @@ priv fn apply_hand(root: str, song: str, file: retake.song.HandFile)
 {
     let take = retake.song.ensure_first_take(song)?
     let text = retake.song.read_file_text(retake.song.song_path(retake.song.take_dir(song, take)))?
-    if file.edits.is_empty() && file.clips.is_empty() {
+    if file.edits.is_empty() && file.clips.is_empty() && file.recordings.is_empty() && file.tracks.is_empty() {
         // Build the program now, so that the first edit does not wait for the compiler.
         let _ = build_song(root, hand_copy(root, song, retake.song.take_with(song, take, text)?)?)?
         return
@@ -96,6 +106,8 @@ priv fn apply_hand(root: str, song: str, file: retake.song.HandFile)
         text = retake.song.apply_edit(text, e)?.text
     }
     for e in file.clips { text = retake.song.apply_clips(text, e)?.text }
+    for e in file.recordings { text = retake.song.apply_record(text, e)?.text }
+    for e in file.tracks { text = retake.song.apply_track(text, e)?.text }
     let _ = retake.song.parse_song("song.json", text)?
     let files = retake.song.take_with(song, take, text)?
     let made: u64 = 0
@@ -103,13 +115,15 @@ priv fn apply_hand(root: str, song: str, file: retake.song.HandFile)
         made = n
         ensure_cache(root, song, n)?
     } else {
-        made = new_hand_take(root, song, files, take_note(before, file.edits, file.clips))?
+        made = new_hand_take(root, song, files, take_note(before, file.edits, file.clips, file.recordings, file.tracks))?
     }
     // Read the working file only now: an agent may have saved it while the render ran.
     let working = retake.song.read_file_text(retake.song.song_path(song))?
     let merged = working.clone()
     for i in 0..steps.len() { merged = retake.song.merge_edit(merged, steps[i], file.edits[i])? }
     for e in file.clips { merged = retake.song.merge_clips(merged, text, e)? }
+    for e in file.recordings { merged = retake.song.merge_record(merged, text, e)? }
+    for e in file.tracks { merged = retake.song.merge_track(merged, e)? }
     if merged != working { retake.song.atomic_write_text(retake.song.song_path(song), merged)? }
     // An agent in work now compares with the take that holds the person's edit.
     if load_claim(song)? is .Some(claim) {

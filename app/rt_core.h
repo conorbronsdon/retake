@@ -46,6 +46,7 @@ typedef struct rt_audio {
     int offline; // no device: tests drive the callback path with rt_audio_pull
     _Atomic uint32_t target;
     uint32_t want_device_frames;
+    char want_device_name[128];
     float ceiling;
 
     _Atomic int running, lost, primed;
@@ -213,6 +214,16 @@ int32_t rt_audio_reopen(rt_audio *a) {
     return was_running ? rt_audio_start(a) : 0;
 }
 
+// Reconfigures output device (empty name = System Default) and buffer size on the producer thread.
+int32_t rt_audio_configure(rt_audio *a, const uint8_t *name, size_t len, uint32_t device_frames, uint32_t target_frames) {
+    size_t copy = len < sizeof(a->want_device_name) - 1 ? len : sizeof(a->want_device_name) - 1;
+    if (name && copy > 0) memcpy(a->want_device_name, name, copy);
+    a->want_device_name[copy] = '\0';
+    if (device_frames >= 32 && device_frames <= RT_MAX_SLICE) a->want_device_frames = device_frames;
+    if (target_frames >= 64 && target_frames <= RT_CAP / 2) atomic_store(&a->target, target_frames);
+    return rt_audio_reopen(a);
+}
+
 static uint64_t writable(rt_audio *a) {
     uint64_t fill = atomic_load_explicit(&a->head, memory_order_relaxed) -
                     atomic_load_explicit(&a->tail, memory_order_acquire);
@@ -311,4 +322,7 @@ void rt_audio_pull(rt_audio *a, float *out, size_t len) {
     consume(a, out, (uint32_t)(len / 2), now_ns());
     wake_signal(&a->wake);
 }
+
+// Monotonic clock in nanoseconds, matching the audio callback and CoreMIDI timestamps.
+uint64_t rt_audio_now_ns(void) { return now_ns(); }
 

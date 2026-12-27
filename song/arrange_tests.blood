@@ -77,3 +77,24 @@ test "the clips of the person win over an agent's change of the same track" {
     let song = parse_song("song.json", merge_clips(split, after, e)?)?.song
     assert same_clips(clips_of(song), [clip("d", 1, 0, 2), clip("b", 1, 0, 2), clip("b", 3, 0, 2)])
 }
+
+test "deleting all clips and pasting into an empty arrangement produce valid JSON, and merge keeps deletes" {
+    let text = two_lanes(LINES)
+    let del_all = ClipEdit { removed: [clip("d", 1, 0, 4), clip("b", 1, 0, 2), clip("b", 3, 0, 2)], added: [] }
+    let empty = apply_clips(text, del_all)?
+    assert empty.text.contains("\"arrangement\": []")
+    assert parse_song("song.json", empty.text)?.song.arrangement.is_empty()
+    let paste = ClipEdit { removed: [], added: [clip("b", 1, 0, 2)] }
+    let pasted = apply_clips(empty.text, paste)?
+    assert same_clips(clips_of(parse_song("song.json", pasted.text)?.song), [clip("b", 1, 0, 2)])
+    // Merging a delete when the agent modified the same track keeps the delete.
+    let del_drums = ClipEdit { removed: [clip("d", 1, 0, 4)], added: [] }
+    let after = apply_clips(text, del_drums)?.text
+    let agent_split = text.replace("{\"pattern\": \"d\", \"bar\": 1, \"times\": 4}", "{\"pattern\": \"d\", \"bar\": 1}, {\"pattern\": \"d\", \"bar\": 2, \"times\": 3}")
+    let merged = parse_song("song.json", merge_clips(agent_split, after, del_drums)?)?.song
+    assert same_clips(clips_of(merged), [clip("b", 1, 0, 2), clip("b", 3, 0, 2)])
+    assert clip_words(del_drums) == "deleted clip d at bar 1"
+    assert clip_words(paste) == "added clip b at bar 1"
+    let cut = ClipEdit { removed: [clip("d", 1, 0, 4)], added: [clip("d", 1, 0, 2), clip("d", 3, 0, 2)] }
+    assert clip_words(cut) == "split clip d at bar 3"
+}

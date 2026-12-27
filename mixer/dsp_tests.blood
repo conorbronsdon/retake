@@ -494,3 +494,32 @@ test "adversarial: rapid A/B/A switching is bit-identical across 32- and 64-fram
         assert a[i] == b[i]
     }
 }
+
+test "process_with_live routes live audio through lane fader, mute and master chain even while paused" {
+    let c = Controls.new()
+    c.apply(default_state(lane_ids().view_of()), lane_ids().view_of())
+    let m = Mixer.new(one_lane(Vec.filled(4096 * 2, 0.0f32)))
+    // Transport is paused, yet live signal injected into lane 0 must pass through the strip & master.
+    let live = sine(2048, 440.0, 0.25)
+    let out: Vec<f32> = Vec.filled(2048 * 2, 0.0f32)
+    process_with_live(mut m, c, .Some(0u64), live.view_of(), mut out.items.slice_mut(0, out.len()))
+    let peak_0db: f32 = 0.0
+    for x in out { peak_0db = std.f32.max(peak_0db, x.abs()) }
+    assert peak_0db > 0.15
+
+    // Lowering lane 0 fader by 12 dB attenuates the live signal accordingly.
+    c.set(0, .Level, -12.0)
+    let out_quiet: Vec<f32> = Vec.filled(2048 * 2, 0.0f32)
+    process_with_live(mut m, c, .Some(0u64), live.view_of(), mut out_quiet.items.slice_mut(0, out_quiet.len()))
+    let peak_quiet: f32 = 0.0
+    for i in 1024..2048u64 { peak_quiet = std.f32.max(peak_quiet, out_quiet[i * 2].abs()) }
+    assert peak_quiet < peak_0db * 0.4 && peak_quiet > 0.02
+
+    // Muting lane 0 silences the live signal after the smooth ramp settles.
+    c.set(0, .Mute, 1.0)
+    let out_mute: Vec<f32> = Vec.filled(2048 * 2, 0.0f32)
+    process_with_live(mut m, c, .Some(0u64), live.view_of(), mut out_mute.items.slice_mut(0, out_mute.len()))
+    let tail_mute: f32 = 0.0
+    for i in 1500..2048u64 { tail_mute = std.f32.max(tail_mute, out_mute[i * 2].abs()) }
+    assert tail_mute < 0.001
+}

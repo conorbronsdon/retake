@@ -26,6 +26,8 @@ pub enum Change {
     /// The edits of one gesture, in the order they were made.
     Notes { edits: Vec<HandEdit> }
     Clips { seq: u64, edit: retake.song.ClipEdit }
+    Record { seq: u64, edit: retake.song.RecordEdit }
+    Track { seq: u64, edit: retake.song.TrackEdit }
     /// `offered` names the change: one mark can have more than one.
     Agent { mark: u64, offered: u64 }
 }
@@ -868,6 +870,7 @@ pub fn hand_done(mut s: State, upto: u64, error: str) {
         let left: Vec<Pending> = [Pending { seq: p.seq, note: p.note, after: retake.song.note_copy(p.after) } for p in s.pending if p.seq > upto]
         s.pending = left
         s.clip_pending = [ClipPending { seq: p.seq, edit: clip_edit_copy(p.edit) } for p in s.clip_pending if p.seq > upto]
+        if s.clip_pending.is_empty() { s.rec_patterns = [] }
         return
     }
     // The notes go back. Later edits were built on this one, so they go with it.
@@ -876,11 +879,12 @@ pub fn hand_done(mut s: State, upto: u64, error: str) {
     for p in s.clip_pending { let _ = failed.insert(p.seq) }
     let k: u64 = 0
     while k < s.undo.len() {
-        let gone = match s.undo[k] { .Notes { edits } => !edits.is_empty() && failed.contains(edits[0].seq), .Clips { seq, edit: _ } => failed.contains(seq), _ => false }
+        let gone = match s.undo[k] { .Notes { edits } => !edits.is_empty() && failed.contains(edits[0].seq), .Clips { seq, edit: _ } | .Record { seq, edit: _ } | .Track { seq, edit: _ } => failed.contains(seq), _ => false }
         if gone { try { let _ = s.undo.remove(k)? } catch { _ => {} } } else { k += 1 }
     }
     s.pending = []
     s.clip_pending = []
+    s.rec_patterns = []
     s.picked = .None
     s.select = .None
     s.notice = "The edit did not work. ${error}"

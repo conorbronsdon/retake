@@ -18,6 +18,7 @@ This section wins over the sections below where they differ. The layout, the con
 - **Sliders:** the light part of the rail goes from the default to the value.
 - **Type:** medium weight for names, semibold for the song, light for the position. Rows of a menu start at the left.
 - **Top bar:** the song name starts at 84 pt, to the right of the window buttons.
+- **No buttons in the top bar on macOS** (user decision of 2026-12-27). The system keeps the upper part of the bar for moving the window, so a button there misses clicks. Settings, Export Song, the takes and the side panel are in the menu bar (`app/menu.m`). The bar shows only the song and the take. Linux and Windows have no native menu and keep the buttons.
 
 ## Studio layout (user decision of 2026-12-27: "a little bit more like Cubase or Logic")
 This section wins over the sections below where they differ.

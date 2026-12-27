@@ -114,7 +114,7 @@ pub fn live_values(s: State, p: Palette, controls: retake.mixer.Controls, mut ou
     out[0] = ui.LiveBox { fill: p.text, rect: .Some(ui.Rect.new(if shown { x } else { 0.0 }, 0.0, if shown { 1.0 } else { 0.0 }, h)) }
     for lane in 0..lanes {
         let level = if s.playing { meter_fill(controls.lane_peak(lane)) } else { 0.0 }
-        out[lane + 1] = ui.LiveBox { fill: lane_hue(p, lane), rect: .Some(ui.Rect.new(0.0, 0.0, 88.0 * level, 2.0)) }
+        out[lane + 1] = ui.LiveBox { fill: lane_hue(p, lane), rect: .Some(ui.Rect.new(0.0, 0.0, NAME_W * level, 2.0)) }
     }
     // Two for each mark in work: its light and the line along its top.
     let used = first_mark_slot(s)
@@ -188,9 +188,14 @@ pub fn forward(mut s: State, cmds: std.sync.Channel<IoCmd>) -> Vec<Action> {
 
 /// The window loop. All effects of the state leave through here.
 priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Controls, link: Link,
-    cmds: std.sync.Channel<IoCmd>, events: std.sync.Channel<IoEvent>, mut sh: ui.Window,
-) -> u8 needs { ui.WindowHost, Background, Gestures, retake.audio.Device, std.sys.Stdio, std.sys.Process } {
+    cmds: std.sync.Channel<IoCmd>, events: std.sync.Channel<IoEvent>,
+    midi_live: std.sync.Channel<LiveMidi>, reconfig: std.sync.Channel<AudioReconfig>,
+    prep_cmds: std.sync.Channel<PrepCmd>, prep_status: std.sync.Channel<PrepStatus>,
+    initial_settings: AudioMidiSettings, mut sh: ui.Window,
+) -> u8 needs { ui.WindowHost, Background, Gestures, Menus, MidiInput, retake.audio.Device, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } {
     let s = new_state(o.dir)
+    s.settings = settings_copy(initial_settings)
+    s.devices = snapshot_devices(out)
     s.join = join_of(o)
     let show_rack = o.master_fx
     s.win_w = o.width
@@ -199,6 +204,10 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
     let w = ui.Scene.new<Msg>(o.width, o.height)
     let empty = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
     let ev = std.buf.filled<ui.engine.HostEvent>(64u64, empty)
+    let midi_buf: Vec<u32> = Vec.filled(64u64, 0u32)
+    let midi_times: Vec<u64> = Vec.filled(64u64, 0u64)
+    let last_midi_scan: u64 = 0
+    let seen_reconfig: u64 = 0
     let values: [ui.LiveBox; 33] = [ui.LiveBox { fill: ui.Color.clear() }; 33]
     let hold = Hold {}
     let heard_slot: u32 = 0
@@ -209,6 +218,9 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
     let last_lufs: u64 = 0
     let last_hold: u64 = 0
     s.still = Gestures.less_motion() == 1
+    s.native_menu = Menus.install() == 1
+    let menu_due = s.native_menu
+    let menu_seen: u64 = 99
     let last_tick = std.perf.now_ns()
     let last_present: u64 = 0
     let start = last_tick
@@ -267,13 +279,78 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
         }
         let now = std.perf.now_ns()
 
+        // Poll hardware MIDI timestamps for recording & UI (audio thread already plays them directly).
+        let mn = MidiInput.poll_ui(mut midi_buf.items.slice_mut(0, 64), mut midi_times.items.slice_mut(0, 64))
+        if mn > 0 {
+            let playing = controls.is_playing()
+            let cur_frame = controls.position()
+            let a_ns = link.anchor_ns.load(std.sync.Ordering.Acquire)
+            let a_frame = link.anchor_frame.load(std.sync.Ordering.Relaxed)
+            let delay = link.output_delay_ns.load(std.sync.Ordering.Relaxed)
+            s.pos = cur_frame.to_f32() / 48000.0
+            for mi in 0..mn {
+                let at_s = midi_song_seconds(playing, cur_frame, a_frame, a_ns, delay, midi_times[mi])
+                update(mut s, Msg.MidiAt { msg: unpack_midi(midi_buf[mi]), at_s })
+            }
+            w.invalidate()
+        }
+        while prep_status.try_recv() is .Ok(ps) {
+            update(mut s, Msg.PrepUpdateStatus { status: move ps })
+            w.invalidate()
+        }
+        if now - last_midi_scan > 1000000000 {
+            last_midi_scan = now
+            let mc = MidiInput.sources()
+            if mc != s.midi_count {
+                let mname = if mc > 0 { midi_source_name(0) } else { "" }
+                update(mut s, Msg.MidiDevices { count: mc, name: mname })
+                if s.settings_open { s.devices = snapshot_devices(out) }
+                w.invalidate()
+            }
+        }
+        let rc = link.reconfigured.load(std.sync.Ordering.Acquire)
+        if rc != seen_reconfig {
+            seen_reconfig = rc
+            s.devices = snapshot_devices(out)
+            w.invalidate()
+        }
+
         while events.try_recv() is .Ok(item) {
             apply_event(mut s, move item)
+            menu_due = s.native_menu
             if show_rack && s.cur.is_some() {
                 show_rack = false
                 update(mut s, Msg.FxPage { master: true, page: 1 })
             }
             w.invalidate()
+        }
+
+        // ---- the menu bar ----
+        while true {
+            let code = Menus.next()
+            if code == 0 { break }
+            if menu_msg(code) is .Some(msg) {
+                if o.trace { say("menu ${code}") }
+                update(mut s, move msg)
+                w.invalidate()
+                let _ = w.step_host_with(s, mut sh, draw)
+                apply_focus(mut w, mut s)
+                w.invalidate()
+            }
+        }
+        if menu_due {
+            menu_due = false
+            fill_take_menu(s)
+        }
+        if s.native_menu {
+            let on: u64 = if s.cur is .Some(_) { 1 } else { 0 }
+            let can_panel: u64 = if layout_of(s).side_inline { 0 } else { 1 }
+            let panel_open: u64 = if s.drawer { 1 } else { 0 }
+            let now_menu = on + can_panel * 2 + panel_open * 4
+            if now_menu != menu_seen {
+                menu_seen = now_menu
+                Menus.state(on, can_panel, panel_open)
+            }
         }
 
         // Pinch and two-finger double tap, around the pointer.
@@ -342,7 +419,35 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
                 .NoLoop => controls.clear_loop(),
                 .Reopen => link.reopen.store(true, std.sync.Ordering.Release),
                 .Copy { text } => { let _ = sh.clipboard_write(text) },
+                .MidiLive { ev: me } => { let _ = midi_live.try_send(me) },
+                .ApplyAudio { device, buffer_frames } => {
+                    let _ = reconfig.try_send(AudioReconfig {
+                        device: device.clone(),
+                        device_frames: buffer_frames,
+                        target_frames: target_for_buffer(buffer_frames),
+                    })
+                },
+                .ApplyMidi { device } => {
+                    select_midi_source(device)
+                    s.devices = snapshot_devices(out)
+                },
+                .RefreshDevices => {
+                    s.devices = snapshot_devices(out)
+                },
+                .SaveSettings { settings } => save_settings(settings),
+                .Prepare { lane_id, sound, take } => {
+                    let _ = prep_cmds.try_send(.Arm { song: o.dir.clone(), lane_id: lane_id.clone(), sound: sound.clone(), take })
+                },
+                .DisarmPrep => { let _ = prep_cmds.try_send(.Disarm) },
             }
+        }
+        link.armed_lane.store(match s.armed { .Some(l) => l, .None => NO_ARMED }, std.sync.Ordering.Release)
+        link.midi_channel.store(s.settings.midi_channel, std.sync.Ordering.Release)
+        link.midi_monitor.store(s.settings.midi_monitor, std.sync.Ordering.Release)
+        link.click.store(s.recording.is_some() && s.settings.rec_click, std.sync.Ordering.Release)
+        if s.cur is .Some(t) {
+            link.tempo_x100.store((t.tempo * 100.0).round().to_u64(), std.sync.Ordering.Release)
+            link.bpb.store(std.num.max(t.beats_per_bar, 1), std.sync.Ordering.Release)
         }
         // Listen to the wanted slot once its audio is installed.
         let installed = link.installed.load(std.sync.Ordering.Acquire)
@@ -489,8 +594,9 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
 priv fn o_stats(o: retake.audio.Output) -> retake.audio.Stats needs { retake.audio.Device } { o.stats() }
 
 /// Opens the sound device and the window, and runs until the window closes.
-priv fn start(o: Options) -> u8 needs { ui.WindowHost, Background, Gestures, retake.audio.Device, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } {
-    let config = retake.audio.Config { target_frames: 192, device_frames: 64 }
+priv fn start(o: Options) -> u8 needs { ui.WindowHost, Background, Gestures, Menus, MidiInput, retake.audio.Device, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } {
+    let saved = load_settings()
+    let config = retake.audio.Config { target_frames: target_for_buffer(saved.buffer_frames), device_frames: saved.buffer_frames }
     let opened: Option<retake.audio.Output> = .None
     try { opened = .Some(retake.audio.open(config)?) } catch { e => say("no sound device (${e.code}); the song does not play") }
     let out = match move opened {
@@ -499,6 +605,9 @@ priv fn start(o: Options) -> u8 needs { ui.WindowHost, Background, Gestures, ret
             let silent = retake.audio.Config { offline: true }
             try { retake.audio.open(silent)? } catch { e => return 2u8 }
         },
+    }
+    if !saved.audio_device.is_empty() {
+        try { out.configure(saved.audio_device.clone(), saved.buffer_frames, target_for_buffer(saved.buffer_frames))? } catch { _ => {} }
     }
     let title = "Retake"
     let dark = o.dark ?? system_dark()
@@ -518,26 +627,46 @@ priv fn start(o: Options) -> u8 needs { ui.WindowHost, Background, Gestures, ret
     let _ = sh.set_min_size(860.0, 600.0)
     if background { Background.order_back() }
     Gestures.start()
+    let _ = MidiInput.open()
+    if !saved.midi_device.is_empty() { select_midi_source(saved.midi_device.clone()) }
     let controls = retake.mixer.Controls.new()
     let link = Link.new()
     let cmds = std.sync.Channel<IoCmd>.new(0)
     let events = std.sync.Channel<IoEvent>.new(0)
     let sets = std.sync.Channel<SetMsg>.new(0)
     let retired = std.sync.Channel<retake.mixer.LaneSet>.new(0)
+    let midi_live = std.sync.Channel<LiveMidi>.new(0)
+    let reconfig = std.sync.Channel<AudioReconfig>.new(0)
+    let prep_cmds = std.sync.Channel<PrepCmd>.new(0)
+    let prep_urgent = std.sync.Channel<u8>.new(0)
+    let prep_to_audio = std.sync.Channel<PrepUpdate>.new(0)
+    let prep_retired = std.sync.Channel<RetiredBuf>.new(0)
+    let prep_status = std.sync.Channel<PrepStatus>.new(0)
     let code: u8 = 0
     scope {
-        let audio = fork { produce(out, controls, link, sets, retired) }
+        let audio = fork { produce(out, controls, link, sets, retired, midi_live, reconfig, prep_to_audio, prep_retired, prep_urgent) }
         let files = fork { io_task(o.dir, cmds, events, sets, retired, o.dark is .None) }
-        code = run(o, out, controls, link, cmds, events, mut sh)
+        let prep = fork { prep_task(prep_cmds, prep_urgent, prep_to_audio, prep_retired, prep_status) }
+        code = run(o, out, controls, link, cmds, events, midi_live, reconfig, prep_cmds, prep_status, saved, mut sh)
         let _ = cmds.try_send(.Quit)
+        let _ = prep_cmds.try_send(.Stop)
         std.tasks.Task.join_ok(move files)
         link.stop.store(true, std.sync.Ordering.Release)
         std.tasks.Task.join_ok(move audio)
+        std.tasks.Task.join_ok(move prep)
     }
+    MidiInput.close()
     std.sync.Channel.close_drain(move cmds) { move item => let _ = item }
     std.sync.Channel.close_drain(move events) { move item => let _ = item }
     std.sync.Channel.close_drain(move sets) { move item => let _ = item }
     std.sync.Channel.close_drain(move retired) { move item => let _ = item }
+    std.sync.Channel.close_drain(move midi_live) { move item => let _ = item }
+    std.sync.Channel.close_drain(move reconfig) { move item => let _ = item }
+    std.sync.Channel.close_drain(move prep_cmds) { move item => let _ = item }
+    std.sync.Channel.close_drain(move prep_urgent) { move item => let _ = item }
+    std.sync.Channel.close_drain(move prep_to_audio) { move item => let _ = item }
+    std.sync.Channel.close_drain(move prep_retired) { move item => let _ = item }
+    std.sync.Channel.close_drain(move prep_status) { move item => let _ = item }
     out.stop()
     out.close()
     // The program ends here, and everything is saved. On Windows the system frees the window:
@@ -559,7 +688,7 @@ pub fn main() -> u8 {
                     say("${o.dir} is not a song folder (no song.json)")
                     2u8
                 } else {
-                    provide { ui.WindowHost, Background, Gestures } {
+                    provide { ui.WindowHost, Background, Gestures, Menus, MidiInput } {
                         if o.shot.is_empty() { start(o) } else {
                             let dir = o.shot.clone()
                             shots(o, dir)

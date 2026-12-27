@@ -14,6 +14,20 @@ pub enum Action {
     /// Open the sound device again after a loss.
     Reopen
     Copy { text: str }
+    /// Live MIDI event forwarded to the audio thread's monitor synth.
+    MidiLive { ev: LiveMidi }
+    /// Reconfigure audio output device & buffer size on the producer thread.
+    ApplyAudio { device: str, buffer_frames: u32 }
+    /// Filter hardware MIDI input port (empty = all devices).
+    ApplyMidi { device: str }
+    /// Re-scan connected audio outputs and MIDI inputs.
+    RefreshDevices
+    /// Persist Audio & MIDI settings to disk.
+    SaveSettings { settings: AudioMidiSettings }
+    /// Prepare live MIDI notes for the armed lane's sound in the background.
+    Prepare { lane_id: str, sound: str, take: u64 }
+    /// Stop preparing notes when disarmed.
+    DisarmPrep
 }
 
 /// `x` positions are in window points. `travel` is the handle travel in points.
@@ -58,6 +72,36 @@ pub enum Msg {
     CloseScopeMenu
     Mute { lane: u64 }
     Solo { lane: u64 }
+    Arm { lane: u64 }
+    ToggleRecord
+    Midi { msg: MidiMsg }
+    MidiAt { msg: MidiMsg, at_s: f32 }
+    MidiDevices { count: u64, name: str }
+    SoundMenu
+    ChooseSound { sound: str }
+    PrepUpdateStatus { status: PrepStatus }
+    TrackMenu
+    AddTrack { id: str, name: str, sounds: Vec<str> }
+    DeleteTrack { lane: u64 }
+    DeleteActiveTrack
+    MidiLearn
+    MidiLearnPick { lane: u64, control: retake.mixer.Control }
+    MidiLearnCancel
+    MidiUnmap { index: u64 }
+    MidiUnmapTarget { lane: u64, control: retake.mixer.Control }
+    MidiToggleFollow { index: u64 }
+    MidiToggleInvert { index: u64 }
+    MidiClearAll
+    MidiMapMenu
+    Settings
+    RefreshDevices
+    SetAudioDevice { name: str }
+    SetBufferSize { frames: u32 }
+    SetMidiDevice { name: str }
+    SetMidiChannel { channel: u64 }
+    ToggleMidiMonitor
+    ToggleRecClick
+    Devices { info: DeviceSnapshot }
     /// Enter, Space or the screen reader on a lane name. Focus goes into the strip.
     OpenLane { lane: u64 }
     /// A pointer press on a lane name. Shift keeps other lanes open.
@@ -130,10 +174,16 @@ pub enum Msg {
     ReturnTake
     /// The take that plays becomes the current one.
     MakeCurrent
-    /// A timeline event with Shift or Cmd held.
-    TimelineKeys { p: Pointer, shift: bool, cmd: bool }
-    /// Delete or Backspace.
+    /// A timeline event with Shift, Cmd or Option held.
+    TimelineKeys { p: Pointer, shift: bool, cmd: bool, opt: bool = false }
+    /// Delete or Backspace: removes the selected note, or the selected clips.
     DeleteNote
+    CopyClips
+    CutClips
+    PasteClips
+    DuplicateClips
+    SplitClips
+    SelectAll
     Unlock
     Nothing
 }
@@ -164,6 +214,8 @@ pub struct Typing { pub lane: u64, pub control: retake.mixer.Control, pub text: 
 pub struct State {
     pub takes: Vec<TakeItem> = []
     pub take_menu: bool = false
+    /// The macOS menu bar has Settings, Export, the takes and the side panel. The top bar has no buttons.
+    pub native_menu: bool = false
     /// The mark whose scope menu is open.
     pub scope_menu: Option<u64> = .None
     /// The older take that stands in the B slot, or 0.
@@ -194,6 +246,28 @@ pub struct State {
     pub pending: Vec<Pending> = []
     pub clip_drag: Option<ClipDrag> = .None
     pub clip_pending: Vec<ClipPending> = []
+    /// Clips copied with Cmd+C / Cmd+X, ready for Cmd+V.
+    pub clip_board: Vec<CopiedClip> = []
+    /// Record-armed lane index, active MIDI recording pass, and pending recorded patterns.
+    pub armed: Option<u64> = .None
+    /// Chosen sound name per lane id when armed.
+    pub armed_sound: Map<str, str> = Map.new()
+    pub sound_menu: bool = false
+    pub track_menu: bool = false
+    pub midi_learn: bool = false
+    pub learn_target: Option<LearnTarget> = .None
+    pub midi_map_open: bool = false
+    pub last_midi_cc: Option<LastMidiCc> = .None
+    /// Lane id of a newly added track to arm automatically once its take loads.
+    pub auto_arm_lane: Option<str> = .None
+    pub prep_status: Option<PrepStatus> = .None
+    pub recording: Option<RecSession> = .None
+    pub rec_patterns: Vec<PatternInfo> = []
+    pub midi_count: u64 = 0
+    pub midi_name: str = ""
+    pub settings_open: bool = false
+    pub settings: AudioMidiSettings = AudioMidiSettings {}
+    pub devices: DeviceSnapshot = DeviceSnapshot {}
     /// The hand or the cross over the timeline. `cursor` holds the other shapes.
     pub grab: Grab = .None
     /// The number of the newest note edit.
@@ -333,7 +407,7 @@ pub fn open_strips(s: State) -> u64 {
 pub fn layout_of(s: State) -> Layout {
     let total: f32 = 0.0
     for h in strip_heights(s) { total = total + h }
-    layout(s.win_w, s.win_h, lane_count(s), total, if s.master_open && s.fx_page == 0 { 1 } else { 0 }, s.fx_page != 0 || strip_lane(s).is_some())
+    layout(s.win_w, s.win_h, lane_count(s), total, if s.master_open && s.fx_page == 0 { 1 } else { 0 }, s.fx_page != 0 || strip_lane(s).is_some(), s.midi_learn)
 }
 
 /// The span on screen. A narrow window shows the current section until the person zooms.
@@ -461,7 +535,7 @@ pub fn slide(mut s: State, lane: u64, control: retake.mixer.Control, ev: SliderE
 
 /// Takes back the newest change: a hand move, a note edit, an unlock or an agent's change.
 pub fn undo(mut s: State) {
-    if s.note_drag is .Some(_) || s.clip_drag is .Some(_) { return }
+    if s.note_drag is .Some(_) || s.clip_drag is .Some(_) || s.recording is .Some(_) { return }
     while !s.undo.is_empty() {
         let last = s.undo.len() - 1
         let change = try { s.undo.remove(last)? } catch { _ => return }
@@ -481,6 +555,14 @@ pub fn undo(mut s: State) {
             },
             .Clips { seq, edit } => {
                 clips_back(mut s, seq, edit)
+                return
+            },
+            .Record { seq, edit } => {
+                record_back(mut s, seq, edit)
+                return
+            },
+            .Track { seq, edit } => {
+                track_back(mut s, seq, edit)
                 return
             },
             .Agent { mark, offered } => {
@@ -954,7 +1036,8 @@ priv fn leaves_scope_menu(msg: Msg) -> bool {
     match msg {
         .TogglePlay | .ToggleLoop | .Rewind | .TakeMenu | .ZoomStep { .. } | .ZoomFit | .Listen { .. } | .ToggleB |
         .Export | .Drawer | .ShowTab { .. } | .OpenMark { .. } | .StepMark { .. } | .MarkDown | .MarkPress { .. } |
-        .Undo | .UndoLast | .UndoMark { .. } | .DismissNotice => true,
+        .Undo | .UndoLast | .UndoMark { .. } | .DismissNotice | .DeleteNote | .CopyClips | .CutClips |
+        .PasteClips | .DuplicateClips | .SplitClips | .SelectAll | .Arm { .. } | .ToggleRecord | .Settings | .TrackMenu | .MidiLearn | .MidiMapMenu => true,
         _ => false,
     }
 }
@@ -992,6 +1075,7 @@ pub fn update(mut s: State, move msg: Msg) {
         .CloseScopeMenu => close_scope_menu(mut s),
         .TogglePlay => {
             if s.cur is .None || s.lost is .Some(_) { return }
+            if s.playing && s.recording is .Some(_) { finish_recording(mut s) }
             s.playing = !s.playing
             s.out.push(if s.playing { .Play } else { .Pause })
         },
@@ -1007,8 +1091,96 @@ pub fn update(mut s: State, move msg: Msg) {
         .UndoLast => if live_mark(s) is .Some(i) { undo_mark(mut s, s.marks[i].id) },
         .UndoMark { id } => undo_mark(mut s, id),
         .Drop { id } => s.out.push(.Io { cmd: .Drop { id } }),
-        .Mute { lane } => toggle(mut s, lane, .Mute),
-        .Solo { lane } => toggle(mut s, lane, .Solo),
+        .Mute { lane } => if s.midi_learn { midi_learn_pick(mut s, lane, .Mute) } else { toggle(mut s, lane, .Mute) },
+        .Solo { lane } => if s.midi_learn { midi_learn_pick(mut s, lane, .Solo) } else { toggle(mut s, lane, .Solo) },
+        .Arm { lane } => arm_lane(mut s, lane),
+        .ToggleRecord => toggle_record(mut s),
+        .Midi { msg } => on_midi_event(mut s, msg),
+        .MidiAt { msg, at_s } => on_midi_event_at(mut s, msg, at_s, false),
+        .MidiDevices { count, name } => midi_devices(mut s, count, name),
+        .SoundMenu => {
+            s.sound_menu = !s.sound_menu
+            s.take_menu = false
+            s.settings_open = false
+            s.track_menu = false
+            s.midi_map_open = false
+        },
+        .ChooseSound { sound } => choose_armed_sound(mut s, sound),
+        .PrepUpdateStatus { status } => s.prep_status = .Some(status),
+        .TrackMenu => {
+            s.track_menu = !s.track_menu
+            s.take_menu = false
+            s.settings_open = false
+            s.sound_menu = false
+            s.midi_map_open = false
+        },
+        .AddTrack { id, name, sounds } => add_track(mut s, id, name, sounds),
+        .DeleteTrack { lane } => delete_track(mut s, lane),
+        .DeleteActiveTrack => delete_active_track(mut s),
+        .MidiLearn => toggle_midi_learn(mut s),
+        .MidiLearnPick { lane, control } => midi_learn_pick(mut s, lane, control),
+        .MidiLearnCancel => s.learn_target = .None,
+        .MidiUnmap { index } => midi_unmap_index(mut s, index),
+        .MidiUnmapTarget { lane, control } => {
+            midi_unmap_target(mut s, lane, control)
+            s.learn_target = .None
+        },
+        .MidiToggleFollow { index } => midi_toggle_follow(mut s, index),
+        .MidiToggleInvert { index } => midi_toggle_invert(mut s, index),
+        .MidiClearAll => midi_clear_all(mut s),
+        .MidiMapMenu => {
+            s.midi_map_open = !s.midi_map_open
+            s.take_menu = false
+            s.settings_open = false
+            s.sound_menu = false
+            s.track_menu = false
+        },
+        .Settings => {
+            s.settings_open = !s.settings_open
+            s.take_menu = false
+            s.midi_map_open = false
+            if s.settings_open { s.out.push(.RefreshDevices) }
+        },
+        .RefreshDevices => s.out.push(.RefreshDevices),
+        .SetAudioDevice { name } => {
+            if s.settings.audio_device != name {
+                s.settings.audio_device = name.clone()
+                s.out.push(.ApplyAudio { device: name, buffer_frames: s.settings.buffer_frames })
+                s.out.push(.SaveSettings { settings: settings_copy(s.settings) })
+            }
+        },
+        .SetBufferSize { frames } => {
+            let clean = valid_buffer(frames)
+            if s.settings.buffer_frames != clean {
+                s.settings.buffer_frames = clean
+                s.out.push(.ApplyAudio { device: s.settings.audio_device.clone(), buffer_frames: clean })
+                s.out.push(.SaveSettings { settings: settings_copy(s.settings) })
+            }
+        },
+        .SetMidiDevice { name } => {
+            if s.settings.midi_device != name {
+                s.settings.midi_device = name.clone()
+                s.out.push(.ApplyMidi { device: name })
+                s.out.push(.SaveSettings { settings: settings_copy(s.settings) })
+            }
+        },
+        .SetMidiChannel { channel } => {
+            let clean = std.num.min(channel, 16u64)
+            if s.settings.midi_channel != clean {
+                s.settings.midi_channel = clean
+                s.out.push(.SaveSettings { settings: settings_copy(s.settings) })
+            }
+        },
+        .ToggleMidiMonitor => {
+            s.settings.midi_monitor = !s.settings.midi_monitor
+            if !s.settings.midi_monitor { s.out.push(.MidiLive { ev: .Panic }) }
+            s.out.push(.SaveSettings { settings: settings_copy(s.settings) })
+        },
+        .ToggleRecClick => {
+            s.settings.rec_click = !s.settings.rec_click
+            s.out.push(.SaveSettings { settings: settings_copy(s.settings) })
+        },
+        .Devices { info } => s.devices = move info,
         .OpenLane { lane } => {
             toggle_lane(mut s, lane, false)
             if lane < s.open.len() && s.open[lane] { s.focus = .Some(lane_slider_id(lane, 0)) }
@@ -1026,6 +1198,10 @@ pub fn update(mut s: State, move msg: Msg) {
             s.fx_page = page
         },
         .RackSet { control, value } => {
+            if s.midi_learn {
+                midi_learn_pick(mut s, 0, control)
+                return
+            }
             if s.mix.value("", control) != value || !s.mix.entry("", control).held {
                 remember(mut s, 0, control)
                 by_hand(mut s, 0, control, value)
@@ -1071,8 +1247,12 @@ pub fn update(mut s: State, move msg: Msg) {
                 }
             }
         },
-        .FxToggle { lane, control } => toggle(mut s, lane, control),
+        .FxToggle { lane, control } => if s.midi_learn { midi_learn_pick(mut s, lane, control) } else { toggle(mut s, lane, control) },
         .Close => {
+            if s.recording is .Some(_) {
+                cancel_recording(mut s)
+                return
+            }
             // Esc during a drag on a note puts the note back.
             if s.note_drag is .Some(_) {
                 cancel_drag(mut s)
@@ -1088,6 +1268,30 @@ pub fn update(mut s: State, move msg: Msg) {
             }
             if s.take_menu {
                 s.take_menu = false
+                return
+            }
+            if s.settings_open {
+                s.settings_open = false
+                return
+            }
+            if s.sound_menu {
+                s.sound_menu = false
+                return
+            }
+            if s.track_menu {
+                s.track_menu = false
+                return
+            }
+            if s.midi_map_open {
+                s.midi_map_open = false
+                return
+            }
+            if s.midi_learn {
+                if s.learn_target is .Some(_) {
+                    s.learn_target = .None
+                } else {
+                    s.midi_learn = false
+                }
                 return
             }
             // Esc away from the field: typed words stay as a draft. Esc in it discards the mark.
@@ -1106,8 +1310,18 @@ pub fn update(mut s: State, move msg: Msg) {
             s.open_mark = .None
             if had { s.focus = .Some(lane_button_id(s.last_open)) }
         },
-        .Slide { lane, control, ev } => slide(mut s, lane, control, ev),
+        .Slide { lane, control, ev } => {
+            if s.midi_learn {
+                if ev is .Grab { .. } || ev is .Accept { midi_learn_pick(mut s, lane, control) }
+                return
+            }
+            slide(mut s, lane, control, ev)
+        },
         .Type { lane, control } => {
+            if s.midi_learn {
+                midi_learn_pick(mut s, lane, control)
+                return
+            }
             if s.fx_master && s.fx_page != 0 && control.index() >= rack_band(0,0).index() && control.index() <= rack_band(3,3).index() {
                 s.band = (control.index()-rack_band(0,0).index())/4
             }
@@ -1141,11 +1355,24 @@ pub fn update(mut s: State, move msg: Msg) {
             s.keys = ui.Mods {}
             timeline_pointer(mut s, p)
         },
-        .TimelineKeys { p, shift, cmd } => {
-            s.keys = ui.Mods { shift, cmd }
+        .TimelineKeys { p, shift, cmd, opt } => {
+            s.keys = ui.Mods { shift, cmd, opt }
             timeline_pointer(mut s, p)
         },
-        .DeleteNote => delete_picked(mut s),
+        .DeleteNote => {
+            if s.midi_learn && s.learn_target is .Some(tgt) {
+                midi_unmap_target(mut s, tgt.lane, tgt.control)
+                s.learn_target = .None
+                return
+            }
+            if picked_note(s) is .Some(_) { delete_picked(mut s) } else { delete_clips(mut s) }
+        },
+        .CopyClips => copy_clips(mut s),
+        .CutClips => cut_clips(mut s),
+        .PasteClips => paste_clips(mut s),
+        .DuplicateClips => duplicate_clips(mut s),
+        .SplitClips => split_clips(mut s),
+        .SelectAll => select_all_clips(mut s),
         .Unlock => unlock_picked(mut s),
         .Zoom { factor, frac } => zoom(mut s, factor, frac),
         .Pan { frac } => {
@@ -1314,10 +1541,25 @@ pub fn apply_event(mut s: State, move ev: IoEvent) {
             if viewing != 0 && now_offer == viewing && was_offer != viewing { s.b_on = true }
             let n = lane_count(s)
             if s.open.len() != n { s.open = [false for _ in 0..n] }
+            if s.armed is .Some(al) && al >= n { s.armed = .None }
+            // Auto-arm a newly added track once its take arrives.
+            if s.auto_arm_lane is .Some(want_id) && s.cur is .Some(v) {
+                for li in 0..v.lane_ids.len() {
+                    if v.lane_ids[li] == want_id {
+                        s.auto_arm_lane = .None
+                        s.armed = .Some(li)
+                        break
+                    }
+                }
+            }
             let dur = song_seconds(s)
             if first || s.span.dur > dur || s.span.dur <= 1.0 { s.span = Span { t0: 0.0, dur: std.f32.max(dur, 1.0) } }
             changed(mut s)
             follow_note(mut s)
+            // The Take menu is always ready.
+            if s.native_menu { s.out.push(.Io { cmd: .ListTakes }) }
+            // If an agent changed instruments while a lane is armed, refresh prepared notes.
+            if s.armed is .Some(_) { request_prepare(mut s) }
         },
         .Peaks { take, peaks, lufs } => {
             if s.cur is .Some(v) && v.take == take {

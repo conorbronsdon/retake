@@ -248,6 +248,7 @@ pub fn shots(o: Options, dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.
     scope {
         let files = fork { io_task(o.dir, cmds, events, sets, retired, false) }
         let s = new_state(o.dir)
+        s.native_menu = std.os.target() is .MacOs
         s.join = join_of(o)
         s.win_w = o.width
         s.win_h = o.height

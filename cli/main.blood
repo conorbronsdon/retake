@@ -11,6 +11,7 @@ priv const HELP: str = "retake: direct a song by listening. SONG is a song folde
   retake propose LANE CONTROL VALUE   suggest a mixer value (LANE may be master)
   retake trust SONG                trust the code in a song folder (ask the user)
   retake hand SONG EDIT-FILE       for the window: apply the person's note edits as a new take
+  retake prepare SONG LANE SOUND OUT [KEY...]  prepare live MIDI notes of a sound
   retake help
 next, scope, check, offer, ask, stuck and propose take --song SONG. Without it they use the
 current folder, else the last song used."
@@ -65,6 +66,12 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.E
     if verb == "hand" {
         if n != 2 { fail stop(usage) }
         hand_command(canonical(a.words[1])?, a.words[2])?
+        return 0
+    }
+    if verb == "prepare" {
+        if n < 4 { fail stop(usage) }
+        let keys: Vec<str> = [a.words[i].clone() for i in 5..a.words.len()]
+        prepare_command(canonical(a.words[1])?, a.words[2], a.words[3], a.words[4], keys)?
         return 0
     }
     let known: Vec<str> = ["next", "scope", "check", "offer", "ask", "stuck", "propose"]

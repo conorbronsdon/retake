@@ -37,6 +37,8 @@ pub enum IoCmd {
     /// The edits of one gesture. They go into one take.
     Hand { edits: Vec<HandEdit> }
     Clips { hand: ClipHand }
+    Record { hand: RecordHand }
+    Track { hand: TrackHand }
     Quit
 }
 
@@ -91,6 +93,26 @@ pub fn measure_mix(set: retake.mixer.LaneSet, mix: retake.mixer.MixerState, ids:
         }
     }
     (peaks, meter.integrated)
+}
+
+/// Heuristic for classifying a brand-new empty lane (no notes yet) as unpitched drums vs pitched.
+/// Pitched templates (lead, bass, keys, synth, wavetable, choir) return false so recorded notes
+/// preserve their pitches; only drum sounds / drum lane ids return true.
+pub fn looks_like_drum_lane(lane: retake.song.Lane) -> bool {
+    let id = std.text.ascii_lower_str(lane.id.clone())
+    if id == "drums" || id.starts_with("drums_") || id == "kick" || id == "snare" || id == "hats" || id == "perc" {
+        return true
+    }
+    if lane.sounds.is_empty() { return false }
+    for raw in lane.sounds {
+        let s = std.text.ascii_lower_str(raw.clone())
+        let is_drum = s == "rt_kick" || s == "rt_snare" || s == "rt_clap" || s == "rt_hat"
+            || s == "rt_hat_open" || s == "rt_tom" || s == "rt_crash"
+            || s == "kick" || s == "snare" || s == "clap" || s == "hat" || s == "hihat"
+            || s == "tom" || s == "crash" || s == "rim" || s == "ride" || s == "shaker"
+        if !is_drum { return false }
+    }
+    true
 }
 
 /// Reads cache/<take> into audio buffers and the blocks the window shows.
@@ -152,6 +174,8 @@ priv fn load_take_with(dir: str, take: u64, mix: retake.mixer.MixerState, move k
     let song_name = folder_name(dir)
     let drums: Vec<str> = []
     let notes: Vec<NoteInfo> = []
+    let patterns: Vec<PatternInfo> = []
+    let lane_sounds: Vec<Vec<str>> = [[] for _ in 0..ids.len()]
     let flats = false
     let placed: Vec<Vec<ClipView>> = [[] for _ in 0..ids.len()]
     try {
@@ -160,6 +184,7 @@ priv fn load_take_with(dir: str, take: u64, mix: retake.mixer.MixerState, move k
         let song = loaded.song
         let first: Vec<u64> = []
         for pattern in song.patterns {
+            patterns.push(PatternInfo { name: pattern.name.clone(), lane: pattern.lane.clone(), bars: std.num.max(pattern.bars, 1) })
             first.push(notes.len())
             let lane = song.lane_index(pattern.lane) ?? 0
             for note in pattern.notes {
@@ -191,13 +216,24 @@ priv fn load_take_with(dir: str, take: u64, mix: retake.mixer.MixerState, move k
         per_bar = song.beats_per_bar
         song_name = song.name.clone()
         for lane in song.lanes {
+            for li in 0..ids.len() {
+                if ids[li] == lane.id { lane_sounds[li] = [s.clone() for s in lane.sounds] }
+            }
+            let has_notes = false
             let pitched = false
             for pattern in song.patterns {
                 if pattern.lane == lane.id {
-                    for note in pattern.notes { if note.pitch is .Some(_) { pitched = true } }
+                    for note in pattern.notes {
+                        has_notes = true
+                        if note.pitch is .Some(_) { pitched = true }
+                    }
                 }
             }
-            if !pitched { drums.push(lane.id.clone()) }
+            if has_notes {
+                if !pitched { drums.push(lane.id.clone()) }
+            } else if looks_like_drum_lane(lane) {
+                drums.push(lane.id.clone())
+            }
         }
         let bar: u64 = 0
         let bar_s = 60.0 / tempo * per_bar.to_f32()
@@ -234,7 +270,7 @@ priv fn load_take_with(dir: str, take: u64, mix: retake.mixer.MixerState, move k
     }
     let view = TakeView {
         take, gen: 0, slot: 0, song_name, lane_ids: ids, lane_names: names, blocks, peaks,
-        frames: info.frames, tempo, beats_per_bar: per_bar, sections, lufs, info: infos, clips, notes, flats,
+        frames: info.frames, tempo, beats_per_bar: per_bar, sections, lufs, info: infos, clips, notes, patterns, lane_sounds, flats,
     }
     Loaded { view, set }
 }
@@ -629,6 +665,8 @@ pub fn source_lines(dir: str, refs: Vec<str>) -> Vec<SourceLine> needs { std.sys
 priv enum HandJob {
     Edit { edits: Vec<HandEdit>, keep: u64 }
     Clip { hand: ClipHand, keep: u64 }
+    Rec { hand: RecordHand, keep: u64 }
+    Trk { hand: TrackHand, keep: u64 }
     /// Build the render program now, so that the next edit does not wait for it.
     Warm
     Stop
@@ -669,6 +707,8 @@ priv fn hand_runner(dir: str, jobs: std.sync.Channel<HandJob>, done: std.sync.Ch
         while jobs.try_recv() is .Ok(more) { batch.push(move more) }
         let edits: Vec<HandEdit> = []
         let clips: Vec<ClipHand> = []
+        let recordings: Vec<RecordHand> = []
+        let tracks: Vec<TrackHand> = []
         let keep: Vec<u64> = []
         let warm = false
         for job in move batch {
@@ -681,17 +721,27 @@ priv fn hand_runner(dir: str, jobs: std.sync.Channel<HandJob>, done: std.sync.Ch
                     clips.push(move hand)
                     if k != 0 { keep.push(k) }
                 },
+                .Rec { hand, keep: k } => {
+                    recordings.push(move hand)
+                    if k != 0 { keep.push(k) }
+                },
+                .Trk { hand, keep: k } => {
+                    tracks.push(move hand)
+                    if k != 0 { keep.push(k) }
+                },
                 .Warm => warm = true,
                 .Stop => stop = true,
             }
         }
-        if edits.is_empty() && clips.is_empty() {
+        if edits.is_empty() && clips.is_empty() && recordings.is_empty() && tracks.is_empty() {
             if warm && !stop { let _ = run_hand(dir, retake.song.HandFile { edits: [] }) }
             continue
         }
         let upto: u64 = 0
         for e in edits { upto = std.num.max(upto, e.seq) }
         for c in clips { upto = std.num.max(upto, c.seq) }
+        for r in recordings { upto = std.num.max(upto, r.seq) }
+        for tr in tracks { upto = std.num.max(upto, tr.seq) }
         let now = ""
         try {
             now = retake.song.read_file_text(retake.song.song_path(retake.song.take_dir(dir, retake.song.current_take(dir)?)))?
@@ -716,6 +766,26 @@ priv fn hand_runner(dir: str, jobs: std.sync.Channel<HandJob>, done: std.sync.Ch
                 now = applied.text.clone()
             } catch { _ => {} }
             file.clips.push(move edit)
+        }
+        for h in move recordings {
+            let RecordHand { seq, restores, edit } = move h
+            if restores is .Some(k) { edit.restore = texts.lookup(k) }
+            try {
+                let applied = retake.song.apply_record(now, edit)?
+                texts.insert(seq, applied.old.clone())
+                now = applied.text.clone()
+            } catch { _ => {} }
+            file.recordings.push(move edit)
+        }
+        for h in move tracks {
+            let TrackHand { seq, restores, edit } = move h
+            if restores is .Some(k) { edit.restore = texts.lookup(k) }
+            try {
+                let applied = retake.song.apply_track(now, edit)?
+                texts.insert(seq, applied.old.clone())
+                now = applied.text.clone()
+            } catch { _ => {} }
+            file.tracks.push(move edit)
         }
         let error = run_hand(dir, file)
         let _ = done.try_send(HandResult { upto, error })
@@ -783,7 +853,7 @@ priv fn Io.run_cmd(mut io: Io, move cmd: IoCmd, sets: std.sync.Channel<SetMsg>, 
             let _ = events.try_send(IoEvent.Source { lines: source_lines(io.dir, refs) })
         },
         // The io loop hands these to the runner.
-        .Hand { edits: _ } | .Clips { hand: _ } => {},
+        .Hand { edits: _ } | .Clips { hand: _ } | .Record { hand: _ } | .Track { hand: _ } => {},
         .Quit => {},
     }
 }
@@ -867,6 +937,16 @@ pub fn io_task(dir: str, cmds: std.sync.Channel<IoCmd>, events: std.sync.Channel
                         io.quick = true
                         sent = hand.seq
                         let _ = jobs.try_send(.Clip { hand, keep: io.viewing })
+                    },
+                    .Record { hand } => {
+                        io.quick = true
+                        sent = hand.seq
+                        let _ = jobs.try_send(.Rec { hand, keep: io.viewing })
+                    },
+                    .Track { hand } => {
+                        io.quick = true
+                        sent = hand.seq
+                        let _ = jobs.try_send(.Trk { hand, keep: io.viewing })
                     },
                     other => run_or_report(mut io, move other, sets, events),
                 }

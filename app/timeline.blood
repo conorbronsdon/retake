@@ -376,9 +376,9 @@ priv fn stretch(mut v: ui.View<Msg>, key: str, span: Span, w: f32, from: f32, to
     }
 }
 
-/// Shift always selects a range. Cmd moves a note without the grid.
+/// Shift always selects a range. Cmd moves a note without the grid. Option copies a dragged clip.
 priv fn timeline_msg(p: Pointer, mods: ui.Mods) -> Msg {
-    if mods.shift || mods.cmd { .TimelineKeys { p, shift: mods.shift, cmd: mods.cmd } } else { .Timeline { p } }
+    if mods.shift || mods.cmd || mods.opt { .TimelineKeys { p, shift: mods.shift, cmd: mods.cmd, opt: mods.opt } } else { .Timeline { p } }
 }
 
 pub fn timeline(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, gaps: Vec<f32>) {
@@ -420,6 +420,39 @@ pub fn timeline(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, gaps: Ve
             }
         }
         drag_label(mut v, s, p, lay, t, span)
+        // Active MIDI recording region and live note preview on the armed lane.
+        if s.recording is .Some(rec) && rec.lane < t.blocks.len() {
+            let y = lane_top(lay, strip_heights(s), rec.lane)
+            let from = rec.start
+            let to = std.f32.max(std.f32.max(s.pos, rec.end), from + 0.05)
+            stretch(mut v, "rec_bg", span, w, from, to, y, lay.row_h, ui.Color.scale_alpha(p.red, 0.16))
+            stretch(mut v, "rec_bar", span, w, from, to, y, 2.5, p.red)
+            let tris: Vec<ui.engine.TriInst> = []
+            let head = head_h(lay.row_h)
+            let body_h = std.f32.max(lay.row_h - head - 6.0, 8.0)
+            for n in rec.done {
+                let x0 = std.f32.clamp(span.x(n.start_s, w), 0.0, w)
+                let x1 = std.f32.clamp(std.f32.max(span.x(n.end_s, w), x0 + MIN_BLOCK_W), x0, w)
+                if x1 - x0 < 0.5 { continue }
+                let frac = 1.0 - std.f32.clamp((n.pitch.to_u64().to_f32() - 36.0) / 48.0, 0.0, 1.0)
+                let ny = y + head + 2.0 + frac * std.f32.max(body_h - 4.0, 0.0)
+                quad(mut tris, x0, ny, ny + 4.0, x1, ny, ny + 4.0, p.red)
+            }
+            for h in rec.held {
+                let x0 = std.f32.clamp(span.x(h.start_s, w), 0.0, w)
+                let x1 = std.f32.clamp(std.f32.max(span.x(s.pos, w), x0 + MIN_BLOCK_W), x0, w)
+                if x1 - x0 < 0.5 { continue }
+                let frac = 1.0 - std.f32.clamp((h.pitch.to_u64().to_f32() - 36.0) / 48.0, 0.0, 1.0)
+                let ny = y + head + 2.0 + frac * std.f32.max(body_h - 4.0, 0.0)
+                quad(mut tris, x0, ny, ny + 4.0, x1, ny, ny + 4.0, p.text)
+            }
+            if !tris.is_empty() {
+                v.col("rec_notes", ui.Box.fill()) { mut v =>
+                    v.rect("sizer", ui.Box { w: .Fill, h: .Fill })
+                    v.tris(tris.view_of())
+                }
+            }
+        }
         if s.holding is .Some(from) { stretch(mut v, "holding", span, w, from, s.pos, 145.0, 3.0, p.accent) }
         // The loop is a band in the bar ruler, as the cycle of other studios.
         if s.loop_on is .Some(l) {
