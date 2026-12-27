@@ -862,8 +862,9 @@ test "perf: grainy GrainyBank and WithBuiltins match standalone play bit-identic
         retake.instruments.grainy.play_bank(t, retake.instruments.grainy.submerged_monolith(), b_bank),
     )
 
-    // WithBuiltins wrapper uses cached GrainyBank for rt_strata_horizon and rt_strata_glass.
+    // Default WithBuiltins does NOT eagerly allocate/synthesize a GrainyBank.
     let kit = WithBuiltins { song: EmptyKit {} }
+    assert kit.grainy_bank is .None && kit.wt_bank is .None
     let th = trig("rt_strata_horizon", [261.63], 0.15, 2102)
     let tg = trig("rt_strata_glass", [329.63], 0.15, 2103)
     assert_bit_identical(
@@ -874,6 +875,53 @@ test "perf: grainy GrainyBank and WithBuiltins match standalone play bit-identic
         retake.engine.Kit.play(kit, tg),
         retake.instruments.grainy.play(tg, retake.instruments.grainy.glass_cathedral()),
     )
+}
+
+struct OverrideHorizonKit {}
+impl retake.engine.Kit for OverrideHorizonKit {
+    fn sounds(kit: OverrideHorizonKit) -> Vec<retake.engine.SoundInfo> {
+        [retake.engine.SoundInfo { sound: "rt_strata_horizon", file: "instruments/band.blood", symbol: "play", mono: false }]
+    }
+    fn play(kit: OverrideHorizonKit, t: retake.engine.Trigger) -> retake.engine.Sound { retake.engine.Sound.new(0.0) }
+}
+
+test "perf: grainy_bank_for_sounds and WithBuiltins.for_sounds build only needed Grainy subsets" {
+    let unrelated: Vec<str> = ["rt_kick", "rt_moog_bass"]
+    assert grainy_bank_for_sounds(unrelated.view_of()) is .None
+    let empty_sounds: Vec<str> = []
+    assert grainy_bank_for_sounds(empty_sounds.view_of()) is .None
+
+    // Only rt_strata_horizon -> allocates ONLY source 1 and window 1 (not source 0 / window 3).
+    let only_horizon: Vec<str> = ["rt_kick", "rt_strata_horizon"]
+    assert grainy_bank_for_sounds(only_horizon.view_of()) is .Some(bh)
+        && bh.sources[1] is .Some(_) && bh.sources[0] is .None
+        && bh.windows[1] is .Some(_) && bh.windows[3] is .None
+
+    let kit_h = WithBuiltins.for_sounds(EmptyKit {}, only_horizon.view_of())
+    assert kit_h.grainy_bank is .Some(gbh)
+        && gbh.sources[1] is .Some(_) && gbh.sources[0] is .None
+        && gbh.windows[1] is .Some(_) && gbh.windows[3] is .None
+    let th = trig("rt_strata_horizon", [261.63], 0.15, 2104)
+    assert_bit_identical(
+        retake.engine.Kit.play(kit_h, th),
+        retake.instruments.grainy.play(th, retake.instruments.grainy.nordic_horizon()),
+    )
+
+    // Only rt_strata_glass -> allocates ONLY source 0 and window 3 (not source 1 / window 1).
+    let only_glass: Vec<str> = ["rt_strata_glass"]
+    let kit_g = WithBuiltins.for_sounds(EmptyKit {}, only_glass.view_of())
+    assert kit_g.grainy_bank is .Some(gbg)
+        && gbg.sources[0] is .Some(_) && gbg.sources[1] is .None
+        && gbg.windows[3] is .Some(_) && gbg.windows[1] is .None
+    let tg = trig("rt_strata_glass", [329.63], 0.15, 2105)
+    assert_bit_identical(
+        retake.engine.Kit.play(kit_g, tg),
+        retake.instruments.grainy.play(tg, retake.instruments.grainy.glass_cathedral()),
+    )
+
+    // Song kit overriding rt_strata_horizon skips built-in GrainyBank synthesis.
+    let kit_override = WithBuiltins.for_sounds(OverrideHorizonKit {}, only_horizon.view_of())
+    assert kit_override.grainy_bank is .None
 }
 
 test "perf: fablesynth compact subset allocation and bit-identical parity with play_bank" {

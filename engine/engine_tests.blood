@@ -646,3 +646,41 @@ test "render_lane_rings caps mono and song-end frames before synthesis and match
     let os_buf = prepare_key(CapKit {}, meta_os, 36, 0.5)
     assert os_buf.len() > 0 && os_buf.len() <= 216000 * 2
 }
+
+test "prepare_needed_sounds and song_lane_sounds identify only uncached / referenced sounds" {
+    provide { std.sys.MemFs } {
+        let song_json = r#"{
+  "format": 1, "name": "t", "engine_version": "0.1.0", "tempo": 120, "beats_per_bar": 4,
+  "sections": [ { "name": "one", "bars": 1 } ],
+  "lanes": [
+    { "id": "drums", "name": "Drums", "sounds": ["rt_kick"] },
+    { "id": "pad", "name": "Pad", "sounds": ["rt_strata_horizon", "rt_strata_glass"] }
+  ],
+  "patterns": [
+    { "name": "d", "lane": "drums", "bars": 1, "notes": [ { "at": "1.1.1", "len": 4 } ] }
+  ],
+  "arrangement": [ { "pattern": "d", "bar": 1 } ]
+}
+"#
+        retake.song.atomic_write_text("s/song.json", song_json)?
+
+        let lane_s = song_lane_sounds("s")
+        assert lane_s.len() == 3 && lane_s.contains("rt_kick") && lane_s.contains("rt_strata_horizon") && lane_s.contains("rt_strata_glass")
+
+        // Uncached drum key only needs rt_kick.
+        assert prepare_needed_sounds("s", "drums", "rt_kick", "out_d", [36]) == ["rt_kick"]
+        // Empty sound resolves to lane's first sound.
+        assert prepare_needed_sounds("s", "pad", "", "out_p", [60]) == ["rt_strata_horizon"]
+        // Specific sound only needs that sound.
+        assert prepare_needed_sounds("s", "pad", "rt_strata_glass", "out_g", [60]) == ["rt_strata_glass"]
+
+        // Once meta.json and requested key files exist on disk, no synthesis is needed.
+        let meta = PrepMeta { lane: "pad", sound: "rt_strata_horizon", pitched: true, one_shot: false, release_s: 0.5, mono: false, drum_sounds: [] }
+        retake.song.write_json(prep_meta_path("out_p"), meta)?
+        let sample: Vec<f32> = [0.0f32, 0.0f32]
+        retake.song.write_f32(prep_key_path("out_p", 60), sample.view_of())?
+        assert prepare_needed_sounds("s", "pad", "rt_strata_horizon", "out_p", [60]).is_empty()
+        // Missing key still reports the sound as needed.
+        assert prepare_needed_sounds("s", "pad", "rt_strata_horizon", "out_p", [60, 62]) == ["rt_strata_horizon"]
+    }
+}

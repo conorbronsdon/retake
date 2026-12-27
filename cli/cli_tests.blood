@@ -161,3 +161,12 @@ test "effective_blood_cpu defaults to native and blood_command_env preserves inh
         assert print_of(["blood_cpu=native", "s/main.blood", "x"]) != print_of(["blood_cpu=generic", "s/main.blood", "x"])
     }
 }
+
+test "generated song main builds WithBuiltins banks conditionally per dispatch path" {
+    let src = program("song.demo")
+    assert !src.contains("WithBuiltins { song: Band {} }")
+    assert src.contains("retake.engine.prepare_needed_sounds")
+    assert src.contains("retake.engine.song_lane_sounds")
+    assert src.contains("retake.instruments.WithBuiltins.for_sounds(Band {}, needed.view_of())")
+    assert src.contains("retake.instruments.WithBuiltins.for_sounds(Band {}, lane_sounds.view_of())")
+}

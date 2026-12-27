@@ -1695,3 +1695,138 @@ test "Io.refresh_marks skips decoding unchanged marks and still promotes Ready m
         drop_dir(dir)
     }
 }
+
+test "Io.refresh_marks captures marks_signature before post-promotion list_marks" {
+    provide { std.sys.Host } {
+        let dir = temp()
+        offer_fixture(dir, true) // mark 1 is Ready and take 2 is already rendered
+        let events = std.sync.Channel<IoEvent>.new(0)
+        let io = Io {
+            dir: dir.clone(),
+            mix: retake.mixer.default_state(lane_names_fixture().view_of()),
+            slots: [Slot {}, Slot {}],
+            views: [.None, .None],
+            tickets: Map.new(),
+        }
+        let calls: u64 = 0
+        // Simulate a concurrent mark write arriving *during* the post-promotion list_marks call
+        // (after list_marks scanned the directory, before refresh_marks returns).
+        assert io.refresh_marks_with(events, |d| {
+            calls += 1
+            let list = retake.song.list_marks(d)
+            if calls == 2 {
+                put(std.path.join(d, "marks/002.json"), "{\"id\":2,\"state\":\"ready\",\"take\":2,\"range\":{\"from\":\"1.1.1\",\"to\":\"1.3.1\",\"seconds\":[0,1]},\"words\":\"concurrent\"}")
+            }
+            list
+        })
+        assert calls == 2 && io.marks_reads == 2
+        assert io.marks_cache.len() == 1 && io.marks_cache[0].state == .Kept
+
+        // Because io.marks_sig was captured BEFORE post-promotion list_marks, the next poll
+        // MUST detect marks/002.json instead of caching the newer signature with stale marks.
+        assert io.refresh_marks(events)
+        assert io.marks_reads == 3 && io.marks_cache.len() == 2 && io.has_ready_marks
+        assert !io.refresh_marks(events)
+        assert io.marks_reads == 3
+
+        std.sync.Channel.close_drain(move events) { move item => let _ = item }
+        drop_dir(dir)
+    }
+}
+
+test "load_into and sync_takes evict measurement slot on trim_of != 0 and measure_task releases it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = temp()
+        offer_fixture(dir, true)
+        let sets = std.sync.Channel<SetMsg>.new(0)
+        let events = std.sync.Channel<IoEvent>.new(0)
+        let jobs = std.sync.Channel<MeasureCmd>.new(0)
+        let rev = std.sync.Atomic.new(0u64)
+        let io = Io {
+            dir: dir.clone(),
+            mix: retake.mixer.default_state(lane_names_fixture().view_of()),
+            slots: [Slot {}, Slot {}],
+            views: [.None, .None],
+            tickets: Map.new(),
+        }
+
+        // 1. Direct load_into: current take (trim_of == 0) sends Cache; offer (trim_of != 0) sends Clear.
+        assert io.load_into(0, 1, 0, .None, sets, events, jobs, rev)
+        assert jobs.try_recv() is .Ok(.Cache { slot: 0, take: 1, .. })
+        assert jobs.try_recv() is .Err(_)
+
+        assert io.load_into(0, 1, 2, .Some(-18.0), sets, events, jobs, rev)
+        assert jobs.try_recv() is .Ok(.Clear { slot: 0 })
+        assert jobs.try_recv() is .Err(_)
+
+        // 2. Through sync_takes: slot 0 starts as cur (take 1), then take 2 becomes cur in slot 1,
+        //    and once listening switches to slot 1, slot 0 becomes an offer (trim_of = 2) -> Clear { slot: 0 }.
+        let io2 = Io {
+            dir: dir.clone(),
+            mix: retake.mixer.default_state(lane_names_fixture().view_of()),
+            slots: [Slot {}, Slot {}],
+            views: [.None, .None],
+            tickets: Map.new(),
+        }
+        io2.sync_takes([], sets, events, jobs, rev)
+        assert jobs.try_recv() is .Ok(.Cache { slot: 0, take: 1, .. })
+        assert io2.refresh_marks(events) // promotes mark 1 -> take 2 is current, take 1 is before_take offer
+        io2.sync_takes(io2.marks_cache, sets, events, jobs, rev)
+        assert jobs.try_recv() is .Ok(.Cache { slot: 1, take: 2, .. })
+        assert jobs.try_recv() is .Err(_) // slot 0 still listening, offer deferred
+        io2.listening = 1
+        io2.sync_takes(io2.marks_cache, sets, events, jobs, rev)
+        assert jobs.try_recv() is .Ok(.Clear { slot: 0 })
+        assert jobs.try_recv() is .Err(_)
+
+        // 3. measure_task evicts slot 0 on Clear so a subsequent Run for slot 0 produces no result.
+        let m_jobs = std.sync.Channel<MeasureCmd>.new(0)
+        let m_done = std.sync.Channel<MeasureResult>.new(0)
+        let m_rev = std.sync.Atomic.new(1u64)
+        let ids: Vec<str> = ["bass"]
+        let mix = retake.mixer.default_state(ids.view_of())
+        let pcm = Vec.filled<f32>(9600 * 2, 0.2f32)
+        for i in 0..9600 * 2 { if (i / 48) % 2 == 1 { pcm[i] = -0.2f32 } }
+        let set0 = retake.mixer.LaneSet { frames: 9600, lanes: [pcm.clone()], kicks: [], trim_db: 0.0 }
+        let set1 = retake.mixer.LaneSet { frames: 9600, lanes: [pcm], kicks: [], trim_db: 0.0 }
+        let got1 = false
+        let got2 = false
+        let unexpected_after_clear = false
+        scope {
+            let worker = fork { measure_task(m_jobs, m_done, m_rev) }
+            let _ = m_jobs.try_send(.Cache { slot: 0, take: 1, stamp: 10, set: move set0, ids: ids.clone(), tempo: 120.0 })
+            let _ = m_jobs.try_send(.Run { slot: 0, take: 1, stamp: 10, rev: 1, mix: mix.clone() })
+            try {
+                let r1 = m_done.recv()?
+                got1 = r1.take == 1 && r1.rev == 1 && !r1.peaks.is_empty()
+            } catch { _ => {} }
+
+            // Clear slot 0, then request Run on slot 0: must be ignored because slot 0 was evicted.
+            m_rev.store(2u64, std.sync.Ordering.Release)
+            let _ = m_jobs.try_send(.Clear { slot: 0 })
+            let _ = m_jobs.try_send(.Run { slot: 0, take: 1, stamp: 10, rev: 2, mix: mix.clone() })
+            try { std.tasks.sleep(std.time.millis(30))? } catch { _ => {} }
+            if m_done.try_recv() is .Ok(_) { unexpected_after_clear = true }
+
+            // Slot 1 still works cleanly after slot 0 eviction.
+            m_rev.store(3u64, std.sync.Ordering.Release)
+            let _ = m_jobs.try_send(.Cache { slot: 1, take: 2, stamp: 20, set: move set1, ids: ids.clone(), tempo: 120.0 })
+            let _ = m_jobs.try_send(.Run { slot: 1, take: 2, stamp: 20, rev: 3, mix: mix.clone() })
+            try {
+                let r2 = m_done.recv()?
+                got2 = r2.take == 2 && r2.rev == 3
+            } catch { _ => {} }
+
+            let _ = m_jobs.try_send(.Stop)
+            std.tasks.Task.join_ok(move worker)
+        }
+
+        std.sync.Channel.close_drain(move m_jobs) { move item => let _ = item }
+        std.sync.Channel.close_drain(move m_done) { move item => let _ = item }
+        std.sync.Channel.close_drain(move sets) { move item => let _ = item }
+        std.sync.Channel.close_drain(move events) { move item => let _ = item }
+        std.sync.Channel.close_drain(move jobs) { move item => let _ = item }
+        drop_dir(dir)
+        assert got1 && !unexpected_after_clear && got2
+    }
+}

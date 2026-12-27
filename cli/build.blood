@@ -63,10 +63,10 @@ fn song_namespace(band: str) -> str fails { Stop } {
     fail stop("instruments/band.blood must start with a line like: namespace song.my_song")
 }
 
-priv fn program(ns: str) -> str {
-    let top = "namespace ${ns}\n\npub fn main() -> u8 {\n    provide { std.sys.Host, std.tasks.PoolTasks } {\n        let args = std.os.args()\n        let kit = retake.instruments.WithBuiltins { song: Band {} }\n        try {\n"
-    let prep = "            if args.len() >= 5 && args[0] == \"--prepare\" {\n                let keys: Vec<u64> = []\n                for i in 5..args.len() { try { keys.push(std.num.parse_u64(args[i])?) } catch { _ => {} } }\n                let _ = retake.engine.prepare_sound(kit, args[1], args[2], args[3], args[4], keys)?\n                return 0\n            }\n"
-    let call = "            if args.len() != 2 { return 2 }\n            let _ = retake.engine.render_song(kit, args[0], args[1])?\n"
+fn program(ns: str) -> str {
+    let top = "namespace ${ns}\n\npub fn main() -> u8 {\n    provide { std.sys.Host, std.tasks.PoolTasks } {\n        let args = std.os.args()\n        try {\n"
+    let prep = "            if args.len() >= 5 && args[0] == \"--prepare\" {\n                let keys: Vec<u64> = []\n                for i in 5..args.len() { try { keys.push(std.num.parse_u64(args[i])?) } catch { _ => {} } }\n                let needed = retake.engine.prepare_needed_sounds(args[1], args[2], args[3], args[4], keys)\n                let kit = retake.instruments.WithBuiltins.for_sounds(Band {}, needed.view_of())\n                let _ = retake.engine.prepare_sound(kit, args[1], args[2], args[3], args[4], keys)?\n                return 0\n            }\n"
+    let call = "            if args.len() != 2 { return 2 }\n            let lane_sounds = retake.engine.song_lane_sounds(args[0])\n            let kit = retake.instruments.WithBuiltins.for_sounds(Band {}, lane_sounds.view_of())\n            let _ = retake.engine.render_song(kit, args[0], args[1])?\n"
     let end = "            0\n        } catch { e => {\n            std.sys.Stdio.eprintln(e.message())\n            1\n        } }\n    }\n}\n"
     "${top}${prep}${call}${end}"
 }

@@ -6,15 +6,57 @@ namespace retake.instruments
 /// Built-in instrument kit wrapper. Used by generated song render/prepare binaries.
 pub struct WithBuiltins<K: retake.engine.Kit> {
     pub song: K,
-    pub grainy_bank: grainy.GrainyBank = grainy.GrainyBank.for_builtins(),
+    pub grainy_bank: Option<grainy.GrainyBank> = .None,
     pub wt_bank: Option<fablesynth.Bank> = .None,
 }
 
 /// Creates a `WithBuiltins` wrapper with precomputed Grainy and FableSynth banks.
 pub fn WithBuiltins.with_banks<K: retake.engine.Kit>(
-    move song: K, move grainy_bank: grainy.GrainyBank, move wt_bank: Option<fablesynth.Bank>,
+    move song: K, move grainy_bank: Option<grainy.GrainyBank>, move wt_bank: Option<fablesynth.Bank>,
 ) -> WithBuiltins<K> {
     WithBuiltins { song, grainy_bank, wt_bank }
+}
+
+/// Builds a minimal `GrainyBank` containing only the factory sources and window LUTs
+/// required by built-in `rt_strata_*` presets referenced in `sounds`.
+/// Returns `.None` when no built-in Grainy presets are present.
+pub fn grainy_bank_for_sounds(sounds: [str]) -> Option<grainy.GrainyBank> {
+    let sources: Vec<i64> = []
+    let windows: Vec<i64> = []
+    let has_horizon = false
+    let has_glass = false
+    for s in sounds {
+        if s == "rt_strata_horizon" && !has_horizon {
+            has_horizon = true
+            let p = grainy.nordic_horizon()
+            sources.push(p.source_index)
+            windows.push(p.window_type)
+        } else if s == "rt_strata_glass" && !has_glass {
+            has_glass = true
+            let p = grainy.glass_cathedral()
+            sources.push(p.source_index)
+            windows.push(p.window_type)
+        }
+    }
+    if sources.is_empty() { return .None }
+    .Some(grainy.GrainyBank.for_subset(sources, windows))
+}
+
+/// Creates a `WithBuiltins` wrapper whose `grainy_bank` is precomputed only for the
+/// built-in `rt_strata_*` presets referenced in `sounds` (excluding any sound overridden
+/// by `song` itself), or `.None` when none are needed.
+pub fn WithBuiltins.for_sounds<K: retake.engine.Kit>(move song: K, sounds: [str]) -> WithBuiltins<K> {
+    let overridden: Set<str> = Set.new()
+    for info in retake.engine.Kit.sounds(song) { let _ = overridden.insert(info.sound.clone()) }
+    let needed: Vec<str> = []
+    for s in sounds {
+        if !overridden.contains(s) { needed.push(s.clone()) }
+    }
+    WithBuiltins {
+        song,
+        grainy_bank: grainy_bank_for_sounds(needed.view_of()),
+        wt_bank: .None,
+    }
 }
 
 priv fn binfo(sound: str, file: str, symbol: str, mono: bool) -> retake.engine.SoundInfo {
@@ -144,13 +186,7 @@ impl<K: retake.engine.Kit> retake.engine.Kit for WithBuiltins<K> {
         for s in retake.engine.Kit.sounds(kit.song) {
             if s.sound == t.sound { return retake.engine.Kit.play(kit.song, t) }
         }
-        if t.sound == "rt_strata_horizon" {
-            return grainy.play_bank(t, grainy.nordic_horizon(), kit.grainy_bank)
-        }
-        if t.sound == "rt_strata_glass" {
-            return grainy.play_bank(t, grainy.glass_cathedral(), kit.grainy_bank)
-        }
-        match play_builtin_with_banks(t, .None, kit.wt_bank) {
+        match play_builtin_with_banks(t, kit.grainy_bank, kit.wt_bank) {
             .Some(sound) => sound,
             .None => retake.engine.Kit.play(kit.song, t),
         }

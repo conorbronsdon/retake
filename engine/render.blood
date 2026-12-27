@@ -258,6 +258,21 @@ pub struct Rendered {
     pub events: retake.song.Events,
 }
 
+/// Returns the distinct sound names referenced by the song's lanes (empty if `song.json`
+/// cannot be loaded, letting `render_song` report the error normally).
+pub fn song_lane_sounds(song_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    try {
+        let loaded = retake.song.load_song(song_dir)?
+        for lane in loaded.song.lanes {
+            for s in lane.sounds {
+                if !out.contains(s) { out.push(s.clone()) }
+            }
+        }
+    } catch { _ => {} }
+    out
+}
+
 /// Renders the song in `song_dir` into `out_dir`: one <lane>.f32 per lane, curves.json,
 /// events.json, then render.json last. Lanes render in parallel.
 pub fn render_song<K: Kit>(kit: K, song_dir: str, out_dir: str) -> Rendered needs { std.sys.Fs, std.tasks.Tasks } fails { retake.song.SongError } {

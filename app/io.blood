@@ -326,7 +326,7 @@ pub fn lane_info(blocks: Vec<Block>, units: Map<str, str>) -> LaneInfo {
 /// What one slot of the mixer holds. `stamp` is the render time of the files.
 struct Slot { take: u64 = 0, stamp: i64 = 0, trim_of: u64 = 0, gen: u64 = 0, used: bool = false }
 
-priv struct MeasureSlot {
+struct MeasureSlot {
     take: u64 = 0
     stamp: i64 = 0
     set: retake.mixer.LaneSet = retake.mixer.LaneSet.empty()
@@ -335,13 +335,14 @@ priv struct MeasureSlot {
     valid: bool = false
 }
 
-priv enum MeasureCmd {
+enum MeasureCmd {
     Cache { slot: u64, take: u64, stamp: i64, set: retake.mixer.LaneSet, ids: Vec<str>, tempo: f32 }
+    Clear { slot: u64 }
     Run { slot: u64, take: u64, stamp: i64, rev: u64, mix: retake.mixer.MixerState }
     Stop
 }
 
-priv struct MeasureResult {
+struct MeasureResult {
     take: u64
     stamp: i64
     rev: u64
@@ -349,7 +350,7 @@ priv struct MeasureResult {
     lufs: f32
 }
 
-priv fn measure_task(
+fn measure_task(
     jobs: std.sync.Channel<MeasureCmd>,
     done: std.sync.Channel<MeasureResult>,
     rev_atomic: std.sync.Atomic<u64>,
@@ -366,6 +367,11 @@ priv fn measure_task(
                 .Cache { slot, take, stamp, set, ids, tempo } => {
                     if slot < slots.len() {
                         slots[slot] = MeasureSlot { take, stamp, set, ids, tempo, valid: true }
+                    }
+                },
+                .Clear { slot } => {
+                    if slot < slots.len() {
+                        slots[slot] = MeasureSlot {}
                     }
                 },
                 .Run { slot, take, stamp, rev, mix } => {
@@ -458,7 +464,7 @@ priv fn before_take(marks: Vec<retake.song.Mark>, cur: u64) -> Option<u64> {
     match retake.song.last_live(marks, cur) { .Some(i) => retake.song.change_base(marks[i], cur), .None => .None }
 }
 
-priv fn Io.load_into(mut io: Io, slot: u64, take: u64, trim_of: u64, trim_lufs: Option<f32>,
+fn Io.load_into(mut io: Io, slot: u64, take: u64, trim_of: u64, trim_lufs: Option<f32>,
     sets: std.sync.Channel<SetMsg>, events: std.sync.Channel<IoEvent>,
     measure_jobs: std.sync.Channel<MeasureCmd>, measure_rev: std.sync.Atomic<u64>,
 ) -> bool needs { std.sys.Fs } {
@@ -495,6 +501,8 @@ priv fn Io.load_into(mut io: Io, slot: u64, take: u64, trim_of: u64, trim_lufs: 
                 ids: view.lane_ids.clone(),
                 tempo: view.tempo,
             })
+        } else {
+            let _ = measure_jobs.try_send(.Clear { slot })
         }
         io.slots[slot] = Slot { take, stamp: at, trim_of, gen: io.gen, used: true }
         io.views[slot] = .Some(view)
@@ -512,7 +520,7 @@ priv fn Io.load_into(mut io: Io, slot: u64, take: u64, trim_of: u64, trim_lufs: 
 
 /// Puts the wanted takes in the slots and tells the window. A take that fails to load
 /// leaves the one that plays where it is.
-priv fn Io.sync_takes(mut io: Io, marks: Vec<retake.song.Mark>,
+fn Io.sync_takes(mut io: Io, marks: Vec<retake.song.Mark>,
     sets: std.sync.Channel<SetMsg>, events: std.sync.Channel<IoEvent>,
     measure_jobs: std.sync.Channel<MeasureCmd>, measure_rev: std.sync.Atomic<u64>,
 ) needs { std.sys.Fs } {
@@ -585,11 +593,15 @@ priv fn marks_signature(dir: str) -> str needs { std.sys.Fs } {
 /// Checks marks directory signature and decodes mark JSON files only when changed (or after a
 /// `.Ready` mark transitions via `go_live`). Returns `true` iff mark files were decoded from disk.
 fn Io.refresh_marks(mut io: Io, events: std.sync.Channel<IoEvent>) -> bool needs { std.sys.Fs } {
+    io.refresh_marks_with(events, |dir| retake.song.list_marks(dir))
+}
+
+fn Io.refresh_marks_with(mut io: Io, events: std.sync.Channel<IoEvent>, read_marks: |str| -> retake.song.MarkList) -> bool needs { std.sys.Fs } {
     let msig = marks_signature(io.dir)
     let changed = msig != io.marks_sig
     let reloaded = false
     if changed {
-        let list = retake.song.list_marks(io.dir)
+        let list = read_marks(io.dir)
         io.marks_cache = move list.marks
         io.marks_sig = msig
         io.marks_reads += 1
@@ -611,9 +623,10 @@ fn Io.refresh_marks(mut io: Io, events: std.sync.Channel<IoEvent>) -> bool needs
         io.has_ready_marks = still_ready
     }
     if promoted {
-        let list = retake.song.list_marks(io.dir)
+        let post_sig = marks_signature(io.dir)
+        let list = read_marks(io.dir)
         io.marks_cache = move list.marks
-        io.marks_sig = marks_signature(io.dir)
+        io.marks_sig = post_sig
         io.marks_reads += 1
         reloaded = true
         io.has_ready_marks = false

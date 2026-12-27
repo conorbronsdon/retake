@@ -162,6 +162,46 @@ pub fn prepare_key<K: Kit>(kit: K, meta: PrepMeta, midi: u64, beat_s: f64) -> Ve
     samples
 }
 
+/// Returns the distinct sounds that `prepare_sound` would actually synthesize for this
+/// invocation, or an empty list if `meta.json` and all requested key files are already cached
+/// on disk (or if `song.json`/lane cannot be read, letting `prepare_sound` report the error).
+pub fn prepare_needed_sounds(
+    song_dir: str, lane_id: str, sound: str, out_dir: str, keys: Vec<u64>,
+) -> Vec<str> needs { std.sys.Fs } {
+    try {
+        let loaded = retake.song.load_song(song_dir)?
+        let song = loaded.song
+        let .Some(li) = song.lane_index(lane_id) else { return [] }
+        let lane = song.lanes[li]
+        if lane.sounds.is_empty() { return [] }
+        let chosen = if sound.is_empty() || !lane.sounds.contains(sound) { lane.sounds[0].clone() } else { sound.clone() }
+        let meta_file = prep_meta_path(out_dir)
+        if !retake.song.file_exists(meta_file) {
+            return [chosen]
+        }
+        let meta = retake.song.read_json<PrepMeta>(meta_file)?
+        let want: Vec<u64> = if !keys.is_empty() {
+            [k for k in keys if k < 128]
+        } else if meta.pitched {
+            middle_out_keys(60)
+        } else {
+            [PREP_LOW_MIDI + i for i in 0..std.num.min(meta.drum_sounds.len(), 61u64)]
+        }
+        let missing: Vec<u64> = [k for k in want if !retake.song.file_exists(prep_key_path(out_dir, k))]
+        if missing.is_empty() { return [] }
+        if meta.pitched || meta.drum_sounds.is_empty() {
+            return [meta.sound.clone()]
+        }
+        let out: Vec<str> = []
+        for k in missing {
+            let idx = if k >= PREP_LOW_MIDI { (k - PREP_LOW_MIDI) % meta.drum_sounds.len() } else { k % meta.drum_sounds.len() }
+            let name = meta.drum_sounds[idx]
+            if !out.contains(name) { out.push(name.clone()) }
+        }
+        out
+    } catch { _ => [] }
+}
+
 /// Prepares `keys` (or the default key set when empty) into `out_dir`, reusing cached files.
 pub fn prepare_sound<K: Kit>(
     kit: K, song_dir: str, lane_id: str, sound: str, out_dir: str, keys: Vec<u64>,
