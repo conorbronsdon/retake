@@ -164,6 +164,8 @@ pub struct State {
     pub viewing: u64 = 0
     /// The curve value under the pointer.
     pub probe: Option<CurveProbe> = .None
+    /// Over 0 where the window has room for few triangles: `join_of`.
+    pub join: f32 = 0.0
     /// The page of curve rows in open lanes.
     pub page: u64 = 0
     /// The clip under the pointer, for its pattern name.

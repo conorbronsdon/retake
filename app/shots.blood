@@ -32,11 +32,16 @@ priv fn snap(mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>, controls: re
     for _ in 0..3u64 {
         w.invalidate()
         let kind = w.step_host_with(s, mut sh, draw)
+        while fit_triangles(mut s, sh.core.fb.tris.len()) {
+            w.invalidate()
+            kind = w.step_host_with(s, mut sh, draw)
+        }
         s.clock = 0.7
         let count = live_values(s, palette(s.dark), controls, mut values)
         if s.cur is .Some(_) { let _ = sh.core.fb.apply_live(values[0..count]) }
         let _ = sh.present(mut w, kind, false)
     }
+    say("triangles ${sh.core.fb.tris.len()}")
     say("shot ${sh.screenshot(path)} ${path}")
 }
 
@@ -243,6 +248,7 @@ pub fn shots(o: Options, dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.
     scope {
         let files = fork { io_task(o.dir, cmds, events, sets, retired, false) }
         let s = new_state(o.dir)
+        s.join = join_of(o)
         s.win_w = o.width
         s.win_h = o.height
         s.dark = o.dark ?? true

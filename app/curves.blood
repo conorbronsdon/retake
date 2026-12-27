@@ -163,6 +163,9 @@ pub fn ribbons(blocks: Vec<Block>, info: LaneInfo, span: Span, w: f32, h: f32,
     flagged: Vec<(f32, f32)> = [],
     // The light around each note, as a part of its color. 0 = flat notes.
     glow: f32 = 0.0,
+    // Over 0: fewer triangles. Steps that a straight edge replaces within this distance join, and
+    // the light is left out.
+    join: f32 = 0.0,
 ) -> Vec<ui.engine.TriInst> {
     let tris: Vec<ui.engine.TriInst> = Vec.with_capacity(2048)
     let thick = thickness(h)
@@ -242,6 +245,8 @@ pub fn ribbons(blocks: Vec<Block>, info: LaneInfo, span: Span, w: f32, h: f32,
             let reach_y = if voices.len() > 1 { std.num.min(5.0, wide) } else { 6.0 }
             let shine = glow * if hit { 1.8 } else { 1.0 }
             let pe: f32 = 0.3
+            let inks: Vec<ui.Color> = []
+            let shades: Vec<f32> = []
             for k in 0..(steps + 1) {
                 let x = x0 + k.to_f32() * dx
                 let t = std.num.clamp(span.time(x, w) - b.start, 0.0, dur)
@@ -263,17 +268,26 @@ pub fn ribbons(blocks: Vec<Block>, info: LaneInfo, span: Span, w: f32, h: f32,
                 let most = if voices.len() > 1 { wide } else if alone { std.num.min(thick * 1.6, h - 4.0) } else { thick * 1.25 }
                 let half = std.num.max(std.num.min(weight * thick, most) * 0.5, 0.5)
                 if k > 0 {
+                    let part: f32 = 0.35
                     let ink = if hit && !keep_hue {
                         chosen
                     } else if unpitched {
-                        ui.Color.mix_srgb(weak, strong, 0.3 + 0.7 * std.num.min(weight, 1.0))
+                        part = 0.3 + 0.7 * std.num.min(weight, 1.0)
+                        ui.Color.mix_srgb(weak, strong, part)
                     } else if shade_line is .Some(i) && shade is .Some(p) {
                         let m = flat ?? scaled(info.params[p], value_at(b.lines[i], std.num.clamp(span.time(x - dx * 0.5, w) - b.start, 0.0, dur)))
+                        part = m
                         ui.Color.mix_srgb(weak, strong, m)
                     } else {
-                        ui.Color.mix_srgb(weak, strong, 0.35)
+                        ui.Color.mix_srgb(weak, strong, part)
                     }
-                    if glow > 0.0 {
+                    if join > 0.0 {
+                        // Point 0 has the color of the first step.
+                        for _ in inks.len()..(k + 1) {
+                            inks.push(ink)
+                            shades.push(part)
+                        }
+                    } else if glow > 0.0 {
                         let e = std.num.clamp(std.num.min(x - x0, x1 - x) / 5.0, 0.3, 1.0)
                         let none = ui.Color.scale_alpha(ink, 0.0)
                         let g0 = ui.Color.scale_alpha(ink, shine * pe)
@@ -291,14 +305,23 @@ pub fn ribbons(blocks: Vec<Block>, info: LaneInfo, span: Span, w: f32, h: f32,
                 px = x
                 py = y
                 ph = half
-                if hit || flag {
+                if hit || flag || join > 0.0 {
                     xs.push(x)
                     top.push(y - half)
                     low.push(y + half)
                 }
             }
+            if join > 0.0 {
+                let kept = joined(xs, top, low, shades, join)
+                xs = [xs[i] for i in kept]
+                top = [top[i] for i in kept]
+                low = [low[i] for i in kept]
+                for j in 1..kept.len() {
+                    shaded(mut tris, xs[j - 1], top[j - 1], low[j - 1], xs[j], top[j], low[j], inks[kept[j - 1]], inks[kept[j - 1]], inks[kept[j]], inks[kept[j]])
+                }
+            }
             // Color alone must not say it, so the shape changes too.
-            if !xs.is_empty() {
+            if hit || flag {
                 let n = xs.len() - 1
                 // With the lane hue inside, the line stands outside the note, so a small
                 // hit keeps its color.
@@ -314,6 +337,35 @@ pub fn ribbons(blocks: Vec<Block>, info: LaneInfo, span: Span, w: f32, h: f32,
         }
     }
     tris
+}
+
+/// The points to keep of a shape between two lines, so that straight edges between them stay within
+/// `most` points of it, and the shade within a fifth. The first and the last point always stay.
+pub fn joined(xs: Vec<f32>, top: Vec<f32>, low: Vec<f32>, shades: Vec<f32>, most: f32) -> Vec<u64> {
+    let kept: Vec<u64> = []
+    let n = xs.len()
+    if n == 0 { return kept }
+    kept.push(0)
+    let from: u64 = 0
+    while from + 1 < n {
+        let to = from + 1
+        while to + 1 < n && to - from < 64 {
+            let next = to + 1
+            let fits = true
+            for i in (from + 1)..next {
+                let u = (xs[i] - xs[from]) / std.num.max(xs[next] - xs[from], 0.0001)
+                if (top[from] + (top[next] - top[from]) * u - top[i]).abs() > most { fits = false }
+                if (low[from] + (low[next] - low[from]) * u - low[i]).abs() > most { fits = false }
+                if (shades[from] + (shades[next] - shades[from]) * u - shades[i]).abs() > 0.2 { fits = false }
+                if !fits { break }
+            }
+            if !fits { break }
+            to = next
+        }
+        kept.push(to)
+        from = to
+    }
+    kept
 }
 
 /// Seconds per cycle of a modulation: turns that move at least 15 % of the range.
@@ -394,7 +446,7 @@ priv fn unit(x: f32, y: f32) -> (f32, f32) {
 }
 
 /// One curve row of an open lane: a smooth line per note, 44 pt high. `within`: only these times.
-pub fn curve_row(blocks: Vec<Block>, param: Param, span: Span, w: f32, ink: ui.Color, within: Option<(f32, f32)> = .None) -> Vec<ui.engine.TriInst> {
+pub fn curve_row(blocks: Vec<Block>, param: Param, span: Span, w: f32, ink: ui.Color, within: Option<(f32, f32)> = .None, join: f32 = 0.0) -> Vec<ui.engine.TriInst> {
     let tris: Vec<ui.engine.TriInst> = Vec.with_capacity(1024)
     for b in blocks {
         if b.start + note_dur(b) <= span.t0 || b.start >= span.t0 + span.dur { continue }
@@ -423,10 +475,15 @@ pub fn curve_row(blocks: Vec<Block>, param: Param, span: Span, w: f32, ink: ui.C
             let dx = (x1 - x0) / steps.to_f32()
             let xs: Vec<f32> = [x0 + k.to_f32() * dx for k in 0..(steps + 1)]
             let ys: Vec<f32> = [curve_y(scaled(param, value_at(c, std.num.clamp(span.time(x, w) - b.start, 0.0, end)))) for x in xs]
-            // A faint fill down to the floor, as in an automation lane.
+            if join > 0.0 {
+                let kept = joined(xs, ys, ys, ys, join)
+                xs = [xs[i] for i in kept]
+                ys = [ys[i] for i in kept]
+            }
+            // A faint fill down to the floor, as in an automation lane. Not where triangles are few.
             let under = ui.Color.scale_alpha(ink, 0.26)
             let floor = ui.Color.scale_alpha(ink, 0.02)
-            for k in 1..xs.len() { shaded(mut tris, xs[k - 1], ys[k - 1], 40.0, xs[k], ys[k], 40.0, under, floor, under, floor) }
+            if join < 1.0 { for k in 1..xs.len() { shaded(mut tris, xs[k - 1], ys[k - 1], 40.0, xs[k], ys[k], 40.0, under, floor, under, floor) } }
             stroke(mut tris, xs, ys, 0.75, ink)
         }
     }

@@ -636,6 +636,28 @@ test "one step per 2 points at most; 1000 notes stay under the triangle budget" 
     assert near.len() < 2000
 }
 
+test "joined steps keep the ends and the corners of a shape, and drop what a straight edge replaces" {
+    let xs: Vec<f32> = [0.0, 2.0, 4.0, 6.0, 8.0]
+    let top: Vec<f32> = [10.0, 10.0, 10.0, 20.0, 30.0]
+    let low: Vec<f32> = [12.0, 12.0, 12.0, 22.0, 32.0]
+    let flat: Vec<f32> = [0.5, 0.5, 0.5, 0.5, 0.5]
+    let kept = joined(xs, top, low, flat, 0.5)
+    assert kept.len() == 3 && kept[0] == 0 && kept[1] == 2 && kept[2] == 4
+    // A change of shade stays visible on a straight note.
+    let shades: Vec<f32> = [0.0, 0.0, 1.0, 1.0, 1.0]
+    assert joined(xs, [5.0, 5.0, 5.0, 5.0, 5.0], [9.0, 9.0, 9.0, 9.0, 9.0], shades, 0.5).len() > 2
+}
+
+test "a frame over the triangle limit joins more steps, and only where the limit exists" {
+    let s = loaded()
+    assert !fit_triangles(mut s, 20000) && s.join == 0.0
+    s.join = 0.75
+    assert fit_triangles(mut s, 5000) && s.join > 1.0
+    assert !fit_triangles(mut s, 3000)
+    assert fit_triangles(mut s, 100) && s.join == 0.75
+    assert !fit_triangles(mut s, 100)
+}
+
 test "a click on a curve selects the note and asks for the line that recorded it" {
     let s = curved()
     s.win_w = 1440.0

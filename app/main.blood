@@ -22,6 +22,32 @@ pub struct Options {
     pub shot: str = ""
     /// The probe saves one picture here while the song plays.
     pub probe_shot: str = ""
+    /// Draw as on Windows.
+    pub few: bool = false
+}
+
+/// The UI library draws at most this many triangles in a frame on Windows. The rest is lost.
+pub const WINDOWS_TRIANGLES: u64 = 4096
+
+/// How far a drawn edge may leave its curve, in points. 0 = every step.
+fn join_of(o: Options) -> f32 { if o.few || std.os.target() is .Windows { FINE_JOIN } else { 0.0 } }
+
+priv const FINE_JOIN: f32 = 0.75
+
+/// Fits the drawing to the limit: a frame of `count` triangles that is too large joins more steps,
+/// a small one fewer. True when the frame must be drawn again.
+pub fn fit_triangles(mut s: State, count: u64) -> bool {
+    if s.join <= 0.0 { return false }
+    if count > WINDOWS_TRIANGLES && s.join < 12.0 {
+        s.join = s.join * 1.5
+        return true
+    }
+    // Far below the limit, so the finer drawing does not go over it again.
+    if count < WINDOWS_TRIANGLES / 3 && s.join > FINE_JOIN {
+        s.join = std.num.max(s.join / 1.5, FINE_JOIN)
+        return true
+    }
+    false
 }
 
 pub fn parse_options(args: Vec<str>) -> Option<Options> {
@@ -54,6 +80,8 @@ pub fn parse_options(args: Vec<str>) -> Option<Options> {
             o.open = std.num.parse_u64(args[i]) ?? 0
         } else if a == "--probe-pinch" {
             o.pinch = true
+        } else if a == "--few-triangles" {
+            o.few = true
         } else if a == "--trace" {
             o.trace = true
         } else if o.dir.is_empty() {
@@ -159,6 +187,7 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
     cmds: std.sync.Channel<IoCmd>, events: std.sync.Channel<IoEvent>, mut sh: ui.Window,
 ) -> u8 needs { ui.WindowHost, Background, Gestures, retake.audio.Device, std.sys.Stdio, std.sys.Process } {
     let s = new_state(o.dir)
+    s.join = join_of(o)
     s.win_w = o.width
     s.win_h = o.height
     s.dark = o.dark ?? system_dark()
@@ -375,6 +404,11 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
         if ticked { last_tick = now } else if now - last_tick < 50000000 && last_present != 0 { continue }
         let t_step = std.perf.now_ns()
         let kind = w.step_host_with(s, mut sh, draw)
+        for _ in 0..8u64 {
+            if !fit_triangles(mut s, sh.core.fb.tris.len()) { break }
+            w.invalidate()
+            kind = w.step_host_with(s, mut sh, draw)
+        }
         // The card of the mark under the pointer. It needs the layout of this frame.
         if s.reveal.take() is .Some(id) { let _ = show_card(mut w, s, id) }
         s.clock = ((now - start) / 1000000).to_f32() / 1000.0

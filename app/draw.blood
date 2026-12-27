@@ -353,11 +353,11 @@ priv fn curve_list(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, lane:
             v.col("plot", ui.Box { w: .Fixed { pt: plot_w }, h: .Fill, style: fill_st(mut v, p.track_bg) }) { mut v =>
                 v.rect("sizer", ui.Box { w: .Fill, h: .Fill })
                 let tris: Vec<ui.engine.TriInst> = []
-                grid_lines(mut tris, t, span, lay.time_w, 0.0, 44.0, ui.Color.scale_alpha(p.text, if p.dark { 0.02 } else { 0.05 }), ui.Color.scale_alpha(p.text, if p.dark { 0.055 } else { 0.12 }))
+                grid_lines(mut tris, t, span, lay.time_w, 0.0, 44.0, ui.Color.scale_alpha(p.text, if p.dark { 0.02 } else { 0.05 }), ui.Color.scale_alpha(p.text, if p.dark { 0.055 } else { 0.12 }), s.join)
                 quad(mut tris, 0.0, 43.0, 44.0, lay.time_w, 43.0, 44.0, p.line)
                 if k < params {
-                    for x in curve_row(blocks, t.info[lane].params[k], span, lay.time_w, lane_hue(p, lane)) { tris.push(x) }
-                    for range in curve_marks(s, lane, k) { for x in curve_row(blocks, t.info[lane].params[k], span, lay.time_w, p.accent, .Some(range)) { tris.push(x) } }
+                    for x in curve_row(blocks, t.info[lane].params[k], span, lay.time_w, lane_hue(p, lane), .None, s.join) { tris.push(x) }
+                    for range in curve_marks(s, lane, k) { for x in curve_row(blocks, t.info[lane].params[k], span, lay.time_w, p.accent, .Some(range), s.join) { tris.push(x) } }
                     if shown_select(s) is .Some((sel, marked)) && sel.lane == .Some(lane) { chosen_box(mut tris, sel, marked, t.info[lane].params[k], k, span, lay.time_w, p) }
                 }
                 v.tris(tris.view_of())

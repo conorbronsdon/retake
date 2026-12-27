@@ -21,6 +21,15 @@ def check(cond, what):
     print("ok   " + what, flush=True)
 
 
+def run(command, env, seconds):
+    """Like subprocess.run, but a program that hangs still shows what it printed."""
+    try:
+        return subprocess.run(command, env=env, capture_output=True, text=True, timeout=seconds)
+    except subprocess.TimeoutExpired as e:
+        words = [x.decode(errors="replace") if isinstance(x, bytes) else x or "" for x in (e.stdout, e.stderr)]
+        sys.exit(f"FAIL no end after {seconds} s: {os.path.basename(command[0])}\n" + "\n".join(words)[-4000:])
+
+
 def main():
     out = os.path.abspath(sys.argv[1])
     os.makedirs(out, exist_ok=True)
@@ -47,15 +56,17 @@ def main():
 
     shots = os.path.join(out, "shots")
     os.makedirs(shots, exist_ok=True)
-    done = subprocess.run([APP, SONG, "--size", "1440x900", "--shot", shots], env=env,
-                          capture_output=True, text=True, timeout=240)
+    done = run([APP, SONG, "--size", "1440x900", "--shot", shots], env, 240)
     print(done.stdout[-600:], done.stderr[-2000:])
     check(done.returncode == 0 and "shot false" not in done.stdout + done.stderr, "every picture was made")
+    if os.name == "nt":
+        # The UI library loses every triangle over this number.
+        most = max(int(x.split()[1]) for x in done.stdout.splitlines() if x.startswith("triangles "))
+        check(most <= 4096, f"no picture needs more than 4096 triangles ({most})")
     size = os.path.getsize(os.path.join(shots, "default.png"))
     check(size > 60000, f"the picture has content ({size} bytes)")
 
-    done = subprocess.run([APP, SONG, "--probe", "6", "--probe-shot", os.path.join(out, "playing.png")],
-                          env=env, capture_output=True, text=True, timeout=120)
+    done = run([APP, SONG, "--probe", "6", "--trace", "--probe-shot", os.path.join(out, "playing.png")], env, 60)
     text = done.stdout + done.stderr
     print(text)
     check(done.returncode == 0, "the probe ended")
