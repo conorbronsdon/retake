@@ -152,9 +152,10 @@ priv fn write_take(dir: str, files: Vec<(str, str)>, note: str, mark: Option<u64
 pub fn ensure_first_take(dir: str) -> u64 needs { std.sys.Fs } fails { SongError } {
     let n = current_take(dir)?
     if n != 0 { return n }
-    let info = snapshot_take(dir, "first version", .None)?
-    set_current_take(dir, info.number)?
-    info.number
+    // A cut between the two steps below leaves a take that is not current yet.
+    let first = take_of_working_files(dir)? ?? snapshot_take(dir, "first version", .None)?.number
+    set_current_take(dir, first)?
+    first
 }
 
 /// The newest take that holds exactly the working song.json and instruments.

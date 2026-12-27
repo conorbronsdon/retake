@@ -178,6 +178,16 @@ test "takes snapshot, list, restore and keep unsaved work" {
     }
 }
 
+test "a cut after the first take is written makes no second first take" {
+    provide { std.sys.MemFs } {
+        make_folder()?
+        // What the cut leaves: take 1, and no current take.
+        assert snapshot_take("s", "first version", .None)?.number == 1 && current_take("s")? == 0
+        assert ensure_first_take("s")? == 1
+        assert current_take("s")? == 1 && list_takes("s")?.len() == 1
+    }
+}
+
 test "leftovers of an interrupted write are ignored" {
     provide { std.sys.MemFs } {
         make_folder()?
