@@ -1,9 +1,11 @@
 {
-  // nodetool.ai/retake/ shows the GitHub Pages site of this repository.
-  // Deploy: npx wrangler deploy --config site/wrangler.jsonc
+  // nodetool.ai/retake/ shows the files in docs/. GitHub Pages has a copy of them.
+  // Run this after each change of docs/: npx wrangler deploy --config site/wrangler.jsonc
+  // With more than one Cloudflare account, set CLOUDFLARE_ACCOUNT_ID first.
   "name": "retake-page",
   "main": "worker.js",
   "compatibility_date": "2026-04-27",
   "workers_dev": false,
-  "routes": [{ "pattern": "nodetool.ai/retake*", "zone_name": "nodetool.ai" }]
+  "routes": [{ "pattern": "nodetool.ai/retake*", "zone_name": "nodetool.ai" }],
+  "assets": { "directory": "../docs", "binding": "ASSETS", "run_worker_first": true, "html_handling": "none" }
 }

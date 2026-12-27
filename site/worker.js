@@ -1,9 +1,6 @@
-// Serves the Retake page at nodetool.ai/retake/ from GitHub Pages.
-const FROM = "https://nodetool-ai.github.io";
-const PASS = ["accept", "if-none-match", "if-modified-since", "if-range", "range"];
-
+// Serves the Retake page, the files in docs/, at nodetool.ai/retake/.
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
     const url = new URL(request.url);
     // The page uses relative addresses, so it needs the last slash.
     if (url.pathname === "/retake") {
@@ -12,15 +9,8 @@ export default {
     }
     // The route is a prefix. Other names that start with "retake" belong to the main site.
     if (!url.pathname.startsWith("/retake/")) return fetch(request);
-    if (request.method !== "GET" && request.method !== "HEAD") {
-      return new Response("Method not allowed\n", { status: 405, headers: { allow: "GET, HEAD" } });
-    }
-    // Only these headers go to GitHub: no cookies of nodetool.ai.
-    const headers = new Headers();
-    for (const name of PASS) {
-      const value = request.headers.get(name);
-      if (value) headers.set(name, value);
-    }
-    return fetch(FROM + url.pathname, { method: request.method, headers });
+    url.pathname = url.pathname.slice("/retake".length);
+    if (url.pathname === "/") url.pathname = "/index.html";
+    return env.ASSETS.fetch(new Request(url, request));
   },
 };
