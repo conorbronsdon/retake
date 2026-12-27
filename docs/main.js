@@ -87,10 +87,16 @@ function show(on) {
   if (on) requestAnimationFrame(frame);
 }
 
+async function pause() {
+  if (playing()) await audio.suspend();
+  show(false);
+}
+
 $("#play").addEventListener("click", async () => {
   if (loading) return;
-  if (playing()) { await audio.suspend(); show(false); return; }
+  if (playing()) { await pause(); return; }
   loading = true;
+  await codePause();
   status.textContent = "";
   try {
     if (!gains) await load();
@@ -122,4 +128,87 @@ $("#solo").addEventListener("click", () => {
 });
 addEventListener("keydown", (e) => {
   if (e.key.toLowerCase() === "b" && playing() && !e.metaKey && !e.ctrlKey && !e.altKey) choose(take === "now" ? "before" : "now");
+});
+
+// ---- the code section: one track alone, and the line of the note that sounds ----
+const PARTS = ["bass", "kick", "voice"];
+const player = $("#player"), codeStatus = $("#codestatus");
+let codeAudio, codeGains, codeStarted = 0, part = "bass", codeLoading = false;
+
+const codePlaying = () => codeAudio?.state === "running" && player.classList.contains("playing");
+
+function codeMix() {
+  if (codeGains) for (const name of PARTS) codeGains[name].gain.setTargetAtTime(name === part ? 1 : 0, codeAudio.currentTime, 0.012);
+}
+
+async function codeLoad() {
+  codeAudio = new AudioContext();
+  const buffers = await Promise.all(PARTS.map(async (name) => {
+    const file = await fetch(`audio/010-${name}.m4a`);
+    if (!file.ok) throw new Error(name);
+    return [name, await codeAudio.decodeAudioData(await file.arrayBuffer())];
+  }));
+  codeGains = {};
+  codeStarted = codeAudio.currentTime + 0.05;
+  for (const [name, buffer] of buffers) {
+    const source = new AudioBufferSourceNode(codeAudio, { buffer, loop: true, loopStart: LEAD, loopEnd: LEAD + LOOP });
+    codeGains[name] = new GainNode(codeAudio, { gain: 0 });
+    source.connect(codeGains[name]).connect(codeAudio.destination);
+    source.start(codeStarted, LEAD);
+  }
+  codeMix();
+}
+
+const STARTS = Object.fromEntries(PARTS.map((name) => [name,
+  all(`[data-source=${name}] [data-at]`).flatMap((line) => line.dataset.at.split(" ").map((at) => [Number(at), line])).sort((a, b) => a[0] - b[0])]));
+
+let lit;
+function codeFrame() {
+  if (!codePlaying()) return;
+  const at = (Math.max(codeAudio.currentTime - codeStarted, 0) % LOOP) / LOOP * 100;
+  const line = STARTS[part].findLast(([start]) => start <= at)?.[1];
+  if (line !== lit) {
+    lit?.classList.remove("now");
+    line?.classList.add("now");
+    lit = line;
+    if (line) {
+      // Scroll only the list, never the page.
+      const list = line.closest("pre");
+      list.scrollTop = line.offsetTop - list.clientHeight / 2;
+    }
+  }
+  requestAnimationFrame(codeFrame);
+}
+
+async function codePause() {
+  if (codePlaying()) await codeAudio.suspend();
+  player.classList.remove("playing");
+  $("#codeplay").setAttribute("aria-label", "Play this code");
+}
+
+$("#codeplay").addEventListener("click", async () => {
+  if (codeLoading) return;
+  if (codePlaying()) { await codePause(); return; }
+  codeLoading = true;
+  codeStatus.textContent = "";
+  await pause();
+  try {
+    if (!codeGains) await codeLoad();
+    await codeAudio.resume();
+    player.classList.add("playing");
+    $("#codeplay").setAttribute("aria-label", "Pause");
+    requestAnimationFrame(codeFrame);
+  } catch {
+    codeAudio?.close();
+    codeAudio = codeGains = undefined;
+    codeStatus.textContent = "The sound did not load. Press play to try again.";
+  }
+  codeLoading = false;
+});
+for (const b of all("[data-part]")) b.addEventListener("click", () => {
+  part = b.dataset.part;
+  for (const other of all("[data-part]")) other.setAttribute("aria-pressed", other === b);
+  for (const source of all("[data-source]")) source.hidden = source.dataset.source !== part;
+  $("#code h2").textContent = `This text is the ${part}.`;
+  codeMix();
 });

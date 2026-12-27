@@ -1,0 +1,9 @@
+{
+  // nodetool.ai/retake/ shows the GitHub Pages site of this repository.
+  // Deploy: npx wrangler deploy --config site/wrangler.jsonc
+  "name": "retake-page",
+  "main": "worker.js",
+  "compatibility_date": "2026-04-27",
+  "workers_dev": false,
+  "routes": [{ "pattern": "nodetool.ai/retake*", "zone_name": "nodetool.ai" }]
+}
