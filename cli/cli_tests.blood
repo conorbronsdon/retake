@@ -123,3 +123,41 @@ test "offer, ask, and stuck respect active claim ownership" {
         assert load_claim("s")? is .Some(c) && c.mark == 2
     }
 }
+
+test "effective_blood_cpu defaults to native and blood_command_env preserves inherited env" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("PATH", "/usr/bin:/bin")
+        std.sys.Env.Test.set("HOME", "/tmp/home")
+
+        // Unset BLOOD_CPU -> defaults to native while preserving PATH and HOME.
+        assert effective_blood_cpu() == "native"
+        assert blood_command_env() is .Some(entries)
+            && entries.contains("PATH=/usr/bin:/bin")
+            && entries.contains("HOME=/tmp/home")
+            && entries.contains("BLOOD_CPU=native")
+
+        // Empty or whitespace-only BLOOD_CPU -> defaults to native and replaces blank value.
+        std.sys.Env.Test.set("BLOOD_CPU", "   ")
+        assert effective_blood_cpu() == "native"
+        assert blood_command_env() is .Some(blank_entries)
+            && blank_entries.contains("PATH=/usr/bin:/bin")
+            && blank_entries.contains("BLOOD_CPU=native")
+            && !blank_entries.contains("BLOOD_CPU=   ")
+
+        // Explicit BLOOD_CPU -> respected and inherits parent env verbatim (.None).
+        std.sys.Env.Test.set("BLOOD_CPU", "generic")
+        assert effective_blood_cpu() == "generic"
+        assert blood_command_env() is .None
+
+        // Padded BLOOD_CPU -> trimmed and normalized in child env.
+        std.sys.Env.Test.set("BLOOD_CPU", " generic ")
+        assert effective_blood_cpu() == "generic"
+        assert blood_command_env() is .Some(padded_entries)
+            && padded_entries.contains("PATH=/usr/bin:/bin")
+            && padded_entries.contains("BLOOD_CPU=generic")
+            && !padded_entries.contains("BLOOD_CPU= generic ")
+
+        // Source fingerprint changes when BLOOD_CPU changes.
+        assert print_of(["blood_cpu=native", "s/main.blood", "x"]) != print_of(["blood_cpu=generic", "s/main.blood", "x"])
+    }
+}

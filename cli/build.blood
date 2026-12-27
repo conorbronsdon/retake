@@ -96,22 +96,53 @@ priv fn sources(root: str, song: str) -> Vec<Source> needs { std.sys.Fs } fails 
     out
 }
 
-priv fn command(program: str, args: Vec<str>, cwd: str, seconds: u64) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+/// The CPU target passed to `blood build` (`BLOOD_CPU`, defaulting to `native`).
+fn effective_blood_cpu() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("BLOOD_CPU") is .Some(v) {
+        let trimmed = v.trim()
+        if !trimmed.is_empty() { return trimmed }
+    }
+    "native"
+}
+
+/// Child environment for `blood build`, preserving all inherited entries while ensuring
+/// `BLOOD_CPU` is set (defaulting to `native` when unset or blank).
+/// Returns `.None` to inherit verbatim when `BLOOD_CPU` is already set and clean.
+fn blood_command_env() -> Option<Vec<str>> needs { std.sys.Env } {
+    let cpu = effective_blood_cpu()
+    if std.sys.Env.var("BLOOD_CPU") is .Some(v) && v == cpu {
+        return .None
+    }
+    let updated = try { std.sys.Env.snapshot().set("BLOOD_CPU", cpu)? } catch { _ => std.sys.Env.snapshot() }
+    let entries: Vec<str> = []
+    for e in updated.entries_bytes() {
+        try {
+            let k = e.key.to_str()?
+            let v = e.value.to_str()?
+            entries.push("${k}=${v}")
+        } catch { _ => {} }
+    }
+    .Some(entries)
+}
+
+priv fn command(program: str, args: Vec<str>, cwd: str, seconds: u64, env: Option<Vec<str>>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command(program)
     for a in args { cmd.args.push(a.clone()) }
     cmd.cwd = cwd.clone()
+    cmd.env = env.clone()
     cmd.timeout_ns = seconds * 1000000000
     std.sys.Process.run_status(cmd)?
 }
 
 priv fn run_blood(args: Vec<str>, cwd: str) -> std.sys.Output needs { std.sys.Process, std.sys.Env } fails { Stop } {
-    try { command(retake.song.program_name("blood"), args, cwd, 300)? } catch {
+    let env = blood_command_env()
+    try { command(retake.song.program_name("blood"), args, cwd, 300, env)? } catch {
         _ => {
             // Where the installers put it.
             let place = if std.os.target() is .Windows {
                 std.path.join(std.sys.Env.var("LOCALAPPDATA") ?? "", "Programs/Blood/bin/blood.exe")
             } else { std.path.join(user_home() ?? "", ".blood/bin/blood") }
-            try { command(place, args, cwd, 300)? } catch {
+            try { command(place, args, cwd, 300, env)? } catch {
                 e => { fail stop("cannot run `blood` (${e.kind}); install Blood 0.0.25, see SKILL.md") }
             }
         }
@@ -134,6 +165,7 @@ pub struct Built { pub program: str, pub fresh: bool }
 pub fn build_song(root: str, song: str) -> Built needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Stop } {
     let files = sources(root, song)?
     let parts: Vec<str> = []
+    parts.push("blood_cpu=${effective_blood_cpu()}")
     for f in files {
         parts.push(f.name.clone())
         parts.push(f.text.clone())
@@ -171,7 +203,7 @@ pub fn build_song(root: str, song: str) -> Built needs { std.sys.Fs, std.sys.Pro
 /// Runs a built render program. The output folder is emptied first.
 pub fn run_render(built: Built, song: str, out: str) needs { std.sys.Fs, std.sys.Process } fails { Stop } {
     try { std.sys.Fs.remove_tree(out)? } catch { e => { fail stop("cannot clear ${line(out)} (${e.kind})") } }
-    let done: std.sys.Output = try { command(built.program, [song.clone(), out.clone()], retake.song.parent_folder(built.program, std.path.host_flavor()), 120)? } catch {
+    let done: std.sys.Output = try { command(built.program, [song.clone(), out.clone()], retake.song.parent_folder(built.program, std.path.host_flavor()), 120, .None)? } catch {
         std.sys.IoError { kind: .NotFound, .. } => { fail stop("cannot start the render program ${line(built.program)}") },
         e => { fail stop("the render did not finish (${e.kind}); look for a loop that never ends in instruments/") }
     }

@@ -46,8 +46,11 @@ def make_template(base):
                     ignore=shutil.ignore_patterns("cache", ".retake"))
     write(os.path.join(t, "workspace.blood"), 'Workspace { members: ["song", "mixer", "engine", '
           '"checks", "cli", "songs/how-low", "tests/appsim"], toolchain: "0.0.25" }\n')
+    build_env = dict(os.environ)
+    if not build_env.get("BLOOD_CPU", "").strip():
+        build_env["BLOOD_CPU"] = "native"
     for entry, out in [("retake.cli.main", "retake"), ("retake.appsim.main", "appsim")]:
-        done = sh(["blood", "build", "--release", entry, "-o", "build/" + out], cwd=t)
+        done = sh(["blood", "build", "--release", entry, "-o", "build/" + out], cwd=t, env=build_env)
         check(done.returncode == 0, done.stdout + done.stderr)
     pristine(os.path.join(t, "songs/how-low"))
     return t

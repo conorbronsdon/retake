@@ -55,13 +55,19 @@
     }
 
     Write-Host 'Building (some minutes the first time)'
+    $hadBloodCpu = Test-Path Env:BLOOD_CPU
+    $prevBloodCpu = $env:BLOOD_CPU
     Push-Location $dir
     try {
+        if ([string]::IsNullOrWhiteSpace($env:BLOOD_CPU)) { $env:BLOOD_CPU = 'native' }
         New-Item -ItemType Directory -Force build | Out-Null
         Run 'the package download' { & $blood pkg fetch | Out-Null }
         Run 'the build of retake' { & $blood build --release retake.cli.main -o build/retake.exe }
         Run 'the build of the window (close Retake if it is open)' { & $blood build --release retake.app.main -o build/retake-app.exe }
-    } finally { Pop-Location }
+    } finally {
+        if ($hadBloodCpu) { $env:BLOOD_CPU = $prevBloodCpu } else { Remove-Item Env:BLOOD_CPU -ErrorAction SilentlyContinue }
+        Pop-Location
+    }
 
     Write-Host 'Linking the skill'
     $folders = @("$HOME\.agents\skills")

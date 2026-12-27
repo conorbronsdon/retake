@@ -125,6 +125,8 @@ main() {
   say "Building (less than a minute)"
   cd "$DIR"
   mkdir -p build
+  BLOOD_CPU=${BLOOD_CPU:-native}
+  export BLOOD_CPU
   "$blood" pkg fetch >/dev/null
   "$blood" build --release retake.cli.main -o build/retake >/dev/null
   # A window that is open keeps its old program.

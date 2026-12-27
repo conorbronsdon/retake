@@ -44,6 +44,8 @@ blood build --release retake.app.main -o build/retake-app
 build/retake open songs/how-low-60s
 ```
 
+On x86-64 CPUs without AVX2/BMI2 (pre-Haswell Intel or pre-Zen AMD), set `BLOOD_CPU=native` (for this machine) or `BLOOD_CPU=generic` (for portable binaries) when running `blood build` by hand; the install scripts and `retake` song builder default `BLOOD_CPU=native` when unset.
+
 On Linux and Windows, use `Ctrl` where this page says `Cmd`. To zoom, hold `Ctrl` and turn the wheel, or pinch.
 
 ## Instruments
