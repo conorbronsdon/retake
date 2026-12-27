@@ -76,10 +76,10 @@ static void CALLBACK win_midi_cb(HMIDIIN h, UINT msg, DWORD_PTR inst, DWORD_PTR 
         if (status >= 0x80u && status < 0xF0u) {
             uint64_t t_ns = midi_now_ns();
             uint32_t packed = (uint32_t)(p1 & 0x00FFFFFFu);
-            AcquireSRWLOCKExclusive(&g_push_lock);
+            AcquireSRWLockExclusive(&g_push_lock);
             ring_push_one(&g_audio_q, packed, t_ns);
             ring_push_one(&g_ui_q, packed, t_ns);
-            ReleaseSRWLOCKExclusive(&g_push_lock);
+            ReleaseSRWLockExclusive(&g_push_lock);
         }
     }
 }
@@ -147,13 +147,13 @@ static void win_refresh_sources_locked(void) {
 }
 
 int32_t rt_midi_open(void) {
-    AcquireSRWLOCKExclusive(&g_dev_lock);
-    if (g_open) { ReleaseSRWLOCKExclusive(&g_dev_lock); return 0; }
+    AcquireSRWLockExclusive(&g_dev_lock);
+    if (g_open) { ReleaseSRWLockExclusive(&g_dev_lock); return 0; }
     const char *env = getenv("RETAKE_MIDI");
     if (env && strcmp(env, "null") == 0) {
         g_disabled = 1;
         g_open = 1;
-        ReleaseSRWLOCKExclusive(&g_dev_lock);
+        ReleaseSRWLockExclusive(&g_dev_lock);
         return 0;
     }
     atomic_store(&g_audio_q.head, 0);
@@ -163,25 +163,25 @@ int32_t rt_midi_open(void) {
     g_dev_count = 0;
     win_refresh_sources_locked();
     g_open = 1;
-    ReleaseSRWLOCKExclusive(&g_dev_lock);
+    ReleaseSRWLockExclusive(&g_dev_lock);
     return 0;
 }
 
 void rt_midi_close(void) {
-    AcquireSRWLOCKExclusive(&g_dev_lock);
-    if (!g_open) { ReleaseSRWLOCKExclusive(&g_dev_lock); return; }
+    AcquireSRWLockExclusive(&g_dev_lock);
+    if (!g_open) { ReleaseSRWLockExclusive(&g_dev_lock); return; }
     win_close_all_locked();
     g_open = 0;
     g_disabled = 0;
-    ReleaseSRWLOCKExclusive(&g_dev_lock);
+    ReleaseSRWLockExclusive(&g_dev_lock);
 }
 
 uint64_t rt_midi_sources(void) {
-    AcquireSRWLOCKExclusive(&g_dev_lock);
-    if (!g_open || g_disabled) { ReleaseSRWLOCKExclusive(&g_dev_lock); return 0; }
+    AcquireSRWLockExclusive(&g_dev_lock);
+    if (!g_open || g_disabled) { ReleaseSRWLockExclusive(&g_dev_lock); return 0; }
     if (!g_filter_name[0]) win_refresh_sources_locked();
     uint64_t count = (uint64_t)midiInGetNumDevs();
-    ReleaseSRWLOCKExclusive(&g_dev_lock);
+    ReleaseSRWLockExclusive(&g_dev_lock);
     return count;
 }
 
@@ -194,7 +194,7 @@ uint64_t rt_midi_source_name(uint64_t index, uint8_t *out, size_t len) {
 }
 
 void rt_midi_set_source(const uint8_t *name, size_t len) {
-    AcquireSRWLOCKExclusive(&g_dev_lock);
+    AcquireSRWLockExclusive(&g_dev_lock);
     size_t copy = len < sizeof(g_filter_name) - 1 ? len : sizeof(g_filter_name) - 1;
     if (name && copy > 0) memcpy(g_filter_name, name, copy);
     g_filter_name[copy] = '\0';
@@ -202,7 +202,7 @@ void rt_midi_set_source(const uint8_t *name, size_t len) {
         win_close_all_locked();
         win_refresh_sources_locked();
     }
-    ReleaseSRWLOCKExclusive(&g_dev_lock);
+    ReleaseSRWLockExclusive(&g_dev_lock);
 }
 
 #else
