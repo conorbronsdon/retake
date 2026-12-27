@@ -1,0 +1,110 @@
+namespace retake.cli
+
+/// The Retake folder: the binary is <root>/build/retake.
+pub fn tool_root() -> str needs { std.sys.Fs, std.sys.Process } fails { Stop } {
+    let me = ""
+    try { me = std.sys.Process.self_path()? } catch { _ => { fail stop("cannot find where retake is installed") } }
+    let root = std.path.parent(std.path.parent(me) ?? "") ?? ""
+    if !retake.song.file_exists(std.path.join(root, "engine/render.blood")) {
+        fail stop("run retake from <retake folder>/build/retake (see SKILL.md, Build)")
+    }
+    root
+}
+
+fn home_dir() -> str needs { std.sys.Env } fails { Stop } {
+    if std.sys.Env.var("RETAKE_HOME") is .Some(v) { return v.clone() }
+    let .Some(home) = std.sys.Env.var("HOME") else { fail stop("set HOME or RETAKE_HOME") }
+    std.path.join(home, ".config/retake")
+}
+
+/// The absolute form of a song folder, with links in the path resolved.
+pub fn canonical(dir: str) -> str needs { std.sys.Fs } fails { Stop } {
+    let real = ""
+    try { real = std.sys.Fs.resolve(dir)? } catch { _ => { fail stop("no such folder: ${line(dir)}") } }
+    if !retake.song.file_exists(real) { fail stop("no such folder: ${line(dir)}") }
+    if real.contains("\n") { fail stop("a song folder path cannot contain a line break") }
+    if !retake.song.file_exists(retake.song.song_path(real)) {
+        fail stop("${line(real)} has no song.json; give a song folder with --song")
+    }
+    real
+}
+
+priv fn is_link(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.kind == .Symlink } catch { _ => false }
+}
+
+/// Refuses links inside a song folder, so no read or write leaves it.
+pub fn refuse_links(song: str) needs { std.sys.Fs } fails { Stop } {
+    for name in ["song.json", "rules.json", "mixer.json", "proposals.json", "instruments", "marks", "takes", "cache", ".retake"] {
+        let path = std.path.join(song, name)
+        if is_link(path) { fail stop("${name} is a link; a song folder must hold real files") }
+        if name == "instruments" || name == "marks" || name == "takes" || name == "cache" || name == ".retake" {
+            try {
+                for e in std.sys.Fs.list(path)? {
+                    if e.kind == .Symlink {
+                        fail stop("${name}/${line(e.name)} is a link; a song folder must hold real files")
+                    }
+                }
+            } catch { std.sys.IoError { .. } => {}, _ => ? }
+        }
+    }
+}
+
+priv fn trust_path() -> str needs { std.sys.Env } fails { Stop } { std.path.join(home_dir()?, "trusted") }
+
+/// True for the bundled songs and for folders the user trusted with `retake trust`.
+pub fn is_trusted(song: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop } {
+    let songs = std.path.join(tool_root()?, "songs")
+    if song == std.path.join(songs, "how-low") || song == std.path.join(songs, "how-low-60s") { return true }
+    let path = trust_path()?
+    if !retake.song.file_exists(path) { return false }
+    try {
+        let text = retake.song.read_file_text(path)?
+        let found = false
+        for one in text.split("\n") {
+            if one == song { found = true }
+        }
+        found
+    } catch { e => { fail stop(one_line(e)) } }
+}
+
+fn require_trust(song: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop } {
+    if !is_trusted(song)? {
+        fail stop("this song holds code that is not trusted; ask the user, then run: retake trust '${line(song)}'")
+    }
+}
+
+pub fn add_trust(song: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Stop } {
+    if is_trusted(song)? { return }
+    let path = trust_path()?
+    let old = ""
+    try {
+        if retake.song.file_exists(path) { old = retake.song.read_file_text(path)? }
+        old.push("${song}\n")
+        retake.song.atomic_write_text(path, old)?
+    } catch { e => { fail stop(one_line(e)) } }
+}
+
+/// The song folder of a command: --song, else the current folder, else the last one used.
+pub fn find_song(flag: Option<str>) -> str needs { std.sys.Fs, std.sys.Env } fails { Stop } {
+    if flag is .Some(dir) {
+        let song = canonical(dir)?
+        remember(song)
+        return song
+    }
+    if retake.song.file_exists("song.json") { return canonical(".")? }
+    let last = std.path.join(home_dir()?, "last")
+    if retake.song.file_exists(last) {
+        let text = try { retake.song.read_file_text(last)? } catch { _ => "" }
+        if !text.trim().is_empty() { return canonical(text.trim())? }
+    }
+    fail stop("which song? add --song SONGFOLDER")
+}
+
+pub fn remember(song: str) needs { std.sys.Fs, std.sys.Env } {
+    try {
+        retake.song.atomic_write_text(std.path.join(home_dir()?, "last"), "${song}\n")?
+    } catch {
+        Stop { .. } | retake.song.SongError { .. } => {}
+    }
+}

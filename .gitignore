@@ -1,0 +1,12 @@
+.blood/
+.blood-*/
+build/
+__pycache__/
+.DS_Store
+**/cache/
+**/.retake/
+# What you make with a song stays on your computer.
+songs/*/takes/
+songs/*/marks/
+songs/*/export/
+songs/*/proposals.json

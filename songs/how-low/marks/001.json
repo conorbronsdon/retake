@@ -1,0 +1,21 @@
+{
+  "id": 1,
+  "state": "kept",
+  "take": 1,
+  "range": { "from": "14.2.2", "to": "14.4.1", "seconds": [22.9, 23.6] },
+  "words": "snare too long here",
+  "claimed": true,
+  "offered_take": 2,
+  "lanes": ["snare"],
+  "events": [
+    { "id": "snare/hat@14.2.3", "lane": "snare", "sound": "hat", "at": "14.2.3", "source": "song.json:247" },
+    { "id": "snare/clap@14.3.1", "lane": "snare", "sound": "clap", "at": "14.3.1", "source": "song.json:245" },
+    { "id": "snare/snare@14.3.1", "lane": "snare", "sound": "snare", "at": "14.3.1", "source": "song.json:244" },
+    { "id": "snare/openhat@14.4.1", "lane": "snare", "sound": "openhat", "at": "14.4.1", "source": "song.json:259" }
+  ],
+  "measured": { "loudness": -25.58, "peak": -10.14, "hat_tail_s": 0.09, "clap_tail_s": 0.3, "snare_tail_s": 0.32, "openhat_tail_s": 0.45 },
+  "rules": ["One lead at a time", "Never harsh"],
+  "nearby_marks": [],
+  "answers": [],
+  "summary": "Snare tail shortened everywhere"
+}

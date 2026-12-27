@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Retake: point at what bothers you</title>
+<meta name="description" content="A music studio for the Mac that you direct by listening. Mark the part that sounds wrong. Your coding agent changes the code behind it, and the new take plays at once.">
+<meta name="theme-color" content="#ff9f43">
+<link rel="canonical" href="https://nodetool-ai.github.io/retake/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Retake: point at what bothers you">
+<meta property="og:description" content="Mark the part that sounds wrong. Your coding agent changes the code behind it, and the new take plays at once.">
+<meta property="og:url" content="https://nodetool-ai.github.io/retake/">
+<meta property="og:image" content="https://nodetool-ai.github.io/retake/img/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="img/icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/special-gothic-expanded.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="bar">
+  <a class="logo" href="#top" aria-label="Retake">re<span class="mark"><b class="badge">✓</b>take</span></a>
+  <nav>
+    <a href="#hear">Hear it</a>
+    <a href="#install">Install</a>
+    <a href="https://github.com/nodetool-ai/retake">GitHub</a>
+  </nav>
+</header>
+
+<main id="top">
+<section class="hero">
+  <h1>Point at what <span class="mark" id="heromark"><b class="badge" aria-hidden="true">✓</b>bothers&nbsp;you.</span></h1>
+  <div class="pitch">
+    <p>Retake is a music studio for the Mac that you direct by listening. Mark the part that sounds wrong. Your coding agent changes the code behind it, and the new take plays while the song runs.</p>
+    <div class="get" data-copybox>
+      <div class="ways" role="group" aria-label="How to install">
+        <button type="button" aria-pressed="true" data-way="agent">Tell your agent</button>
+        <button type="button" aria-pressed="false" data-way="shell">Terminal</button>
+      </div>
+      <div class="line"><code>Install Retake from <span class="nb">https://github.com/nodetool-ai/retake</span> and open it.</code><button type="button" class="copy">Copy</button></div>
+      <p class="fine">macOS 15 or newer on Apple silicon.</p>
+    </div>
+  </div>
+  <!-- LAUNCH VIDEO: replace this picture with a <video poster="img/retake.webp"> when it exists. -->
+  <img class="shot" src="img/retake.webp" srcset="img/retake-1600.webp 1600w, img/retake.webp 2880w" sizes="(min-width: 1500px) 1400px, 94vw" width="2880" height="1800" alt="The Retake window: six tracks of the song How Low. An orange box stands on the voice notes in bar 6, and the card at the right says what the agent changed.">
+</section>
+
+<section class="hear" id="hear">
+  <div class="story">
+    <h2>One real mark, and what came&nbsp;back.</h2>
+    <p>Bars 5 to 8 of <em>How Low</em>. The voice sings “how low we can go”, but you could not understand a word. So we marked it and typed what bothered us.</p>
+  </div>
+  <div class="demo" id="demo">
+    <div class="tools">
+      <button type="button" class="play" id="play" aria-label="Play"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="p" d="M7 4.5v15L20 12z"/><path class="s" d="M6 5h4.4v14H6zM13.6 5H18v14h-4.4z"/></svg></button>
+      <div class="ways" role="group" aria-label="Version">
+        <button type="button" data-take="before" aria-pressed="false">Before</button>
+        <button type="button" data-take="now" aria-pressed="true">Now</button>
+      </div>
+      <button type="button" class="solo" id="solo" aria-pressed="false">Voice alone</button>
+      <span class="hint">Press <kbd>B</kbd> to switch while it plays</span>
+    </div>
+    <div class="tracks" aria-hidden="true">
+<div class="track voice"><span class="name">Voice</span><div class="clip"><div class="notes after"><i style="left:25.24%;width:3.44%;top:46%"></i><i style="left:28.70%;width:4.30%;top:54%"></i><i style="left:33.12%;width:3.28%;top:82%"></i><i style="left:36.25%;width:4.84%;top:68%"></i><i style="left:41.42%;width:3.12%;top:46%"></i><i style="left:44.55%;width:4.83%;top:18%"></i><i style="left:75.59%;width:3.63%;top:18%"></i><i style="left:78.71%;width:3.63%;top:32%"></i><i style="left:82.92%;width:5.21%;top:54%"></i><i style="left:89.31%;width:3.35%;top:46%"></i><i style="left:92.30%;width:6.77%;top:68%"></i></div><div class="notes before"><i style="left:26.82%;width:3.34%;top:46%"></i><i style="left:28.70%;width:4.90%;top:54%"></i><i style="left:35.01%;width:2.96%;top:82%"></i><i style="left:37.86%;width:3.70%;top:68%"></i><i style="left:41.42%;width:3.12%;top:46%"></i><i style="left:44.55%;width:4.83%;top:18%"></i><i style="left:75.59%;width:3.63%;top:18%"></i><i style="left:78.71%;width:3.63%;top:32%"></i><i style="left:82.92%;width:5.21%;top:54%"></i><i style="left:89.31%;width:3.35%;top:46%"></i><i style="left:92.30%;width:6.77%;top:68%"></i></div><span class="mark on-dark" id="demomark" style="left:24.6%;width:25.4%"><b class="badge">✓</b></span></div></div>
+<div class="track chords"><span class="name">Chords</span><div class="clip"><div class="notes "><i style="left:3.12%;width:2.04%;top:82%"></i><i style="left:3.12%;width:2.04%;top:68%"></i><i style="left:3.12%;width:2.04%;top:50%"></i><i style="left:3.12%;width:2.04%;top:36%"></i><i style="left:11.40%;width:3.75%;top:82%"></i><i style="left:11.40%;width:3.75%;top:68%"></i><i style="left:11.40%;width:3.75%;top:50%"></i><i style="left:11.40%;width:3.75%;top:36%"></i><i style="left:17.66%;width:2.03%;top:82%"></i><i style="left:17.66%;width:2.03%;top:68%"></i><i style="left:17.66%;width:2.03%;top:50%"></i><i style="left:17.66%;width:2.03%;top:36%"></i><i style="left:21.87%;width:2.03%;top:82%"></i><i style="left:21.87%;width:2.03%;top:68%"></i><i style="left:21.87%;width:2.03%;top:50%"></i><i style="left:21.87%;width:2.03%;top:36%"></i><i style="left:53.13%;width:2.03%;top:68%"></i><i style="left:53.13%;width:2.03%;top:50%"></i><i style="left:53.13%;width:2.03%;top:36%"></i><i style="left:53.13%;width:2.03%;top:18%"></i><i style="left:67.65%;width:2.04%;top:68%"></i><i style="left:67.65%;width:2.04%;top:50%"></i><i style="left:67.65%;width:2.04%;top:36%"></i><i style="left:67.65%;width:2.04%;top:18%"></i><i style="left:71.88%;width:2.03%;top:68%"></i><i style="left:71.88%;width:2.03%;top:50%"></i><i style="left:71.88%;width:2.03%;top:36%"></i><i style="left:71.88%;width:2.03%;top:18%"></i></div></div></div>
+<div class="track bass"><span class="name">Bass</span><div class="clip"><div class="notes "><i style="left:0.00%;width:2.81%;top:78%"></i><i style="left:5.16%;width:2.19%;top:78%"></i><i style="left:9.38%;width:2.49%;top:33%"></i><i style="left:15.62%;width:2.81%;top:78%"></i><i style="left:20.78%;width:1.88%;top:52%"></i><i style="left:25.00%;width:2.81%;top:71%"></i><i style="left:30.16%;width:2.19%;top:71%"></i><i style="left:34.37%;width:2.51%;top:26%"></i><i style="left:40.63%;width:2.81%;top:71%"></i><i style="left:45.78%;width:1.88%;top:44%"></i><i style="left:50.01%;width:2.80%;top:63%"></i><i style="left:55.15%;width:2.19%;top:63%"></i><i style="left:59.37%;width:2.51%;top:18%"></i><i style="left:65.62%;width:2.81%;top:63%"></i><i style="left:70.79%;width:1.87%;top:37%"></i><i style="left:75.00%;width:2.81%;top:82%"></i><i style="left:80.15%;width:2.19%;top:82%"></i><i style="left:84.38%;width:2.49%;top:37%"></i><i style="left:90.62%;width:2.81%;top:82%"></i><i style="left:95.78%;width:1.87%;top:56%"></i></div></div></div>
+<div class="track snare"><span class="name">Snare</span><div class="clip"><div class="notes "><i style="left:6.26%;width:1.10%;top:32%"></i><i style="left:14.52%;width:1.10%;top:68%"></i><i style="left:18.75%;width:1.10%;top:32%"></i><i style="left:31.25%;width:1.10%;top:32%"></i><i style="left:39.54%;width:1.10%;top:68%"></i><i style="left:43.75%;width:1.10%;top:32%"></i><i style="left:48.91%;width:1.10%;top:68%"></i><i style="left:56.25%;width:1.10%;top:32%"></i><i style="left:64.53%;width:1.10%;top:68%"></i><i style="left:68.75%;width:1.10%;top:32%"></i><i style="left:81.24%;width:1.10%;top:32%"></i><i style="left:89.53%;width:1.10%;top:68%"></i><i style="left:93.76%;width:1.10%;top:32%"></i><i style="left:98.90%;width:1.09%;top:68%"></i></div></div></div>
+<div class="track kick"><span class="name">Kick</span><div class="clip"><div class="notes "><i style="left:0.00%;width:1.10%;top:50%"></i><i style="left:15.62%;width:1.10%;top:50%"></i><i style="left:25.00%;width:1.10%;top:50%"></i><i style="left:36.40%;width:1.10%;top:50%"></i><i style="left:40.63%;width:1.10%;top:50%"></i><i style="left:50.01%;width:1.10%;top:50%"></i><i style="left:65.62%;width:1.10%;top:50%"></i><i style="left:75.00%;width:1.10%;top:50%"></i><i style="left:86.41%;width:1.10%;top:50%"></i><i style="left:90.62%;width:1.10%;top:50%"></i></div></div></div>
+<div class="track hats"><span class="name">Hats</span><div class="clip"><div class="notes "><i style="left:2.03%;width:1.10%;top:32%"></i><i style="left:3.12%;width:1.10%;top:68%"></i><i style="left:5.16%;width:1.10%;top:32%"></i><i style="left:8.28%;width:1.10%;top:32%"></i><i style="left:9.38%;width:1.10%;top:68%"></i><i style="left:11.40%;width:1.10%;top:32%"></i><i style="left:14.52%;width:1.10%;top:32%"></i><i style="left:15.62%;width:1.10%;top:68%"></i><i style="left:17.66%;width:1.10%;top:32%"></i><i style="left:20.78%;width:1.10%;top:32%"></i><i style="left:21.87%;width:1.10%;top:68%"></i><i style="left:23.90%;width:1.10%;top:32%"></i><i style="left:27.04%;width:1.10%;top:32%"></i><i style="left:28.13%;width:1.10%;top:68%"></i><i style="left:30.16%;width:1.10%;top:32%"></i><i style="left:33.28%;width:1.10%;top:32%"></i><i style="left:34.37%;width:1.10%;top:68%"></i><i style="left:36.40%;width:1.10%;top:32%"></i><i style="left:39.54%;width:1.10%;top:32%"></i><i style="left:40.63%;width:1.10%;top:68%"></i><i style="left:42.66%;width:1.10%;top:32%"></i><i style="left:45.78%;width:1.10%;top:32%"></i><i style="left:46.87%;width:1.10%;top:68%"></i><i style="left:48.91%;width:1.10%;top:32%"></i><i style="left:52.03%;width:1.10%;top:32%"></i><i style="left:53.13%;width:1.10%;top:68%"></i><i style="left:55.15%;width:1.10%;top:32%"></i><i style="left:58.27%;width:1.10%;top:32%"></i><i style="left:59.37%;width:1.10%;top:68%"></i><i style="left:61.41%;width:1.10%;top:32%"></i><i style="left:64.53%;width:1.10%;top:32%"></i><i style="left:65.62%;width:1.10%;top:68%"></i><i style="left:67.65%;width:1.10%;top:32%"></i><i style="left:70.79%;width:1.10%;top:32%"></i><i style="left:71.88%;width:1.10%;top:68%"></i><i style="left:73.91%;width:1.10%;top:32%"></i><i style="left:77.03%;width:1.10%;top:32%"></i><i style="left:78.12%;width:1.10%;top:68%"></i><i style="left:80.15%;width:1.10%;top:32%"></i><i style="left:83.29%;width:1.10%;top:32%"></i><i style="left:84.38%;width:1.10%;top:68%"></i><i style="left:86.41%;width:1.10%;top:32%"></i><i style="left:89.53%;width:1.10%;top:32%"></i><i style="left:90.62%;width:1.10%;top:68%"></i><i style="left:92.66%;width:1.10%;top:32%"></i><i style="left:95.78%;width:1.10%;top:32%"></i><i style="left:96.88%;width:1.10%;top:68%"></i><i style="left:98.90%;width:1.09%;top:32%"></i></div></div></div>
+      <span class="head" id="head"></span>
+    </div>
+    <div class="card">
+      <p class="words">“this is not intelligible”</p>
+      <p><b class="badge" id="cardbadge">✓</b> <span id="cardtext">Clearer “how low we can go go”: no overlap, longer vowels, natural mouth.</span></p>
+    </div>
+  </div>
+  <p class="status" id="status" role="status"></p>
+</section>
+
+<section class="loop">
+  <div class="step">
+    <h2>You mark.</h2>
+    <p>Hold <kbd>M</kbd> when something bothers you, or drag over the notes. Say it in your own words. You never have to know which setting is wrong.</p>
+    <div class="field" aria-hidden="true"><span>Voice, 0:07</span><strong>this is not intelligible<i></i></strong><span>Enter sends. Esc discards.</span></div>
+  </div>
+  <div class="step">
+    <h2>Your agent edits.</h2>
+    <p>The mark arrives with its time, its notes and the exact line behind each one. A Retake song is code: notes in a file, instruments as short programs. This is a part of the real change.</p>
+<pre class="diff" aria-label="Part of the change to song.json and voice.blood"><code><del>"at": "2.1.2", "len": 2.14, "sound": "how_chop"</del>
+<ins>"at": "2.1.1", "len": 2.2,  "sound": "how_clear"</ins>
+<del>"at": "2.3.1", "len": 2.37, "sound": "can_chop"</del>
+<ins>"at": "2.2.4", "len": 3.1,  "sound": "can_clear"</ins>
+<ins>/// A chop that you can understand: hard-tuned,</ins>
+<ins>/// with a natural mouth, less dirt.</ins>
+<ins>pub fn clear(t: Trigger) -> Sound { … }</ins></code></pre>
+  </div>
+  <div class="step">
+    <h2>You hear it.</h2>
+    <p>The window fades to the new take while the song keeps playing. <kbd>B</kbd> plays the version from before. <kbd>X</kbd> takes the change back.</p>
+  </div>
+</section>
+
+<section class="deaf">
+  <p>Your agent can’t&nbsp;hear.<br>That’s <span class="mark on-dark"><b class="badge">✓</b>your job.</span></p>
+</section>
+
+<section class="yours">
+  <h2>Your hands stay on it.</h2>
+  <ul>
+    <li class="voice"><b>A fader you set stays set.</b> The agent can suggest another value. It cannot move yours.</li>
+    <li class="chords"><b>Move a note and it locks.</b> The agent works around it until you unlock it.</li>
+    <li class="bass"><b>You say how far a change goes.</b> Only here, this sound everywhere, or the whole song.</li>
+    <li class="snare"><b>Nothing else moves.</b> Every new take is compared with the last one, track by track. A change outside your mark fails.</li>
+    <li class="kick"><b>One key takes it back.</b> Every take is kept, so you can always return.</li>
+  </ul>
+</section>
+
+<section class="install" id="install">
+  <h2>Get it in one&nbsp;line.</h2>
+  <div class="both">
+    <div>
+      <h3>Tell your agent</h3>
+      <div class="line"><code>Install Retake from <span class="nb">https://github.com/nodetool-ai/retake</span> and open it.</code><button type="button" class="copy">Copy</button></div>
+    </div>
+    <div>
+      <h3>Or use the terminal</h3>
+      <div class="line"><code>curl -fsSL <span class="nb">https://nodetool-ai.github.io/retake/install.sh</span> | sh</code><button type="button" class="copy">Copy</button></div>
+      <p>Then start a new session with your agent and say “open Retake”.</p>
+    </div>
+  </div>
+  <dl>
+    <div><dt>You need</dt><dd>A Mac with Apple silicon, macOS 15 or newer, the Xcode Command Line Tools, and a coding agent that can run commands. We build and test with Claude Code.</dd></div>
+    <div><dt>It installs</dt><dd>The source in <code>~/retake</code>, the <a href="https://blood-lang.org">Blood</a> compiler in <code>~/.blood</code>, and a skill for your agent. No account and no server of ours. <a href="install.sh">Read the script.</a></dd></div>
+    <div><dt>It is early</dt><dd>This is the first release. You start with the song <em>How Low</em> and make it yours. Tell us <a href="https://github.com/nodetool-ai/retake/issues">what bothers you</a>.</dd></div>
+  </dl>
+</section>
+</main>
+
+<footer>
+  <a class="logo" href="#top" aria-label="Retake, back to the top">re<span class="mark"><b class="badge">✓</b>take</span></a>
+  <p>Made by <a href="https://nodetool.ai">NodeTool</a>. Written in <a href="https://blood-lang.org">Blood</a>.</p>
+</footer>
+<script src="main.js" defer></script>
+</body>
+</html>

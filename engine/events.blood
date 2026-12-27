@@ -1,0 +1,147 @@
+namespace retake.engine
+
+/// An event and what is needed to play it.
+pub struct Hit {
+    pub event: retake.song.Event,
+    pub trigger: Trigger,
+    pub mono: bool,
+}
+
+/// The line (from 1) of `fn symbol(` in instrument source text, or 0.
+pub fn symbol_line(text: str, symbol: str) -> u64 {
+    function_line(text.split("\n"), symbol)
+}
+
+priv fn info_index(infos: Vec<SoundInfo>, sound: str) -> Option<u64> {
+    for i in 0..infos.len() {
+        if infos[i].sound == sound { return .Some(i) }
+    }
+    .None
+}
+
+priv fn hertz(pitch: str) -> (Vec<f64>, Option<f64>) {
+    let hz: Vec<f64> = []
+    let lowest: Option<f64> = .None
+    for one in pitch.split(" ") {
+        if retake.song.parse_pitch(one) is .Some(m) {
+            hz.push(retake.song.pitch_hz(m))
+            lowest = .Some(std.f64.min(lowest ?? m, m))
+        }
+    }
+    (hz, lowest)
+}
+
+/// Where each placed pattern lies, in time order.
+pub fn clips(loaded: retake.song.Loaded) -> Vec<retake.song.Clip> {
+    let song = loaded.song
+    let timing = song.timing()
+    let out: Vec<retake.song.Clip> = []
+    for i in 0..song.arrangement.len() {
+        let c = song.arrangement[i]
+        let .Some(pi) = song.pattern_index(c.pattern) else { continue }
+        let pattern = song.patterns[pi]
+        let first = ((c.bar - 1) * song.beats_per_bar).to_f64()
+        let beats = (song.clip(c).bars * song.beats_per_bar).to_f64()
+        out.push(retake.song.Clip {
+            lane: pattern.lane.clone(),
+            pattern: pattern.name.clone(),
+            start_frame: timing.frame(retake.song.Beats { beats: first }),
+            end_frame: timing.frame(retake.song.Beats { beats: first + beats }),
+            source: "song.json:${loaded.placement_lines[i]}",
+        })
+    }
+    out.sort_by { a, b =>
+        match a.start_frame.cmp(b.start_frame) {
+            .Equal => a.lane.cmp(b.lane),
+            other => other,
+        }
+    }
+    out
+}
+
+/// Unrolls the arrangement into notes in time order. `sources[i]` is the "file:line" of the
+/// instrument of `infos[i]`, or "".
+pub fn plan(loaded: retake.song.Loaded, infos: Vec<SoundInfo>, sources: Vec<str>) -> Vec<Hit> fails { retake.song.SongError } {
+    let song = loaded.song
+    let timing = song.timing()
+    let bpb = song.beats_per_bar
+    let seconds_per_beat = 60.0 / song.tempo
+    let out: Vec<Hit> = []
+    for c in song.arrangement {
+        let .Some(pi) = song.pattern_index(c.pattern) else { continue }
+        let pattern = song.patterns[pi]
+        let .Some(li) = song.lane_index(pattern.lane) else { continue }
+        let lane = song.lanes[li]
+        let clip = song.clip(c)
+        let clip_end = ((clip.bar - 1 + clip.bars) * bpb).to_f64()
+        for repeat in 0..retake.song.clip_repeats(clip, pattern.bars) {
+            for ni in 0..pattern.notes.len() {
+                let n = pattern.notes[ni]
+                if n.off == .Some(true) { continue }
+                let sound = retake.song.note_sound(lane, n)
+                let .Some(info) = info_index(infos, sound) else {
+                    fail retake.song.problem("song.json", "lanes", "no instrument plays the sound \"${sound}\"")
+                }
+                let local = timing.parse_position(n.at)?.beats
+                let .Some(nominal) = retake.song.clip_beat(clip, pattern.bars, repeat, local, bpb) else { continue }
+                let sixteenth = (nominal * 4.0 + 0.000001).floor().to_u64()
+                let shift = n.shift ?? 0.0
+                let delay = if sixteenth % 2 == 1 { pattern.swing ?? 0.0 } else { 0.0 }
+                let beat = std.f64.max(nominal + (delay + shift) / 4.0, 0.0)
+                let at = timing.format_position(retake.song.Beats { beats: nominal })
+                let id = if shift == 0.0 { "${lane.id}/${sound}@${at}" } else { "${lane.id}/${sound}@${at}+${shift}" }
+                // A trimmed clip stops its last notes at its end.
+                let room = clip_end - nominal
+                let gate = if n.len / 4.0 > room + 0.000001 { room * seconds_per_beat } else { n.len / 4.0 * seconds_per_beat }
+                let start = retake.song.Seconds { s: beat * seconds_per_beat }
+                let level = n.level ?? retake.song.Db { db: 0.0 }
+                let pitched = hertz(n.pitch ?? "")
+                let from = hertz(n.from ?? "")
+                let from_hz = if from.0.is_empty() { 0.0 } else { from.0[0] }
+                let line = loaded.note_lines[pi][ni]
+                let code = sources[info].clone()
+                let chord: Vec<f64> = []
+                if pitched.0.len() > 1 {
+                    for one in (n.pitch ?? "").split(" ") {
+                        if retake.song.parse_pitch(one) is .Some(m) { chord.push(m) }
+                    }
+                }
+                out.push(Hit {
+                    event: retake.song.Event {
+                        id: id.clone(),
+                        lane: lane.id.clone(),
+                        sound: sound.clone(),
+                        at,
+                        beat: retake.song.Beats { beats: beat },
+                        start_frame: start.frames(),
+                        end_frame: retake.song.Seconds { s: start.s + gate }.frames(),
+                        pitch: pitched.1,
+                        level,
+                        source: "song.json:${line}",
+                        instrument_source: if code.is_empty() { .None } else { .Some(code) },
+                        pitches: chord,
+                    },
+                    trigger: Trigger {
+                        sound,
+                        gate,
+                        hz: std.mem.take(mut pitched.0),
+                        from_hz,
+                        gain: level.gain(),
+                        vowel: if n.vowel is .Some(v) { v.clone() } else { "a" },
+                        seed: seed_of(id),
+                        beat: seconds_per_beat,
+                    },
+                    mono: infos[info].mono,
+                })
+            }
+        }
+    }
+    // Ties are broken by id, so the order (and the mix sum) never depends on file order.
+    out.sort_by { a, b =>
+        match a.event.start_frame.cmp(b.event.start_frame) {
+            .Equal => a.event.id.cmp(b.event.id),
+            other => other,
+        }
+    }
+    out
+}

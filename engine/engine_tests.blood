@@ -1,0 +1,255 @@
+namespace retake.engine
+
+/// A tiny kit: a noise hit, a tone, and a mono tone.
+@derive(Copy)
+priv struct Probe {}
+
+impl Kit for Probe {
+    fn sounds(kit: Probe) -> Vec<SoundInfo> {
+        [
+            SoundInfo { sound: "hat", file: "instruments/probe.blood", symbol: "noise" },
+            SoundInfo { sound: "kick", file: "instruments/probe.blood", symbol: "tone" },
+            SoundInfo { sound: "sub", file: "instruments/probe.blood", symbol: "tone", mono: true },
+        ]
+    }
+    fn play(kit: Probe, t: Trigger) -> Sound {
+        let out = Sound.new(t.gate + 0.05)
+        let rng = Rng.new(t.seed)
+        for i in 0..out.frames() {
+            let x = if t.sound == "hat" { rng.noise() } else { 0.8 }
+            out.set(i, x * 0.25 * t.gain, x * 0.25 * t.gain)
+        }
+        out
+    }
+}
+
+priv fn text() -> str {
+    r#"{
+  "format": 1, "name": "t", "engine_version": "0.1.0", "tempo": 120, "beats_per_bar": 4,
+  "sections": [ { "name": "one", "bars": 2 } ],
+  "lanes": [ { "id": "drums", "name": "Drums", "sounds": ["kick", "hat"] },
+             { "id": "bass", "name": "Bass", "sounds": ["sub"] } ],
+  "patterns": [
+    { "name": "d", "lane": "drums", "bars": 1, "swing": 0.5, "notes": [
+      { "at": "1.1.1", "len": 1 },
+      { "at": "1.1.2", "len": 1, "sound": "hat" },
+      { "at": "1.2.1", "len": 1, "sound": "hat" },
+      { "at": "1.3.1", "len": 1, "sound": "hat" }
+    ] },
+    { "name": "b", "lane": "bass", "bars": 1, "notes": [
+      { "at": "1.1.1", "len": 16, "pitch": "F1" },
+      { "at": "1.3.1", "len": 2, "pitch": "A1" }
+    ] }
+  ],
+  "arrangement": [ { "pattern": "d", "bar": 1, "times": 2 }, { "pattern": "b", "bar": 1 } ]
+}
+"#
+}
+
+priv const CODE: str = "namespace x\n\npub fn noise(t: T) {}\n\n// a comment\nfn tone(t: T) {}\n"
+
+priv fn render(song: str, lane: str) -> Vec<f32> fails { retake.song.SongError } {
+    let loaded = retake.song.parse_song("song.json", song)?
+    let kit = Probe {}
+    let hits = plan(loaded, Kit.sounds(kit), ["a", "b", "c"])?
+    render_lane(kit, hits, lane, 192000)
+}
+
+priv fn same_bits(a: Vec<f32>, b: Vec<f32>, from: u64, to: u64) -> bool {
+    for i in from * 2..to * 2 {
+        if a[i].to_bits() != b[i].to_bits() { return false }
+    }
+    true
+}
+
+test "events carry frames, positions, ids and swing" {
+    let loaded = retake.song.parse_song("song.json", text())?
+    let hits = plan(loaded, Kit.sounds(Probe {}), ["x:1", "y:2", "z:3"])?
+    assert hits.len() == 10
+    // At 120 BPM a sixteenth is 6000 frames; half swing delays the second one by 3000.
+    let swung = hits[2].event
+    assert swung.id == "drums/hat@1.1.2"
+    assert swung.at == "1.1.2"
+    assert swung.start_frame == 9000 && swung.end_frame == 15000
+    assert swung.source == "song.json:9"
+    assert hits[0].event.id == "bass/sub@1.1.1" && hits[0].event.pitch == .Some(29.0)
+}
+
+test "the event log matches the audio onsets" {
+    let audio = render(text(), "drums")?
+    let loaded = retake.song.parse_song("song.json", text())?
+    let hits = plan(loaded, Kit.sounds(Probe {}), ["", "", ""])?
+    let found: Vec<u64> = []
+    for i in 0..audio.len() / 2 {
+        if audio[i * 2] != 0.0 && (i == 0 || audio[i * 2 - 2] == 0.0) { found.push(i) }
+    }
+    let logged: Vec<u64> = [h.event.start_frame for h in hits if h.event.lane == "drums"]
+    assert found.len() == logged.len()
+    for i in 0..found.len() {
+        // The noise kit may draw a value that rounds to zero, never more than a sample or two.
+        assert found[i] >= logged[i] && found[i] - logged[i] <= 2
+    }
+}
+
+test "two renders are bit-identical" {
+    let a = render(text(), "drums")?
+    let b = render(text(), "drums")?
+    assert same_bits(a, b, 0, 192000)
+}
+
+test "changing one hat alters nothing else" {
+    let before = render(text(), "drums")?
+    let louder = text().replace("\"at\": \"1.2.1\", \"len\": 1, \"sound\": \"hat\"", "\"at\": \"1.2.1\", \"len\": 1, \"sound\": \"hat\", \"level\": -6")
+    let after = render(louder, "drums")?
+    // That line is one hat in each bar: from frame 24000 and from 120000, 8400 frames long.
+    assert same_bits(before, after, 0, 24000)
+    assert !same_bits(before, after, 24000, 32400)
+    assert same_bits(before, after, 32400, 120000)
+    assert !same_bits(before, after, 120000, 128400)
+    assert same_bits(before, after, 128400, 192000)
+    // Adding a note earlier in the file leaves every other note's noise as it was.
+    let added = text().replace("{ \"at\": \"1.1.1\", \"len\": 1 },", "{ \"at\": \"1.1.1\", \"len\": 1 },\n      { \"at\": \"1.4.1\", \"len\": 1, \"sound\": \"hat\" },")
+    let more = render(added, "drums")?
+    // The new hat plays at frames 72000 and 168000.
+    assert same_bits(before, more, 0, 72000)
+    assert !same_bits(before, more, 72000, 80400)
+    assert same_bits(before, more, 80400, 168000)
+}
+
+test "a mono sound is cut by the next note" {
+    let audio = render(text(), "bass")?
+    // The long F1 stops 144 frames after the A1 starts at frame 48000, so only one remains.
+    assert std.f32.to_f64(audio[47000 * 2]) > 0.19
+    assert audio[50000 * 2] < 0.21
+    assert audio[70000 * 2] == 0.0
+}
+
+test "render_song writes lanes, events and the manifest, with real source lines" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        retake.song.atomic_write_text("s/song.json", text())?
+        retake.song.atomic_write_text("s/instruments/probe.blood", CODE)?
+        let out = render_song(Probe {}, "s", "s/cache/001")?
+        assert out.info.frames == 192000 + 48000
+        let info = retake.song.load_render("s/cache/001")?
+        assert info.lanes.len() == 2 && info.lanes[0].file == "drums.f32" && info.sample_rate == 48000
+        let drums = retake.song.read_f32("s/cache/001/drums.f32")?
+        assert drums.len() == 480000
+        let events = retake.song.load_events("s/cache/001")?.events
+        assert events[1].instrument_source == .Some("instruments/probe.blood:6")
+
+        // Every source line holds the note it claims, before and after an edit moves it.
+        for round in 0..2 {
+            let song_lines = retake.song.read_file_text("s/song.json")?.split("\n")
+            for e in retake.song.load_events("s/cache/001")?.events {
+                let line = std.num.parse_u64(e.source.replace("song.json:", ""))?
+                assert song_lines[line - 1].contains("\"at\": \"1.")
+                if e.at.starts_with("1.") { assert song_lines[line - 1].contains("\"at\": \"${e.at}\"") }
+            }
+            if round == 0 {
+                let edited = text().replace("\"patterns\": [\n", "\"patterns\": [\n\n\n")
+                retake.song.atomic_write_text("s/song.json", edited)?
+                retake.song.atomic_write_text("s/instruments/probe.blood", "\n\n${CODE}")?
+                let _ = render_song(Probe {}, "s", "s/cache/001")?
+                let moved = retake.song.load_events("s/cache/001")?.events
+                assert moved[0].source != events[0].source
+                assert moved[1].instrument_source == .Some("instruments/probe.blood:8")
+            }
+        }
+    }
+}
+
+/// The same tone, recorded and not.
+@derive(Copy)
+priv struct Traced { on: bool }
+
+impl Kit for Traced {
+    fn sounds(kit: Traced) -> Vec<SoundInfo> {
+        [
+            SoundInfo { sound: "hat", file: "instruments/probe.blood", symbol: "noise" },
+            SoundInfo { sound: "kick", file: "instruments/probe.blood", symbol: "tone" },
+            SoundInfo { sound: "sub", file: "instruments/probe.blood", symbol: "tone", mono: true },
+        ]
+    }
+    fn play(kit: Traced, t: Trigger) -> Sound {
+        let out = Sound.new(t.gate + 0.05)
+        let rng = Rng.new(t.seed)
+        for i in 0..out.frames() {
+            let s = i.to_f64() / 48000.0
+            let level = fall(s, 0.04)
+            let cutoff = 200.0 + 3000.0 * fall(s, 0.02)
+            if kit.on {
+                out.trace("cutoff", "Hz", i, cutoff)
+                out.trace("level", "", i, level)
+                out.trace("pitch", "Hz", i, 100.0)
+            }
+            let x = rng.noise() * level * cutoff / 3200.0
+            out.set(i, x, x)
+        }
+        out
+    }
+}
+
+priv const TRACED: str = "namespace x\n\npub fn noise(t: T) { helper(t) }\n\nfn tone(t: T) { helper(t) }\n\nfn helper(t: T) {\n    // out.trace(\"level\") in a comment does not count\n    out.trace(\"level\", \"\", i, level)\n    out.trace_note(0, \"pitch\", \"Hz\", i, hz)\n}\n"
+
+test "tracing does not change the audio" {
+    let loaded = retake.song.parse_song("song.json", text())?
+    let hits = plan(loaded, Kit.sounds(Probe {}), ["a", "b", "c"])?
+    for lane in ["drums", "bass"] {
+        let on = render_lane(Traced { on: true }, hits, lane, 192000)
+        let off = render_lane(Traced { on: false }, hits, lane, 192000)
+        assert same_bits(on, off, 0, 192000)
+    }
+}
+
+/// The value of a reduced curve at time `t`.
+priv fn value_at(points: Vec<retake.song.Point>, t: f64) -> f64 {
+    let i: u64 = 0
+    while i + 2 < points.len() && points[i + 1].t < t { i += 1 }
+    if points.len() == 1 { return points[0].v }
+    let span = points[i + 1].t - points[i].t
+    points[i].v + (points[i + 1].v - points[i].v) * (t - points[i].t) / span
+}
+
+test "reduced curves stay inside the stated error and are much smaller" {
+    let frames: Vec<u32> = [(k * 48).to_u32() for k in 0..2000]
+    for case in 0..3 {
+        let name = if case == 0 { "pitch" } else if case == 1 { "cutoff" } else { "wobble" }
+        let unit = if case == 2 { "" } else { "Hz" }
+        let values: Vec<f32> = [(400.0 + 350.0 * (k.to_f64() * 0.02).sin() + 40.0 * fall(k.to_f64(), 30.0)).to_f32() for k in 0..2000]
+        let points = reduce(name, unit, frames, values, 96000)
+        assert points.len() > 2 && points.len() < 400
+        let largest: f64 = 0.0
+        for v in values { largest = std.f64.max(largest, std.f64.abs(v.to_f64())) }
+        for k in 0..2000 {
+            let got = value_at(points, k.to_f64() * 0.001)
+            assert std.f64.abs(got - values[k].to_f64()) <= tolerance(name, unit, values, k, largest)
+        }
+        // A cut note ends where it is cut.
+        let cut = reduce(name, unit, frames, values, 24000)
+        assert cut[cut.len() - 1].t < 0.5 && cut[cut.len() - 1].t > 0.498
+    }
+    assert reduce("level", "", [0u32, 48u32], [1.0, 1.0], 96).len() == 2
+}
+
+test "curves are written with the line of their trace call, pitch and level first" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        retake.song.atomic_write_text("s/song.json", text())?
+        retake.song.atomic_write_text("s/instruments/probe.blood", TRACED)?
+        let _ = render_song(Traced { on: true }, "s", "s/out")?
+        let curves = retake.song.load_curves("s/out")?.curves
+        let events = retake.song.load_events("s/out")?
+        assert curves.len() == events.events.len() * 3
+        assert curves[0].name == "pitch" && curves[1].name == "level" && curves[2].name == "cutoff"
+        assert curves[0].event == curves[2].event && curves[3].event != curves[0].event
+        assert curves[1].source == "instruments/probe.blood:9"
+        assert curves[0].source == "instruments/probe.blood:10"
+        // No trace call to be found: the instrument's own line.
+        assert curves[2].source == "instruments/probe.blood:3" || curves[2].source == "instruments/probe.blood:5"
+        assert events.clips.len() == 2
+        assert events.clips[0].pattern == "b" && events.clips[0].end_frame == 96000
+        assert events.clips[1].lane == "drums" && events.clips[1].end_frame == 192000
+        let line = std.num.parse_u64(events.clips[0].source.replace("song.json:", ""))?
+        assert text().split("\n")[line - 1].contains("\"pattern\": \"b\"")
+        assert retake.song.load_curves("s/none")?.curves.is_empty()
+    }
+}

@@ -1,0 +1,162 @@
+namespace retake.engine
+
+/// Time after the last bar in which tails ring out, in frames.
+pub const TAIL_FRAMES: u64 = 48000
+/// Every note ends with a short fade, so no instrument can leave a click.
+priv const FADE: u64 = 144
+
+/// A rendered note's hit index, how long it rings, how many frames it wrote, and its curves.
+pub struct Played { pub hit: u64, pub ring_s: f64, pub frames: u64, pub curves: Vec<retake.song.Curve> }
+
+/// A rendered lane and what each of its notes did.
+pub struct Lane { pub audio: Vec<f32>, pub notes: Vec<Played> }
+
+/// Renders one lane: its notes summed, in time order, into dry interleaved stereo.
+pub fn render_lane<K: Kit>(kit: K, hits: Vec<Hit>, lane: str, frames: u64) -> Vec<f32> {
+    let done = render_lane_rings(kit, hits, lane, frames)
+    let Lane { audio, .. } = move done
+    audio
+}
+
+/// Seconds until the last sample within 40 dB of the note's peak.
+priv fn ring(sound: Sound, n: u64) -> f64 {
+    let peak: f32 = 0.0
+    for i in 0..n * 2 { peak = std.f32.max(peak, sound.samples[i].abs()) }
+    let floor = std.f32.max(peak * 0.01, 0.0001)
+    let last: u64 = 0
+    for i in 0..n {
+        if sound.samples[i * 2].abs() >= floor || sound.samples[i * 2 + 1].abs() >= floor { last = i + 1 }
+    }
+    last.to_f64() / 48000.0
+}
+
+pub fn render_lane_rings<K: Kit>(kit: K, hits: Vec<Hit>, lane: str, frames: u64) -> Lane {
+    let notes: Vec<Played> = []
+    let out = Vec.filled<f32>(frames * 2, 0.0)
+    let mine: Vec<u64> = [i for i in 0..hits.len() if hits[i].event.lane == lane]
+    for k in 0..mine.len() {
+        let hit = hits[mine[k]]
+        let start = hit.event.start_frame
+        if start >= frames { continue }
+        let sound = Kit.play(kit, hit.trigger)
+        let n = std.num.min(sound.frames(), frames - start)
+        // A mono sound stops where the next later note of the lane begins.
+        if hit.mono {
+            let j = k + 1
+            while j < mine.len() && hits[mine[j]].event.start_frame <= start { j += 1 }
+            if j < mine.len() {
+                n = std.num.min(n, hits[mine[j]].event.start_frame - start + 144)
+            }
+        }
+        notes.push(Played { hit: mine[k], ring_s: ring(sound, n), frames: n, curves: curves_of(sound.traces, hit.event.id, n) })
+        let fade = std.num.min(n, 144)
+        for i in 0..n {
+            let gain: f32 = if i + fade >= n { (n - 1 - i).to_f64().to_f32() / fade.to_f64().to_f32() } else { 1.0 }
+            let at = (start + i) * 2
+            out[at] += sound.samples[i * 2] * gain
+            out[at + 1] += sound.samples[i * 2 + 1] * gain
+        }
+    }
+    Lane { audio: out, notes }
+}
+
+/// Fills in `source` of every curve with the "file:line" of its trace call, or of the
+/// instrument if the call is not found.
+priv fn locate_curves(dir: str, infos: Vec<SoundInfo>, hits: Vec<Hit>, mut done: Vec<Lane>) -> retake.song.Curves needs { std.sys.Fs } {
+    let files: Map<str, Vec<str>> = Map.new()
+    for info in infos {
+        if files.contains(info.file) { continue }
+        let text = try { retake.song.read_file_text(std.path.join(dir, info.file))? } catch { _ => "" }
+        files.insert(info.file.clone(), text.split("\n"))
+    }
+    let known: Map<str, str> = Map.new()
+    let out = retake.song.Curves {}
+    for lane in mut done {
+        for note in mut lane.notes {
+            let sound = hits[note.hit].event.sound.clone()
+            for curve in mut note.curves {
+                let key = "${sound}\n${curve.name}"
+                if !known.contains(key) {
+                    let source = if hits[note.hit].event.instrument_source is .Some(c) { c.clone() } else { "" }
+                    for info in infos {
+                        if info.sound != sound { continue }
+                        if files.get_view(info.file) is .Some(lines) {
+                            let line = trace_line(lines, info.symbol, curve.name, 3)
+                            if line != 0 { source = "${info.file}:${line}" }
+                        }
+                    }
+                    known.insert(key.clone(), source)
+                }
+                curve.source = known.lookup(key) ?? ""
+            }
+            for curve in move std.mem.take(mut note.curves) { out.curves.push(curve) }
+        }
+    }
+    out
+}
+
+/// Reads the instrument files of the song and returns "file:line" for each sound.
+pub fn instrument_sources(dir: str, infos: Vec<SoundInfo>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for info in infos {
+        let line: u64 = 0
+        try {
+            let text = retake.song.read_file_text(std.path.join(dir, info.file))?
+            line = symbol_line(text, info.symbol)
+        } catch { _ => {} }
+        out.push(if line == 0 { "" } else { "${info.file}:${line}" })
+    }
+    out
+}
+
+pub struct Rendered {
+    pub info: retake.song.RenderInfo,
+    pub events: retake.song.Events,
+}
+
+/// Renders the song in `song_dir` into `out_dir`: one <lane>.f32 per lane, curves.json,
+/// events.json, then render.json last. Lanes render in parallel.
+pub fn render_song<K: Kit>(kit: K, song_dir: str, out_dir: str) -> Rendered needs { std.sys.Fs, std.tasks.Tasks } fails { retake.song.SongError } {
+    let loaded = retake.song.load_song(song_dir)?
+    let infos = Kit.sounds(kit)
+    let sources = instrument_sources(song_dir, infos)
+    let hits = plan(loaded, infos, sources)?
+    let song = loaded.song
+    let frames = song.length().frames() + 48000
+    // A render.json that stayed here would call a half-written render complete.
+    let marker = retake.song.render_info_path(out_dir)
+    if retake.song.file_exists(marker) {
+        try { std.sys.Fs.remove(marker)? } catch {
+            e => { fail retake.song.problem(marker, "", "cannot remove the old render (${e.kind})") }
+        }
+    }
+    let ids: Vec<str> = [l.id.clone() for l in song.lanes]
+    let done = std.tasks.par_map(ids, { id => render_lane_rings(kit, hits, id, frames) })
+    let lanes: Vec<retake.song.RenderLane> = []
+    for i in 0..song.lanes.len() {
+        let file = "${song.lanes[i].id}.f32"
+        retake.song.write_f32(std.path.join(out_dir, file), done[i].audio)?
+        lanes.push(retake.song.RenderLane { id: song.lanes[i].id.clone(), name: song.lanes[i].name.clone(), file })
+    }
+    for lane in done {
+        for note in lane.notes {
+            hits[note.hit].event.ring_s = .Some(note.ring_s)
+            hits[note.hit].event.stop_frame = .Some(hits[note.hit].event.start_frame + note.frames)
+        }
+    }
+    retake.song.save_curves(out_dir, locate_curves(song_dir, infos, hits, mut done))?
+    let events = retake.song.Events { events: [], clips: clips(loaded) }
+    for h in move hits {
+        let Hit { event, .. } = move h
+        events.events.push(event)
+    }
+    retake.song.save_events(out_dir, events)?
+    let info = retake.song.RenderInfo {
+        engine_version: song.engine_version.clone(),
+        sample_rate: retake.song.SAMPLE_RATE,
+        frames,
+        lanes,
+    }
+    retake.song.save_render(out_dir, info)?
+    Rendered { info, events }
+}

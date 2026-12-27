@@ -1,0 +1,51 @@
+namespace retake.cli
+
+test "song text cannot steer the terminal" {
+    assert clean("a\u{1b}[31mb\rc\td") == "a?[31mb?c?d"
+    assert clean("x\u{9b}2J\u{202e}y\u{2066}z\u{7f}") == "x?2J?y?z?"
+    assert clean("caf\u{e9} \u{2013} ok\n") == "caf\u{e9} \u{2013} ok\n"
+    assert line("one\ntwo") == "one two"
+}
+
+test "a song names its own namespace, and only a safe one" {
+    assert song_namespace("// c\nnamespace song.how_low\n")? == "song.how_low"
+    for bad in ["namespace retake.x", "namespace std", "namespace a\"b", "struct Band {}"] {
+        let refused = try { let _ = song_namespace(bad)?
+            false } catch { Stop { .. } => true }
+        assert refused
+    }
+}
+
+fn at_frame(id: str, start: u64) -> retake.song.Event {
+    retake.song.Event {
+        id: id.clone(), lane: "bass", sound: "sub", at: "1.1.1", beat: retake.song.Beats { beats: 0.0 },
+        start_frame: start, end_frame: start + 48000, pitch: .None, level: retake.song.Db { db: 0.0 },
+        source: "song.json:1", instrument_source: .None,
+    }
+}
+
+fn cutoff_line(id: str, from: f64, to: f64) -> retake.song.Curve {
+    retake.song.Curve {
+        event: id.clone(), name: "cutoff", unit: "Hz", source: "x.blood:1",
+        points: [retake.song.Point { t: 0.0, v: from }, retake.song.Point { t: 1.0, v: to }],
+    }
+}
+
+test "a mark on a curve keeps only the notes whose curve goes through the box" {
+    let events = retake.song.Events { events: [at_frame("a", 0), at_frame("b", 48000)] }
+    let curves = retake.song.Curves { curves: [cutoff_line("a", 200.0, 400.0), cutoff_line("b", 1000.0, 3000.0)] }
+    let song = retake.song.Mark {
+        id: 1, state: .Working, take: 1, range: retake.song.MarkRange { from: "1.1.1", to: "2.1.1", seconds: [] },
+        measured: Map.new(), question: .None, reply: .None, summary: .None,
+    }
+    song.range.seconds = [retake.song.Seconds { s: 0.0 }, retake.song.Seconds { s: 2.0 }]
+    song.events = [retake.song.MarkEvent { id: e.id.clone(), lane: "bass", sound: "sub", at: "1.1.1", source: "song.json:1" } for e in events.events]
+    song.param = .Some(retake.song.MarkParam { name: "cutoff", unit: "Hz", low: .Some(1500.0), high: .Some(5000.0) })
+    let kept = on_curve(song, events, curves)
+    assert kept.len() == 1 && kept[0].id == "b"
+    // No curve goes there: the agent still gets the notes.
+    song.param = .Some(retake.song.MarkParam { name: "cutoff", low: .Some(9000.0), high: .Some(9500.0) })
+    assert on_curve(song, events, curves).len() == 2
+    song.param = .Some(retake.song.MarkParam { name: "cutoff" })
+    assert on_curve(song, events, curves).len() == 2
+}

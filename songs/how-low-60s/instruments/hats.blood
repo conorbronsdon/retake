@@ -1,0 +1,53 @@
+namespace song.how_low_60s
+
+/// Loudness of the lane: a note at 0 dB plays at this factor.
+const HATS_GAIN: f32 = 0.36
+
+/// A closed hat. Each hit has its own place between left and right.
+pub fn hat(t: retake.engine.Trigger) -> retake.engine.Sound {
+    let e = start(t, 0.1, HATS_GAIN)
+    let pan = rnd(mut e.seed) * 0.4
+    metal(mut e, 0.0, 0.018, 1.0, pan)
+    finish(move e)
+}
+
+pub fn hat_open(t: retake.engine.Trigger) -> retake.engine.Sound {
+    let e = start(t, 0.36, HATS_GAIN)
+    metal(mut e, 0.0, 0.072, 1.0, 0.18)
+    finish(move e)
+}
+
+/// A crash. It rings as long as the note.
+pub fn crash(t: retake.engine.Trigger) -> retake.engine.Sound {
+    let e = start(t, t.gate.to_f32(), HATS_GAIN)
+    metal(mut e, 0.0, 0.78, 1.0, 0.0)
+    finish(move e)
+}
+
+const METAL: [f32; 6] = [205.3, 304.4, 369.6, 522.7, 540.0, 800.0]
+
+/// Hats, rides and crashes: six inharmonic squares plus noise through a high pass.
+fn metal(mut e: Eng, t: f32, dec: f32, vel: f32, pan: f32) {
+    let i0 = at(t)
+    let n = at(dec * 5.0)
+    let ph: [f32; 6] = [0.0; 6]
+    let s = Svf {}
+    let s2 = Svf {}
+    let g = svg(7600.0)
+    let gl = std.f32.cos((pan + 1.0) * 0.785398)
+    let gr = std.f32.sin((pan + 1.0) * 0.785398)
+    for i in 0..n {
+        let m: f32 = 0.0
+        for k in 0..6u64 {
+            ph[k] = wrap1(ph[k] + METAL[k] * 1.9 / SR)
+            m += if ph[k] < 0.5 { 0.16 } else { -0.16 }
+        }
+        s.tick(m + rnd(mut e.seed) * 0.55, g, 0.9)
+        s2.tick(s.hp, g, 1.2)
+        let amp = std.f32.exp(-i.to_f32() / SR / dec) * vel
+        show(mut e, "level", "", i0 + i, amp * e.vel)
+        let v = s2.hp * amp * 0.5
+        e.put(i0 + i, v * gl, v * gr)
+    }
+}
+

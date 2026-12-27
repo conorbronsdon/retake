@@ -1,0 +1,6 @@
+{
+  "rules": [
+    { "sentence": "One lead at a time", "measurement": null, "limit": null, "on": true },
+    { "sentence": "Never harsh", "measurement": null, "limit": null, "on": true }
+  ]
+}

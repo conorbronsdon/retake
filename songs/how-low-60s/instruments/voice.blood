@@ -1,0 +1,310 @@
+namespace song.how_low_60s
+
+/// Loudness of the lane: a note at 0 dB plays at this factor.
+const VOICE_GAIN: f32 = 1.05
+
+/// Loudness of breath and friction in the consonants. Higher is clearer and sharper.
+const CONSONANT: f32 = 0.7
+
+// A sound is a word and a style, such as `go` or `go_chop`. The words are: all, we, know, is,
+// how, low, can, go. The note starts with the consonant; the vowel comes up to 0.12 s later.
+
+/// The singer: one take in the middle, two quieter ones at the sides.
+pub fn lead(t: retake.engine.Trigger) -> retake.engine.Sound {
+    let e = start(t, t.gate.to_f32() + 0.15, VOICE_GAIN)
+    let s = sung(t)
+    sing(mut e, s, Take { g: 0.55, shift: 1.12, from: slide_from(t), draw: true })
+    sing(mut e, s, Take { g: 0.11, shift: 1.16, tune: 0.07, late: 0.014, pan: -0.9, from: slide_from(t) })
+    sing(mut e, s, Take { g: 0.11, shift: 1.08, tune: -0.07, late: 0.021, pan: 0.9, from: slide_from(t) })
+    finish(move e)
+}
+
+/// A second voice under or over the lead.
+pub fn harm(t: retake.engine.Trigger) -> retake.engine.Sound {
+    let e = start(t, t.gate.to_f32() + 0.15, VOICE_GAIN)
+    sing(mut e, sung(t), Take { g: 0.20, shift: 1.06, pan: 0.5, late: 0.010, from: slide_from(t), draw: true })
+    finish(move e)
+}
+
+/// Garage chops: hard-tuned, small mouth, sung an instant and cut.
+pub fn chop(t: retake.engine.Trigger) -> retake.engine.Sound {
+    let e = start(t, t.gate.to_f32() + 0.12, VOICE_GAIN)
+    chops(mut e, t)
+    finish(move e)
+}
+fn chops(mut e: Eng, t: retake.engine.Trigger) {
+    let s = sung(t)
+    sing(mut e, s, Take { g: 0.55, shift: 1.20, robot: 1.0, draw: true })
+    sing(mut e, s, Take { g: 0.165, shift: 1.14, tune: -12.0, robot: 1.0 })
+}
+
+/// A chop that you can understand: hard-tuned, with a natural mouth, less dirt and no octave below.
+pub fn clear(t: retake.engine.Trigger) -> retake.engine.Sound {
+    let e = start(t, t.gate.to_f32() + 0.12, VOICE_GAIN)
+    sing(mut e, sung(t), Take { g: 0.60, shift: 1.08, robot: 1.0, dirt: 0.35, breath: 0.03, draw: true })
+    finish(move e)
+}
+
+/// A chop on a tape machine that stops: it slows down to nothing.
+pub fn stop(t: retake.engine.Trigger) -> retake.engine.Sound {
+    let e = start(t, t.gate.to_f32() + 0.12, VOICE_GAIN)
+    chops(mut e, t)
+    let src = e.snd.samples.clone()
+    let n = e.snd.frames()
+    for i in 0..n {
+        let u = i.to_f32() / n.to_f32()
+        let x = n.to_f32() * 0.8 * (u - 0.5 * u * u)
+        let k = x.to_u64()
+        let fr = x - k.to_f32()
+        for c in 0..2u64 { e.snd.samples[i * 2 + c] = (src[k * 2 + c] * (1.0 - fr) + src[k * 2 + 2 + c] * fr) * (1.0 - u * u * u) }
+    }
+    finish(move e)
+}
+
+/// The low robot.
+pub fn monster(t: retake.engine.Trigger) -> retake.engine.Sound {
+    let e = start(t, t.gate.to_f32() + 0.12, VOICE_GAIN)
+    let s = sung(t)
+    sing(mut e, s, Take { g: 0.75, shift: 0.88, robot: 1.0, dirt: 1.0, breath: 0.08, draw: true })
+    sing(mut e, s, Take { g: 0.30, shift: 0.80, tune: -12.0, robot: 1.0, dirt: 0.8 })
+    finish(move e)
+}
+
+/// The trap flow: dry and close, with an octave below.
+pub fn flow(t: retake.engine.Trigger) -> retake.engine.Sound {
+    let e = start(t, t.gate.to_f32() + 0.12, VOICE_GAIN)
+    let s = sung(t)
+    sing(mut e, s, Take { g: 0.62, shift: 1.02, vib: 0.0, breath: 0.09, draw: true })
+    sing(mut e, s, Take { g: 0.24, shift: 0.92, tune: -12.0, vib: 0.0 })
+    finish(move e)
+}
+
+/// The lead backwards. It grows into the word that follows.
+pub fn reverse(t: retake.engine.Trigger) -> retake.engine.Sound {
+    let e = start(t, t.gate.to_f32(), VOICE_GAIN)
+    sing(mut e, sung(t), Take { g: 0.40, shift: 1.12, draw: true })
+    let src = e.snd.samples.clone()
+    let n = e.snd.frames()
+    for i in 0..n {
+        let u = i.to_f32() / n.to_f32()
+        for c in 0..2u64 { e.snd.samples[i * 2 + c] = src[(n - 1 - i) * 2 + c] * u * u }
+    }
+    finish(move e)
+}
+
+fn slide_from(t: retake.engine.Trigger) -> f32 { if t.from_hz > 0.0 { hz_midi(t.from_hz) } else { 0.0 } }
+
+/// The phonemes of the word in the name of the sound, at the pitch of the note.
+fn sung(t: retake.engine.Trigger) -> Vec<Seg> {
+    let s: Vec<Seg> = []
+    let m = hz_midi(t.frequency(261.63))
+    let w = t.sound.split("_")[0].clone()
+    let d = t.gate.to_f32()
+    if w == "all" { word(mut s, d, m, [], [AO], [L]) }
+    else if w == "we" { word(mut s, d, m, [WW], [IY], []) }
+    else if w == "know" { word(mut s, d, m, [N], [OA, OB], []) }
+    else if w == "is" { word(mut s, d, m, [], [IH], [Z]) }
+    else if w == "how" { word(mut s, d, m, [HH], [AA, UH], []) }
+    else if w == "low" { word(mut s, d, m, [L], [OA, OB], []) }
+    else if w == "can" { word(mut s, d, m, [KC, KR], [AE], [N]) }
+    else { word(mut s, d, m, [GC, GR], [OA, OB], []) }
+    s
+}
+
+/// Formants in Hz, then levels of voicing, breath and friction, and the friction's pitch.
+@derive(Copy)
+pub struct Phone { f1: f32, f2: f32, f3: f32, av: f32 = 1.0, ah: f32 = 0.0, af: f32 = 0.0, ff: f32 = 4000.0, len: f32 = 0.07, b1: f32 = 70.0 }
+
+pub const AO: u64 = 0
+pub const L: u64 = 1
+pub const WW: u64 = 2
+pub const IY: u64 = 3
+pub const N: u64 = 4
+pub const OA: u64 = 5
+pub const OB: u64 = 6
+pub const IH: u64 = 7
+pub const Z: u64 = 8
+pub const HH: u64 = 9
+pub const AA: u64 = 10
+pub const UH: u64 = 11
+pub const KC: u64 = 12
+pub const KR: u64 = 13
+pub const AE: u64 = 14
+pub const GC: u64 = 15
+pub const GR: u64 = 16
+pub const REST: u64 = 17
+
+const PH: [Phone; 18] = [
+    Phone { f1: 590.0, f2: 880.0, f3: 2540.0 }
+    Phone { f1: 330.0, f2: 1050.0, f3: 2800.0, av: 0.38, len: 0.100 }
+    Phone { f1: 290.0, f2: 640.0, f3: 2250.0, av: 0.35, len: 0.095 }
+    Phone { f1: 300.0, f2: 2350.0, f3: 3000.0 }
+    Phone { f1: 260.0, f2: 1500.0, f3: 2600.0, av: 0.30, len: 0.100, b1: 160.0 }
+    Phone { f1: 560.0, f2: 1020.0, f3: 2500.0 }
+    Phone { f1: 370.0, f2: 760.0, f3: 2400.0, av: 0.9 }
+    Phone { f1: 410.0, f2: 2050.0, f3: 2650.0 }
+    Phone { f1: 280.0, f2: 1700.0, f3: 2600.0, av: 0.5, af: 0.11, ff: 6200.0, len: 0.10 }
+    Phone { f1: 700.0, f2: 1250.0, f3: 2550.0, av: 0.0, ah: 0.8, len: 0.09, b1: 220.0 }
+    Phone { f1: 790.0, f2: 1300.0, f3: 2550.0 }
+    Phone { f1: 430.0, f2: 880.0, f3: 2400.0, av: 0.9 }
+    Phone { f1: 300.0, f2: 1900.0, f3: 2500.0, av: 0.0, len: 0.060 }
+    Phone { f1: 500.0, f2: 1850.0, f3: 2500.0, av: 0.0, ah: 0.7, af: 0.45, ff: 2100.0, len: 0.055 }
+    Phone { f1: 700.0, f2: 1780.0, f3: 2550.0 }
+    Phone { f1: 230.0, f2: 1250.0, f3: 2300.0, av: 0.16, len: 0.055, b1: 150.0 }
+    Phone { f1: 320.0, f2: 1300.0, f3: 2300.0, av: 0.4, ah: 0.35, af: 0.75, ff: 1400.0, len: 0.030 }
+    Phone { f1: 400.0, f2: 1100.0, f3: 2500.0, av: 0.0, len: 0.05 }
+]
+
+@derive(Copy)
+pub struct Seg { t: f32, ph: u64, m: f32 }
+
+/// Adds one word of `len` seconds, consonants included.
+fn word(mut s: Vec<Seg>, len: f32, m: f32, on: [u64], v: [u64], coda: [u64]) {
+    let x: f32 = 0.0
+    for p in on {
+        s.push(Seg { t: x, ph: p, m })
+        x += PH[p].len
+    }
+    let t = x
+    let dur = std.f32.max(len - x, 0.06)
+    let tail: f32 = 0.0
+    for p in coda { tail += PH[p].len }
+    s.push(Seg { t, ph: v[0], m })
+    let end = t + dur - tail
+    if v.len() > 1 { s.push(Seg { t: std.f32.max(t + (dur - tail) * 0.45, end - 0.22), ph: v[1], m }) }
+    x = end
+    for p in coda {
+        s.push(Seg { t: x, ph: p, m })
+        x += PH[p].len
+    }
+    s.push(Seg { t: t + dur, ph: REST, m })
+}
+
+@derive(Copy)
+pub struct Take { shift: f32 = 1.0, tune: f32 = 0.0, late: f32 = 0.0, pan: f32 = 0.0, g: f32 = 0.5, breath: f32 = 0.05, from: f32 = 0.0, draw: bool = false, dirt: f32 = 0.55, vib: f32 = 0.25, robot: f32 = 0.0 }
+
+@derive(Copy)
+struct Reso { a: f32 = 0.0, b: f32 = 0.0, c: f32 = 0.0, y1: f32 = 0.0, y2: f32 = 0.0 }
+@inline
+fn Reso.set(mut r: Reso, f: f32, bw: f32) {
+    r.c = -std.f32.exp(-TAU * bw / SR)
+    r.b = 2.0 * std.f32.exp(-3.14159265 * bw / SR) * std.f32.cos(TAU * std.f32.min(f, 20000.0) / SR)
+    r.a = 1.0 - r.b - r.c
+}
+@inline
+fn Reso.tick(mut r: Reso, x: f32) -> f32 {
+    let y = r.a * x + r.b * r.y1 + r.c * r.y2
+    r.y2 = r.y1
+    r.y1 = y
+    y
+}
+
+fn sing(mut e: Eng, s: Vec<Seg>, k: Take) {
+    if s.len() == 0 { return }
+    let t0: f32 = 0.0
+    let i0 = at(k.late)
+    let n = at(s[s.len() - 1].t - t0 + 0.12)
+    let out: Vec<f32> = Vec.filled<f32>(n, 0.0)
+    let r: [Reso; 5] = [Reso {}; 5]
+    let fr = Svf {}
+    let hp = Svf {}
+    let ghp = svg(130.0)
+    let air = Svf {}
+    let gair = svg(3000.0)
+    let was: f32 = 0.0
+    let gf: f32 = 0.1
+    let f1: f32 = 400.0
+    let f2: f32 = 1100.0
+    let f3: f32 = 2500.0
+    let b1: f32 = 80.0
+    let av: f32 = 0.0
+    let ah: f32 = 0.0
+    let af: f32 = 0.0
+    // With a glide the note starts on the pitch before it and leans into its own.
+    let m = if k.from > 0.0 { k.from } else { s[0].m }
+    let p: f32 = 0.0
+    let dt: f32 = 0.003
+    let j: u64 = 0
+    let since: f32 = 0.0
+    let wob: f32 = 0.0
+    let shim: f32 = 1.0
+    for i in 0..n {
+        let x = t0 + i.to_f32() / SR
+        while j + 1 < s.len() && s[j + 1].t <= x {
+            if s[j + 1].m != s[j].m || s[j].ph == REST { since = 0.0 }
+            j += 1
+        }
+        let q = PH[if x < s[0].t { REST } else { s[j].ph }]
+        if i % 16 == 0 {
+            // Consonants snap, vowels slide.
+            let slow = s[j].ph == OB || s[j].ph == UH
+            let c: f32 = 1.0 - std.f32.exp(-16.0 / SR / (if slow { 0.055 } else { 0.015 }))
+            f1 += (q.f1 - f1) * c
+            f2 += (q.f2 - f2) * c
+            f3 += (q.f3 - f3) * c
+            b1 += (q.b1 - b1) * c
+            // Pitch leans into each note, then vibrato arrives late, as singers do it.
+            m += (s[j].m - m) * (1.0 - std.f32.exp(-16.0 / SR / 0.028)) * (if k.robot > 0.5 { 9.0 } else { 1.0 })
+            since += 16.0 / SR
+            wob += (rnd(mut e.seed) * 0.09 - wob) * 0.03
+            let vb = k.vib * std.f32.clamp((since - 0.22) * 4.0, 0.0, 1.0) * std.f32.sin(TAU * 5.4 * x + k.pan)
+            dt = mtof(m + k.tune + (vb + wob) * (1.0 - k.robot)) / SR
+            let f0 = dt * SR
+            // Trained voices keep the first formant above the pitch.
+            r[0].set(std.f32.max(f1 * k.shift, f0 * 1.05), b1 + 0.08 * f0)
+            r[1].set(f2 * k.shift, 95.0)
+            r[2].set(f3 * k.shift, 130.0)
+            r[3].set(3550.0 * k.shift, 200.0)
+            r[4].set(4600.0 * k.shift, 280.0)
+            gf = svg(q.ff * std.f32.sqrt(k.shift))
+        }
+        if k.draw {
+            show(mut e, "pitch", "Hz", i, dt * SR)
+            show(mut e, "level", "", i, std.f32.max(av, std.f32.max(ah, af)) * k.g * 1.8 * std.f32.min(e.vel, 1.0))
+            show(mut e, "formant 1", "Hz", i, f1 * k.shift)
+            show(mut e, "formant 2", "Hz", i, f2 * k.shift)
+            show(mut e, "breath", "", i, std.f32.max(ah, af))
+        }
+        let ca: f32 = 0.0035
+        av += (q.av - av) * ca
+        ah += (q.ah * CONSONANT - ah) * ca
+        af += (q.af * CONSONANT - af) * 0.007
+        p += dt
+        if p >= 1.0 {
+            p -= 1.0
+            shim = 1.0 + rnd(mut e.seed) * 0.05
+        }
+        // Derivative of the glottal flow: opens slowly, shuts hard.
+        let oq: f32 = 0.62
+        let gl: f32 = if p < oq { let u = p / oq; 2.0 * u - 3.0 * u * u } else { 0.0 }
+        // Round off the closure a little to keep the top end from aliasing.
+        if p >= oq && p < oq + dt * 2.0 { gl = -1.0 + (p - oq) / (dt * 2.0) }
+        let nz = rnd(mut e.seed)
+        let src = gl * av * shim + nz * (ah * 0.30 + k.breath * av * (if p < oq { 1.0 } else { 0.35 }))
+        let y = src
+        for z in 0..5u64 { y = r[z].tick(y) }
+        fr.tick(nz, gf, 0.45)
+        y = y * 0.5 + fr.bp * af * 0.35
+        hp.tick(y, ghp, 1.4)
+        // Lips radiate the highs; then a presence lift, as any vocal chain would add.
+        let rad = hp.hp - 0.80 * was
+        was = hp.hp
+        air.tick(rad, gair, 1.0)
+        out[i] = rad + air.bp * 0.9 + air.hp * 0.8
+    }
+    // Set every take to the same level, then squeeze it.
+    let sum: f32 = 0.0
+    let cnt: f32 = 1.0
+    for v in out { if std.f32.abs(v) > 0.001 { sum += v * v; cnt += 1.0 } }
+    let nrm = 0.30 / std.f32.sqrt(sum / cnt + 0.0000001)
+    let gl = std.f32.cos((k.pan + 1.0) * 0.785398)
+    let gr = std.f32.sin((k.pan + 1.0) * 0.785398)
+    let env: f32 = 0.0
+    for i in 0..n {
+        let v = out[i] * nrm
+        env += (std.f32.abs(v) - env) * (if std.f32.abs(v) > env { 0.01 } else { 0.0004 })
+        v *= 1.0 / (0.35 + 1.6 * env)
+        v = sat(v * k.dirt) / std.f32.sqrt(k.dirt) * k.g
+        e.put(i0 + i, v * gl, v * gr)
+    }
+}

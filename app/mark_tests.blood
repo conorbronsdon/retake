@@ -1,0 +1,221 @@
+namespace retake.app
+
+priv fn marked(id: u64, state: retake.song.MarkState, lanes: Vec<str>, a: f64, b: f64) -> retake.song.Mark {
+    retake.song.Mark {
+        id, state, take: 1, lanes: [x.clone() for x in lanes], words: "mark ${id}",
+        range: retake.song.MarkRange { from: "1.1.1", to: "2.1.1", seconds: [retake.song.Seconds { s: a }, retake.song.Seconds { s: b }] },
+        measured: Map.new(), question: .None, reply: .None, summary: .None,
+    }
+}
+
+/// Bass and kick, 4 s. The bass has one note from 1.0 to 1.5 s.
+priv fn with_marks(move marks: Vec<retake.song.Mark>) -> State {
+    let s = new_state("/tmp/none")
+    let blocks: Vec<Vec<Block>> = [[Block { start: 1.0, len: 0.5, sound: "sub", source: "song.json:1", at: "1.3.1" }], []]
+    let view = TakeView {
+        take: 1, gen: 1, slot: 0, song_name: "Tiny", lane_ids: ["bass", "kick"], lane_names: ["Bass", "Kick"],
+        blocks, peaks: [0.5, 0.5], frames: 192000, tempo: 120.0, beats_per_bar: 4,
+        sections: [SectionView { name: "a", start: 0.0, end: 4.0 }], lufs: -12.0,
+    }
+    apply_event(mut s, .Takes { cur: .Some(view), offer: .None, viewing: 0 })
+    apply_event(mut s, .Marks { marks })
+    s.out = []
+    s
+}
+
+priv fn frame(mut w: ui.Scene<Msg>, mut sh: ui.FakeShell, s: State) {
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+test "a mark keeps its box in its lanes, in each state but undone" {
+    let s = with_marks([marked(1, .Kept, ["bass"], 1.0, 2.0), marked(2, .Rejected, ["bass"], 1.0, 2.0), marked(3, .Working, ["bass", "kick"], 0.0, 1.0), marked(4, .Kept, [], 3.0, 4.0)])
+    let w = layout_of(s).time_w
+    let boxes = mark_boxes(s, w)
+    assert boxes.len() == 4 && boxes[0].mark == 0 && boxes[0].lane == .Some(0)
+    assert (boxes[0].x0 - w * 0.25).abs() < 0.5 && (boxes[0].x1 - w * 0.5).abs() < 0.5
+    assert boxes[1].mark == 2 && boxes[2].lane == .Some(1) && boxes[3].lane is .None && boxes[3].h > boxes[0].h
+    // One badge for each mark, inside its box and off the edge that trims.
+    let list = badges(s, w)
+    assert list.len() == 3 && list[0].x > boxes[0].x0 && list[0].x + BADGE <= boxes[0].x1 - 6.0
+    s.show_rejected = true
+    assert mark_boxes(s, w).len() == 5
+    // Zoomed to another place, nothing shows.
+    s.show_rejected = false
+    s.span = Span { t0: 2.2, dur: 0.5 }
+    assert mark_boxes(s, w).is_empty()
+}
+
+test "badges at one place stand side by side" {
+    let s = with_marks([marked(1, .Kept, ["bass"], 1.0, 2.0), marked(2, .Kept, ["bass"], 1.0, 2.0), marked(3, .Kept, ["bass"], 1.0, 2.0)])
+    let list = badges(s, layout_of(s).time_w)
+    assert list.len() == 3
+    for i in 0..3u64 { for k in 0..i { assert (list[i].x - list[k].x).abs() >= BADGE } }
+}
+
+test "a badge opens the card; the rest of the box still selects" {
+    let s = with_marks([marked(7, .Kept, ["bass"], 0.0, 4.0)])
+    let w = layout_of(s).time_w
+    let b = badges(s, w)[0]
+    update(mut s, Msg.Timeline { p: .Move { x: b.x + 8.0, y: b.y + 8.0, w } })
+    assert s.cursor == .Pointer && s.hover_mark == .Some(7) && s.reveal == .Some(7)
+    update(mut s, Msg.Timeline { p: .Down { x: b.x + 8.0, y: b.y + 8.0, w } })
+    update(mut s, Msg.Timeline { p: .Up { x: b.x + 8.0, w } })
+    assert s.open_mark == .Some(7) && s.select is .None
+    drag_lane(mut s, 0, 2.0, 3.0)
+    assert s.select is .Some(sel) && sel.start > 1.9 && sel.end > 2.9
+    // Shift selects from the badge too.
+    s.open_mark = .None
+    update(mut s, Msg.TimelineKeys { p: .Down { x: b.x + 8.0, y: b.y + 8.0, w }, shift: true, cmd: false })
+    assert s.open_mark is .None && s.drag.is_some()
+}
+
+test "the pointer finds the narrow mark first, and leaves it" {
+    let s = with_marks([marked(1, .Kept, ["bass"], 1.0, 2.0), marked(2, .Kept, [], 0.0, 4.0)])
+    let w = layout_of(s).time_w
+    let y = lane_top(layout_of(s), strip_heights(s), 0) + 40.0
+    update(mut s, Msg.Timeline { p: .Move { x: w * 0.3, y, w } })
+    assert s.hover_mark == .Some(1)
+    update(mut s, Msg.Timeline { p: .Move { x: w * 0.7, y, w } })
+    assert s.hover_mark == .Some(2)
+    update(mut s, Msg.Timeline { p: .Leave })
+    assert s.hover_mark is .None && s.reveal is .None
+}
+
+test "only a mark in work moves, and less motion holds it still" {
+    let waiting = marked(1, .Working, ["bass"], 1.0, 2.0)
+    let busy = marked(2, .Working, ["kick"], 1.0, 2.0)
+    busy.claimed = true
+    let s = with_marks([waiting, busy, marked(3, .Kept, ["bass"], 0.0, 1.0)])
+    let w = layout_of(s).time_w
+    let list = work_boxes(s, w)
+    assert list.len() == 1 && list[0].mark == 1
+    let p = palette(true)
+    let wide = list[0].x1 - list[0].x0
+    let lowest: f32 = 1.0
+    let highest: f32 = 0.0
+    for i in 0..40u64 {
+        let (glow, run) = work_light(p, list[0], i.to_f32() * 0.1, false)
+        lowest = std.f32.min(lowest, glow.fill.a)
+        highest = std.f32.max(highest, glow.fill.a)
+        assert run.rect is .Some(r) && r.x >= 0.0 && r.x + r.w <= wide + 0.01
+    }
+    assert highest - lowest > 0.08
+    let (a, a2) = work_light(p, list[0], 0.3, true)
+    let (b, b2) = work_light(p, list[0], 1.1, true)
+    assert a.fill.a == b.fill.a && a2.rect is .Some(q) && b2.rect is .Some(r) && q.x == r.x && q.w == r.w
+    // The live values: playhead, two meters, two for the mark.
+    let out: [ui.LiveBox; 33] = [ui.LiveBox { fill: ui.Color.clear() }; 33]
+    assert live_values(s, p, retake.mixer.Controls.new(), mut out) == 5
+}
+
+test "notes of a done clip get an outline only while the person looks at it" {
+    let s = with_curve([marked(1, .Kept, ["bass"], 0.0, 4.0), marked(2, .Working, ["bass"], 0.0, 4.0)], false)
+    assert noted(s, .None, 0).len() == 1 && noted(s, .Some(1), 0).len() == 2 && noted(s, .Some(1), 1).is_empty()
+}
+
+test "the pointer on a mark scrolls its card into view, and a card lights its mark" {
+    let many: Vec<retake.song.Mark> = [marked(i, .Kept, ["bass"], 1.0, 2.0) for i in 1..41u64]
+    many.push(marked(41, .Kept, ["kick"], 0.0, 1.0))
+    let s = with_marks(many)
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    frame(mut w, mut sh, s)
+    let .Some(list) = w.rect_of(card_list_id(true)) else { assert false
+        return }
+    // The oldest card stands last.
+    let .Some(before) = w.rect_of(card_id(true, 1)) else { assert false
+        return }
+    assert before.y > list.y + list.h
+    assert show_card(mut w, s, 1)
+    for _ in 0..3u64 { frame(mut w, mut sh, s) }
+    let .Some(r) = w.rect_of(card_id(true, 1)) else { assert false
+        return }
+    assert r.y >= list.y - 1.0 && r.y + r.h <= list.y + list.h + 1.0
+    assert !show_card(mut w, s, 1)
+    assert show_card(mut w, s, 41)
+    for _ in 0..3u64 { frame(mut w, mut sh, s) }
+    let .Some(top) = w.rect_of(card_id(true, 41)) else { assert false
+        return }
+    assert top.y >= list.y - 1.0 && top.y < list.y + list.h
+    // The real pointer over the box of mark 41 in the kick lane.
+    let lay = layout_of(s)
+    let y = 48.0 + lane_top(lay, strip_heights(s), 1) + 40.0
+    w.input_with(mut s, ui.Input.Move { x: lay.time_x + lay.time_w * 0.1, y }, draw, on)
+    assert s.hover_mark == .Some(41)
+    // The pointer over the card.
+    w.input_with(mut s, ui.Input.Move { x: top.x + 100.0, y: top.y + 12.0 }, draw, on)
+    assert s.hover_mark is .None && w.hovered() != ui.Id.none()
+}
+
+priv fn two_lines(lo: f32, hi: f32) -> Vec<CurveLine> {
+    [CurveLine { name: "cutoff", source: "", t: [0.0, 0.4], v: [lo, hi] }, CurveLine { name: "level", source: "", t: [0.0, 0.4], v: [1.0, 1.0] }]
+}
+
+/// Bass with two notes in one clip and a curve; the strip is open if `open`.
+priv fn with_curve(move marks: Vec<retake.song.Mark>, open: bool) -> State {
+    let s = with_marks(marks)
+    if s.cur is .Some(t) {
+        let next = t.clone()
+        next.blocks[0] = [
+            Block { start: 0.5, len: 0.4, sound: "sub", source: "", at: "1.2.1", lines: two_lines(100.0, 800.0) },
+            Block { start: 2.5, len: 0.4, sound: "sub", source: "", at: "2.2.1", lines: two_lines(200.0, 900.0) },
+        ]
+        let units: Map<str, str> = Map.new()
+        next.info = [lane_info(next.blocks[0], units), lane_info(next.blocks[1], units)]
+        next.clips = [[ClipView { start: 0.0, end: 4.0, pattern: "p", bar: 1, bars: 2, skip: 0, loop_bars: 2 }], []]
+        s.cur = .Some(next)
+    }
+    s.open = [open, false]
+    s
+}
+
+test "the box stands around the marked notes, or around the clip if the mark holds all of it" {
+    let s = with_curve([marked(1, .Kept, ["bass"], 2.0, 3.4), marked(2, .Kept, ["bass"], 0.0, 4.0), marked(3, .Kept, ["bass"], 1.2, 2.0)], false)
+    let w = layout_of(s).time_w
+    let .Some(t) = s.cur else { assert false
+        return }
+    let boxes = mark_boxes(s, w)
+    let r = note_rect(t.blocks[0], 1, t.info[0], shown_span(s), w, layout_of(s).row_h)
+    let top = lane_top(layout_of(s), strip_heights(s), 0)
+    assert boxes[0].hug && (boxes[0].x0 - r.x0 + 4.0).abs() < 0.1 && (boxes[0].x1 - r.x1 - 4.0).abs() < 0.1
+    assert boxes[0].y <= top + r.top && boxes[0].y + boxes[0].h >= top + r.bottom && boxes[0].h < layout_of(s).row_h
+    assert !boxes[1].hug && boxes[1].h == layout_of(s).row_h - 1.0
+    // No note in the range: the time itself.
+    assert !boxes[2].hug
+    // The marked note has an outline after the change too. A done clip has none.
+    assert noted(s, .None, 0).len() == 2
+}
+
+test "a mark on a parameter stands on its curve while the lane is open" {
+    let m = marked(1, .Kept, ["bass"], 0.5, 0.9)
+    m.param = .Some(retake.song.MarkParam { name: "cutoff", low: .Some(200.0), high: .Some(600.0) })
+    let s = with_curve([m], true)
+    let lay = layout_of(s)
+    let .Some(t) = s.cur else { assert false
+        return }
+    let k: u64 = 0
+    for i in 0..t.info[0].params.len() { if t.info[0].params[i].name == "cutoff" { k = i } }
+    let .Some(row) = curve_top(s, 0, k) else { assert false
+        return }
+    let b = mark_boxes(s, lay.time_w)[0]
+    assert b.curve == .Some(k) && b.y >= row && b.y + b.h <= row + 44.0 && b.h < 40.0
+    assert curve_marks(s, 0, k).len() == 1 && noted(s, .None, 0).is_empty()
+    // The orange part of the curve is only the marked time.
+    let span = shown_span(s)
+    let part = curve_row(t.blocks[0], t.info[0].params[k], span, lay.time_w, palette(true).accent, .Some((0.6, 0.7)))
+    let all = curve_row(t.blocks[0], t.info[0].params[k], span, lay.time_w, palette(true).accent)
+    assert !part.is_empty() && part.len() < all.len()
+    // The pointer on the curve finds the mark, and its badge opens the card.
+    update(mut s, Msg.CurveMove { lane: 0, param: k, x: (b.x0 + b.x1) * 0.5, y: b.y - row + b.h * 0.5 })
+    assert s.hover_mark == .Some(1)
+    let g = badges(s, lay.time_w)[0]
+    update(mut s, Msg.CurveDown { lane: 0, param: k, x: g.x + 8.0, y: g.y + 8.0 - row })
+    assert s.open_mark == .Some(1) && s.curve_drag is .None
+    update(mut s, Msg.CurveLeave)
+    assert s.hover_mark is .None
+    // Closed: the mark stands on the notes.
+    s.open = [false, false]
+    assert mark_boxes(s, lay.time_w)[0].curve is .None && noted(s, .None, 0).len() == 1
+}

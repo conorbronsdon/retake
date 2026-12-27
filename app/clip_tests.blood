@@ -1,0 +1,178 @@
+namespace retake.app
+
+// 120 BPM, eight bars of 2 s. Bass: "p" (2 bars) at bars 1 to 4, "q" (2 bars) at bar 5.
+// Kick: "k" (1 bar) at bars 1 to 8.
+
+priv fn clip_view(pattern: str, bar: u64, bars: u64, loop_bars: u64) -> ClipView {
+    let start = (bar - 1).to_f32() * 2.0
+    ClipView { start, end: start + bars.to_f32() * 2.0, pattern: pattern.clone(), bar, bars, skip: 0, loop_bars }
+}
+
+priv fn note_info(pattern: str, lane: str, at: str, total: f32) -> NoteInfo {
+    NoteInfo {
+        pattern: pattern.clone(), lane: lane.clone(), sound: lane.clone(), swing: 0.0, total,
+        value: retake.song.Note { at: at.clone(), len: 4.0, sound: .None, pitch: .None, level: .None, from: .None, vowel: .None, shift: .None },
+    }
+}
+
+priv fn hit_block(bar: u64, lane: str, index: u64) -> Block {
+    Block { start: (bar - 1).to_f32() * 2.0 + 0.5, len: 0.5, sound: lane.clone(), source: "", at: "${bar}.2.1", note: index }
+}
+
+priv fn with_clips() -> State {
+    let s = new_state("/tmp/none")
+    let blocks: Vec<Vec<Block>> = [
+        [hit_block(1, "bass", 0), hit_block(2, "bass", 1), hit_block(3, "bass", 0), hit_block(4, "bass", 1), hit_block(5, "bass", 2)],
+        [hit_block(b, "kick", 3) for b in 1..9u64],
+    ]
+    let units: Map<str, str> = Map.new()
+    let info: Vec<LaneInfo> = [lane_info(blocks[0], units), lane_info(blocks[1], units)]
+    let view = TakeView {
+        take: 1, gen: 1, slot: 0, song_name: "Tiny", lane_ids: ["bass", "kick"], lane_names: ["Bass", "Kick"],
+        blocks, peaks: [0.5, 0.5], frames: 768000, tempo: 120.0, beats_per_bar: 4,
+        sections: [SectionView { name: "a", start: 0.0, end: 16.0 }], lufs: -12.0, info,
+        clips: [[clip_view("p", 1, 4, 2), clip_view("q", 5, 2, 2)], [clip_view("k", 1, 8, 1)]],
+        notes: [note_info("p", "bass", "1.2.1", 32.0), note_info("p", "bass", "2.2.1", 32.0), note_info("q", "bass", "1.2.1", 32.0), note_info("k", "kick", "1.2.1", 16.0)],
+    }
+    apply_event(mut s, .Takes { cur: .Some(view), offer: .None, viewing: 0 })
+    s.out = []
+    s
+}
+
+priv fn head_y(s: State, lane: u64) -> f32 { lane_top(layout_of(s), strip_heights(s), lane) + 6.0 }
+priv fn body_y(s: State, lane: u64) -> f32 { lane_top(layout_of(s), strip_heights(s), lane) + head_h(layout_of(s).row_h) + 5.0 }
+priv fn at_time(s: State, t: f32) -> f32 { shown_span(s).x(t, layout_of(s).time_w) }
+
+priv fn pull(mut s: State, y: f32, from: f32, to: f32, shift: bool = false) {
+    let w = layout_of(s).time_w
+    update(mut s, Msg.TimelineKeys { p: .Down { x: from, y, w }, shift, cmd: false })
+    update(mut s, Msg.TimelineKeys { p: .Move { x: to, y, w }, shift, cmd: false })
+    update(mut s, Msg.TimelineKeys { p: .Up { x: to, w }, shift, cmd: false })
+}
+
+priv fn clip_lines(s: State, lane: u64) -> str {
+    let .Some(t) = s.cur else { return "" }
+    let list = shown_clips(s, t, lane) ?? t.clips[lane].clone()
+    std.text.join(["${c.pattern}@${c.bar}+${c.skip}x${c.bars}" for c in list], " ")
+}
+
+priv fn sounds_at(s: State, lane: u64) -> str {
+    let .Some(t) = s.cur else { return "" }
+    let list = shown_blocks(s, t, lane) ?? [block_copy(b) for b in t.blocks[lane]]
+    std.text.join(["${b.note}@${b.at}" for b in list], " ")
+}
+
+priv fn sent(s: State) -> u64 {
+    let n: u64 = 0
+    for a in s.out { if a is .Io { cmd } && cmd is .Clips { hand } { n += 1 } }
+    n
+}
+
+test "a drag on the name bar moves the clip by whole bars and cuts what is under it" {
+    let s = with_clips()
+    // "q" from bar 5 to bar 4: it covers bar 4 of "p".
+    pull(mut s, head_y(s, 0), at_time(s, 9.0), at_time(s, 7.2))
+    assert clip_lines(s, 0) == "p@1+0x3 q@4+0x2" && clip_lines(s, 1) == "k@1+0x8"
+    assert sounds_at(s, 0) == "0@1.2.1 1@2.2.1 0@3.2.1 2@4.2.1"
+    assert sent(s) == 1 && s.undo.len() == 1 && s.field is .None && s.note_drag is .None
+    assert s.select is .Some(sel) && sel.start == 6.0 && sel.end == 10.0 && sel.lane == .Some(0)
+    update(mut s, Msg.Undo)
+    assert clip_lines(s, 0) == "p@1+0x4 q@5+0x2" && sent(s) == 2 && s.undo.is_empty()
+    assert sounds_at(s, 0) == "0@1.2.1 1@2.2.1 0@3.2.1 1@4.2.1 2@5.2.1"
+    hand_done(mut s, 2, "")
+    assert s.clip_pending.is_empty()
+}
+
+test "a clip in the middle of another one splits it, and a clip stays inside the song" {
+    let s = with_clips()
+    pull(mut s, head_y(s, 0), at_time(s, 9.0), at_time(s, 3.0))
+    assert clip_lines(s, 0) == "p@1+0x1 q@2+0x2 p@4+1x1"
+    assert sounds_at(s, 0) == "0@1.2.1 2@2.2.1 1@4.2.1"
+    let far = with_clips()
+    pull(mut far, head_y(far, 0), at_time(far, 9.0), at_time(far, 90.0))
+    assert clip_lines(far, 0) == "p@1+0x4 q@7+0x2"
+    pull(mut far, head_y(far, 0), at_time(far, 13.0), at_time(far, 0.0 - 90.0))
+    assert clip_lines(far, 0) == "q@1+0x2 p@3+0x2"
+}
+
+test "the edges trim the clip, on the name bar and below it" {
+    let s = with_clips()
+    pull(mut s, body_y(s, 0), at_time(s, 8.0) - 3.0, at_time(s, 6.1))
+    assert clip_lines(s, 0) == "p@1+0x3 q@5+0x2" && sounds_at(s, 0) == "0@1.2.1 1@2.2.1 0@3.2.1 2@5.2.1"
+    // The start: the first bar of the pattern goes away, and it comes back.
+    pull(mut s, head_y(s, 0), at_time(s, 0.0) + 3.0, at_time(s, 2.1))
+    assert clip_lines(s, 0) == "p@2+1x2 q@5+0x2" && sounds_at(s, 0) == "1@2.2.1 0@3.2.1 2@5.2.1"
+    pull(mut s, head_y(s, 0), at_time(s, 2.0) + 3.0, at_time(s, 0.0 - 9.0))
+    assert clip_lines(s, 0) == "p@1+0x3 q@5+0x2"
+    // Longer than it was: the pattern repeats, up to the end of the song.
+    pull(mut s, head_y(s, 0), at_time(s, 12.0) - 3.0, at_time(s, 40.0))
+    assert clip_lines(s, 0) == "p@1+0x3 q@5+0x4" && sounds_at(s, 0) == "0@1.2.1 1@2.2.1 0@3.2.1 2@5.2.1 2@7.2.1"
+    // Never shorter than one bar.
+    pull(mut s, head_y(s, 0), at_time(s, 16.0) - 3.0, at_time(s, 0.0))
+    assert clip_lines(s, 0) == "p@1+0x3 q@5+0x1" && sent(s) == 5
+}
+
+test "below the name bar a drag selects, and a click on the name bar selects the clip" {
+    let s = with_clips()
+    pull(mut s, body_y(s, 1), at_time(s, 3.1), at_time(s, 5.0))
+    assert sent(s) == 0 && s.select is .Some(sel) && (sel.start - 3.1).abs() < 0.05 && (sel.end - 5.0).abs() < 0.05
+    // Shift selects everywhere.
+    pull(mut s, head_y(s, 0), at_time(s, 9.0), at_time(s, 5.0), true)
+    assert sent(s) == 0 && s.select is .Some(r) && (r.start - 5.0).abs() < 0.05
+    pull(mut s, head_y(s, 0), at_time(s, 9.0), at_time(s, 9.0))
+    assert sent(s) == 0 && s.select is .Some(c) && c.start == 8.0 && c.end == 12.0 && c.lane == .Some(0) && s.undo.is_empty()
+    tap(mut s)
+    assert s.field is .Some(f) && f.sel.start == 8.0
+}
+
+priv fn tap(mut s: State) {
+    update(mut s, Msg.MarkDown)
+    update(mut s, Msg.MarkUp { held_ns: 100000000 })
+}
+
+test "all clips inside the selected range move together" {
+    let s = with_clips()
+    if s.cur is .Some(t) {
+        let next = t.clone()
+        next.clips[1] = [clip_view("k", 5, 2, 1)]
+        s.cur = .Some(next)
+    }
+    s.select = .Some(Select { start: 7.9, end: 12.1, lane: .None })
+    pull(mut s, head_y(s, 0), at_time(s, 9.0), at_time(s, 11.0))
+    assert clip_lines(s, 0) == "p@1+0x4 q@6+0x2" && clip_lines(s, 1) == "k@6+0x2" && sent(s) == 1 && s.undo.len() == 1
+    assert s.select is .Some(sel) && (sel.start - 9.9).abs() < 0.01 && sel.lane is .None
+}
+
+test "Esc and a new take put a dragged clip back" {
+    let s = with_clips()
+    let w = layout_of(s).time_w
+    let y = head_y(s, 0)
+    update(mut s, Msg.Timeline { p: .Down { x: at_time(s, 9.0), y, w } })
+    update(mut s, Msg.Timeline { p: .Move { x: at_time(s, 5.0), y, w } })
+    assert clip_lines(s, 0) == "p@1+0x2 q@3+0x2" && s.grab == .Closed
+    if s.clip_drag is .Some(d) { assert clip_drag_words(d) == "bar 5 to 3. Cuts 1 clip." }
+    update(mut s, Msg.Close)
+    assert clip_lines(s, 0) == "p@1+0x4 q@5+0x2" && sent(s) == 0 && s.select is .Some(sel) && sel.start == 8.0
+    update(mut s, Msg.Timeline { p: .Up { x: at_time(s, 5.0), w } })
+    assert sent(s) == 0
+}
+
+priv fn shape_is(s: State, x: f32, y: f32, cursor: ui.PointerCursor, grab: Grab) -> bool {
+    let (c, g) = note_cursor(s, x, y, layout_of(s).time_w)
+    c == cursor && g == grab
+}
+
+test "the pointer shape says what a press does" {
+    let s = with_clips()
+    assert shape_is(s, at_time(s, 9.0), head_y(s, 0), .Default, .Open)
+    assert shape_is(s, at_time(s, 8.0) + 2.0, head_y(s, 0), .ResizeEW, .None)
+    assert shape_is(s, at_time(s, 8.0) - 2.0, body_y(s, 0), .ResizeEW, .None)
+    assert shape_is(s, at_time(s, 9.9), body_y(s, 0), .Default, .Cross)
+    assert shape_is(s, at_time(s, 9.0), 100.0, .Default, .Cross)
+    assert shape_is(s, at_time(s, 9.0), 30.0, .Default, .None)
+}
+
+test "a selected clip does not take the first note of the next clip with it" {
+    assert !touches(9.9999, 0.5, 8.0, 10.0) && !touches(7.5, 0.5001, 8.0, 10.0)
+    assert touches(9.9, 0.5, 8.0, 10.0) && touches(7.5, 0.6, 8.0, 10.0)
+}

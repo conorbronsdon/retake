@@ -1,0 +1,1206 @@
+namespace retake.app
+
+// ---- a tiny song folder: two lanes, two bars at 120 BPM ----
+
+fn put(path: str, text: str) needs { std.sys.Fs } {
+    try { retake.song.atomic_write_text(path, text)? } catch { _ => {} }
+}
+
+fn render(dir: str, take: u64, gain: f32) needs { std.sys.Fs } {
+    let cache = retake.song.cache_dir(dir, take)
+    let frames: u64 = 192000
+    try {
+        std.sys.Fs.make_dir_all(cache)?
+        for id in lane_names_fixture() {
+            // A square wave: K-weighting removes a constant value.
+            let data: Vec<f32> = Vec.filled(frames * 2, gain)
+            for i in 0..frames * 2 { if (i / 96) % 2 == 1 { data[i] = -gain } }
+            retake.song.write_f32(std.path.join(cache, "${id}.f32"), data.view_of())?
+        }
+        put(std.path.join(cache, "events.json"), "{\"events\":[{\"id\":\"b1\",\"lane\":\"bass\",\"sound\":\"sub\",\"at\":\"1.3.1\",\"beat\":2.0,\"start_frame\":48000,\"end_frame\":72000,\"level\":0,\"source\":\"song.json:1\"}]}")
+        put(std.path.join(cache, "render.json"), "{\"engine_version\":\"0.1.0\",\"sample_rate\":48000,\"frames\":192000,\"lanes\":[{\"id\":\"bass\",\"name\":\"Bass\",\"file\":\"bass.f32\"},{\"id\":\"kick\",\"name\":\"Kick\",\"file\":\"kick.f32\"}]}")
+    } catch { _ => {} }
+}
+
+fn lane_names_fixture() -> Vec<str> { ["bass", "kick"] }
+
+fn song_fixture(dir: str) needs { std.sys.Fs } {
+    put(std.path.join(dir, "song.json"), "{\"format\":1,\"name\":\"Tiny\",\"engine_version\":\"0.1.0\",\"tempo\":120,\"beats_per_bar\":4,\"sections\":[{\"name\":\"a\",\"bars\":2}],\"lanes\":[{\"id\":\"bass\",\"name\":\"Bass\",\"sounds\":[\"sub\"]},{\"id\":\"kick\",\"name\":\"Kick\",\"sounds\":[\"kick\"]}],\"patterns\":[{\"name\":\"p\",\"lane\":\"bass\",\"bars\":1,\"notes\":[{\"at\":\"1.3.1\",\"len\":1,\"pitch\":\"F1\"}]}],\"arrangement\":[{\"pattern\":\"p\",\"bar\":1}]}")
+    render(dir, 1, 0.1)
+}
+
+/// Runs the real file task while `f` acts as the window, then stops it. Like a restart,
+/// each call starts from the files.
+fn session(dir: str, f: |mut State, std.sync.Channel<IoEvent>, std.sync.Channel<IoCmd>| -> ()) -> State
+    needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks }
+{
+    let cmds = std.sync.Channel<IoCmd>.new(0)
+    let events = std.sync.Channel<IoEvent>.new(0)
+    let sets = std.sync.Channel<SetMsg>.new(0)
+    let retired = std.sync.Channel<retake.mixer.LaneSet>.new(0)
+    let s = new_state(dir)
+    scope {
+        let files = fork { io_task(dir, cmds, events, sets, retired, false) }
+        settle(mut s, events, cmds, 900)
+        f(mut s, events, cmds)
+        settle(mut s, events, cmds, 2000)
+        let _ = cmds.try_send(.Quit)
+        std.tasks.Task.join_ok(move files)
+    }
+    std.sync.Channel.close_drain(move cmds) { move item => let _ = item }
+    std.sync.Channel.close_drain(move events) { move item => let _ = item }
+    std.sync.Channel.close_drain(move sets) { move item => let _ = item }
+    std.sync.Channel.close_drain(move retired) { move item => let _ = item }
+    s
+}
+
+fn temp() -> str needs { std.sys.Fs } {
+    let dir = "/tmp/retake-app-test-${std.perf.now_ns()}"
+    try { std.sys.Fs.make_dir_all(dir)? } catch { _ => {} }
+    dir
+}
+
+fn drop_dir(dir: str) needs { std.sys.Fs } { try { std.sys.Fs.remove_tree(dir)? } catch { _ => {} } }
+
+fn read(path: str) -> str needs { std.sys.Fs } {
+    try { retake.song.read_file_text(path)? } catch { _ => "" }
+}
+
+test "a held control does not change after a proposal for it, through the files" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = temp()
+        song_fixture(dir)
+        let held = session(dir) { s, events, cmds =>
+            update(mut s, Msg.Slide { lane: 0, control: .Level, ev: .Step { dir: -1, fine: false } })
+            settle(mut s, events, cmds, 300)
+            put(std.path.join(dir, "proposals.json"), "{\"master\":{},\"lanes\":{\"bass\":{\"level\":6.0,\"tone\":2.0}}}")
+        }
+        let level = held.mix.entry("bass", .Level)
+        assert level.value == -1.0 && level.held
+        assert level.suggested == .Some(6.0)
+        assert held.mix.value("bass", .Tone) == 2.0
+        assert !retake.song.file_exists(std.path.join(dir, "proposals.json"))
+        assert !retake.song.file_exists(std.path.join(dir, "proposals.taking"))
+        // A restart reads the same values from mixer.json.
+        let again = session(dir) { s, events, cmds => }
+        let after = again.mix.entry("bass", .Level)
+        assert after.value == -1.0 && after.held && after.suggested == .Some(6.0)
+        drop_dir(dir)
+    }
+}
+
+test "holding M makes a mark from 1.5 s before the press, and it survives a restart" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = temp()
+        song_fixture(dir)
+        let _ = session(dir) { s, events, cmds =>
+            s.pos = 2.0
+            update(mut s, Msg.MarkDown)
+            s.pos = 3.0
+            update(mut s, Msg.MarkUp { held_ns: 1000000000 })
+            update(mut s, Msg.Words { text: "too long" })
+            update(mut s, Msg.SendMark)
+        }
+        // Half-written files from a kill do not break the next start.
+        put(std.path.join(dir, "marks/002.json.tmp"), "{\"id\":2,")
+        put(std.path.join(dir, ".mixer.json.tmp"), "{\"mas")
+        let next = session(dir) { s, events, cmds => }
+        assert next.marks.len() == 1
+        let m = next.marks[0]
+        assert m.words == "too long" && m.state == .Working && !m.claimed
+        assert m.range.seconds[0].s == 0.5 && m.range.seconds[1].s == 3.0
+        assert m.events.len() == 1 && m.events[0].source == "song.json:1"
+        drop_dir(dir)
+    }
+}
+
+test "Esc leaves no mark file" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = temp()
+        song_fixture(dir)
+        let done = session(dir) { s, events, cmds =>
+            open_field(mut s, Select { start: 0.5, end: 1.5, lane: .Some(0) })
+            settle(mut s, events, cmds, 300)
+            update(mut s, Msg.DiscardMark)
+        }
+        assert done.marks.is_empty()
+        assert !retake.song.file_exists(retake.song.mark_path(dir, 1))
+        drop_dir(dir)
+    }
+}
+
+fn offer_fixture(dir: str, rendered: bool) needs { std.sys.Fs } {
+    offer_with(dir, rendered, "Tiny")
+}
+
+/// `name` is the song name in the offered take: the agent's change to song.json.
+fn offer_with(dir: str, rendered: bool, name: str) needs { std.sys.Fs } {
+    song_fixture(dir)
+    try {
+        let _ = retake.song.ensure_first_take(dir)?
+        let song = std.path.join(dir, "song.json")
+        put(song, read(song).replace("Tiny", name))
+        let info = retake.song.snapshot_take(dir, "offer", .Some(1))?
+        if rendered { render(dir, info.number, 0.05) }
+    } catch { _ => {} }
+    put(std.path.join(dir, "marks/001.json"), "{\"id\":1,\"state\":\"ready\",\"take\":1,\"range\":{\"from\":\"1.1.1\",\"to\":\"1.3.1\",\"seconds\":[0,1]},\"words\":\"x\",\"offered_take\":2}")
+}
+
+test "a take without a render never replaces the one that plays" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = temp()
+        offer_fixture(dir, false)
+        let s = session(dir) { s, events, cmds => update(mut s, Msg.ToggleB) }
+        assert s.offer is .None && !s.b_on
+        assert heard(s) == .Some(1)
+        assert read(std.path.join(dir, "takes/current")).trim() == "1"
+        drop_dir(dir)
+    }
+}
+
+/// The agent offers take 2 while the window plays take 1 and the person types a mark.
+/// `f` runs after the window moved to the new take.
+fn patched(dir: str, f: |mut State| -> ()) -> State needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    song_fixture(dir)
+    try {
+        let _ = retake.song.ensure_first_take(dir)?
+    } catch { _ => {} }
+    put(std.path.join(dir, "marks/001.json"), "{\"id\":1,\"state\":\"working\",\"claimed\":true,\"take\":1,\"range\":{\"from\":\"1.1.1\",\"to\":\"1.3.1\",\"seconds\":[0,1]},\"words\":\"x\"}")
+    session(dir) { s, events, cmds =>
+        update(mut s, Msg.TogglePlay)
+        s.pos = 1.25
+        open_field(mut s, Select { start: 0.5, end: 1.5, lane: .Some(0) })
+        update(mut s, Msg.Words { text: "half a sen" })
+        settle(mut s, events, cmds, 300)
+        let song = std.path.join(dir, "song.json")
+        put(song, read(song).replace("Tiny", "Changed"))
+        try {
+            let info = retake.song.snapshot_take(dir, "offer", .Some(1))?
+            render(dir, info.number, 0.05)
+            let m = retake.song.load_mark(dir, 1)?
+            m.state = .Ready
+            m.offered_take = .Some(info.number)
+            m.summary = .Some("Quieter")
+            retake.song.save_mark(dir, m)?
+            retake.song.go_live(dir, 1)?
+        } catch { _ => {} }
+        settle(mut s, events, cmds, 1200)
+        // The old take still sounds here, so nothing was loaded over it.
+        assert s.offer is .None
+        // The loop reports the slot it moved to.
+        if s.cur is .Some(c) { let _ = cmds.try_send(.Listening { slot: c.slot }) }
+        settle(mut s, events, cmds, 1200)
+        f(mut s)
+    }
+}
+
+test "a checked take goes live by itself; playback, position and typed words stay" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = temp()
+        let s = patched(dir) { s => }
+        assert heard(s) == .Some(2) && !s.b_on
+        assert s.playing && s.pos == 1.25
+        if s.field is .Some(f) { assert f.words == "half a sen" } else { assert false }
+        assert s.notice == "Take 2: Quieter"
+        // B still plays the take from before, at the same loudness: it is 6 dB louder.
+        if s.offer is .Some(o) && s.cur is .Some(c) {
+            assert o.take == 1 && o.slot != c.slot && (o.lufs - c.lufs - 6.02).abs() < 0.1
+        } else { assert false }
+        assert read(std.path.join(dir, "takes/current")).trim() == "2"
+        drop_dir(dir)
+    }
+}
+
+test "Undo puts the song back and adds no take" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = temp()
+        let s = patched(dir) { s => update(mut s, Msg.UndoLast) }
+        assert s.marks[0].state == .Rejected && heard(s) == .Some(1)
+        assert read(std.path.join(dir, "takes/current")).trim() == "1"
+        assert read(std.path.join(dir, "song.json")).contains("Tiny")
+        assert retake.song.file_exists(std.path.join(dir, "takes/002/take.json"))
+        assert !retake.song.file_exists(std.path.join(dir, "takes/003/take.json"))
+        drop_dir(dir)
+    }
+}
+
+test "Undo while the agent works leaves its files alone and becomes a request" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = temp()
+        let s = patched(dir) { s =>
+            put(std.path.join(dir, "marks/002.json"), "{\"id\":2,\"state\":\"working\",\"claimed\":true,\"take\":2,\"range\":{\"from\":\"1.1.1\",\"to\":\"1.3.1\",\"seconds\":[0,1]},\"words\":\"y\"}")
+            update(mut s, Msg.UndoLast)
+        }
+        assert read(std.path.join(dir, "takes/current")).trim() == "2"
+        assert read(std.path.join(dir, "song.json")).contains("Changed")
+        assert s.marks[0].state == .Working && !s.marks[0].claimed
+        assert s.marks[0].reply == .Some(retake.song.UNDO_REQUEST.clone())
+        drop_dir(dir)
+    }
+}
+
+/// Take 2 is current; take 1 is the older song with the name "Tiny".
+fn two_takes(dir: str) needs { std.sys.Fs } {
+    song_fixture(dir)
+    try {
+        let _ = retake.song.ensure_first_take(dir)?
+        let song = std.path.join(dir, "song.json")
+        put(song, read(song).replace("Tiny", "Second"))
+        let info = retake.song.snapshot_take(dir, "second", .None)?
+        render(dir, info.number, 0.05)
+        retake.song.set_current_take(dir, info.number)?
+    } catch { _ => {} }
+}
+
+test "Make current puts the files of the playing take back" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = temp()
+        two_takes(dir)
+        let s = session(dir) { s, events, cmds =>
+            update(mut s, Msg.OpenTake { n: 1 })
+            settle(mut s, events, cmds, 1200)
+            update(mut s, Msg.MakeCurrent)
+        }
+        assert read(std.path.join(dir, "takes/current")).trim() == "1"
+        assert read(std.path.join(dir, "song.json")).contains("Tiny")
+        assert s.viewing == 0 && heard(s) == .Some(1)
+        // Nothing was unsaved, so there is no extra take.
+        assert !retake.song.file_exists(std.path.join(dir, "takes/003/take.json"))
+        drop_dir(dir)
+    }
+}
+
+test "Make current saves an unsaved edit as a take first" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = temp()
+        two_takes(dir)
+        let song = std.path.join(dir, "song.json")
+        put(song, read(song).replace("Second", "Unsaved"))
+        let _ = session(dir) { s, events, cmds =>
+            update(mut s, Msg.OpenTake { n: 1 })
+            settle(mut s, events, cmds, 1200)
+            update(mut s, Msg.MakeCurrent)
+        }
+        assert read(song).contains("Tiny")
+        assert read(std.path.join(dir, "takes/003/song.json")).contains("Unsaved")
+        assert read(std.path.join(dir, "takes/current")).trim() == "1"
+        drop_dir(dir)
+    }
+}
+
+test "Make current is refused while a mark is claimed and in work" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = temp()
+        two_takes(dir)
+        put(std.path.join(dir, "marks/001.json"), "{\"id\":1,\"state\":\"working\",\"claimed\":true,\"take\":2,\"range\":{\"from\":\"1.1.1\",\"to\":\"1.3.1\",\"seconds\":[0,1]},\"words\":\"x\"}")
+        let s = session(dir) { s, events, cmds =>
+            update(mut s, Msg.OpenTake { n: 1 })
+            settle(mut s, events, cmds, 1200)
+            update(mut s, Msg.MakeCurrent)
+        }
+        assert s.notice == "Take 1 cannot become current while your agent works on mark 1."
+        assert read(std.path.join(dir, "takes/current")).trim() == "2"
+        assert read(std.path.join(dir, "song.json")).contains("Second")
+        assert !retake.song.file_exists(std.path.join(dir, "takes/003/take.json"))
+        drop_dir(dir)
+    }
+}
+
+/// Relative luminance of WCAG; the channels are linear already.
+fn luminance(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
+
+fn contrast(a: ui.Color, b: ui.Color) -> f32 {
+    let x = luminance(a)
+    let y = luminance(b)
+    (std.num.max(x, y) + 0.05) / (std.num.min(x, y) + 0.05)
+}
+
+test "every lane hue and both ends of its shade stand 3:1 from the background" {
+    for dark in [true, false] {
+        let p = palette(dark)
+        for lane in 0..6u64 {
+            let (quiet, strong) = lane_shades(p, lane)
+            assert contrast(lane_hue(p, lane), p.bg) >= 3.0
+            assert contrast(quiet, p.bg) >= 3.0
+            assert contrast(strong, p.bg) >= 3.0
+        }
+    }
+    // The measure itself: black on white is 21:1.
+    let ratio = contrast(ui.Color.srgb(0, 0, 0, 1.0), ui.Color.srgb(255, 255, 255, 1.0))
+    assert ratio > 20.9 && ratio < 21.1
+}
+
+// ---- pure state ----
+
+fn loaded() -> State {
+    let s = new_state("/tmp/none")
+    let blocks: Vec<Vec<Block>> = [[Block { start: 1.0, len: 0.5, sound: "sub", source: "song.json:1", at: "1.3.1" }], []]
+    let view = TakeView {
+        take: 1, gen: 1, slot: 0, song_name: "Tiny", lane_ids: ["bass", "kick"], lane_names: ["Bass", "Kick"],
+        blocks, peaks: [0.5, 0.5], frames: 192000, tempo: 120.0, beats_per_bar: 4,
+        sections: [SectionView { name: "a", start: 0.0, end: 4.0 }], lufs: -12.0,
+    }
+    apply_event(mut s, .Takes { cur: .Some(view), offer: .None, viewing: 0 })
+    s.out = []
+    s
+}
+
+test "a click never moves a value, a drag is relative, double-click releases" {
+    let s = loaded()
+    slide(mut s, 0, .Level, .Grab { x: 500.0 })
+    assert s.mix.value("bass", .Level) == 0.0 && s.mix.entry("bass", .Level).held
+    slide(mut s, 0, .Level, .Drag { x: 480.0, fine: false, travel: 200.0 })
+    assert s.mix.value("bass", .Level) < -5.0 && s.mix.value("bass", .Level) > -7.0
+    slide(mut s, 0, .Level, .Drop)
+    slide(mut s, 0, .Level, .Release)
+    assert s.mix.value("bass", .Level) == 0.0 && !s.mix.entry("bass", .Level).held
+    undo(mut s)
+    assert s.mix.entry("bass", .Level).held
+}
+
+test "typed values" {
+    assert parse_value(.Level, "-8 dB") == .Some(-8.0)
+    assert parse_value(.Level, "off") == .Some(-120.0)
+    assert parse_value(.Pan, "30 left") == .Some(-30.0)
+    assert parse_value(.Pan, "center") == .Some(0.0)
+    assert parse_value(.EchoTime, "1/8") == .Some(0.125)
+    assert parse_value(.Level, "loud") == .None
+}
+
+test "arrows step a beat or a bar, solo keys and loop act" {
+    let s = loaded()
+    s.pos = 1.0
+    update(mut s, Msg.Arrow { dir: 1, bar: false })
+    assert s.pos == 1.5
+    update(mut s, Msg.Arrow { dir: 1, bar: true })
+    assert s.pos == 3.5
+    update(mut s, Msg.Solo { lane: 1 })
+    assert s.mix.value("kick", .Solo) == 1.0
+    update(mut s, Msg.Solo { lane: 7 })
+    update(mut s, Msg.ToggleLoop)
+    assert s.loop_on.is_some()
+    update(mut s, Msg.ToggleLoop)
+    assert s.loop_on.is_none()
+}
+
+test "below 1300 pt the panel is a drawer, and 860x600 still fits the lanes" {
+    assert layout(1440.0, 900.0, 5, 0.0, 0).side_inline
+    let small = layout(860.0, 600.0, 5, 0.0, 0)
+    assert !small.side_inline && small.main_w == 860.0 && small.row_h >= 32.0
+}
+
+// ---- the window, headless ----
+
+fn step(mut w: ui.Scene<Msg>, mut sh: ui.FakeShell, s: State) {
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+test "no slider at rest; Space, a lane name, the field keys" {
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    let s = loaded()
+    step(mut w, mut sh, s)
+    assert w.rect_of(lane_slider_id(0, 0)).is_none()
+    assert w.rect_of(lane_button_id(0)).is_some()
+    w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Space }, draw, on)
+    assert s.playing
+    update(mut s, Msg.OpenLane { lane: 0 })
+    s.focus = .None
+    step(mut w, mut sh, s)
+    assert w.rect_of(lane_slider_id(0, 8)).is_some()
+    // The mark field takes focus, so Space types instead of pausing.
+    update(mut s, Msg.Close)
+    s.focus = .None
+    step(mut w, mut sh, s)
+    s.pos = 2.0
+    w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 98 } }, draw, on)
+    let r = w.rect_of(lane_button_id(0))
+    assert r.is_some()
+    open_field(mut s, Select { start: 0.5, end: 1.5, lane: .Some(0) })
+    step(mut w, mut sh, s)
+    apply_focus(mut w, mut s)
+    step(mut w, mut sh, s)
+    assert w.eph.focus == field_id()
+    w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Space }, draw, on)
+    assert s.playing
+    s.out = []
+    w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Enter }, draw, on)
+    assert s.field.is_none() && s.out.len() == 1
+}
+
+test "pointer drag on a slider holds it; a click without movement keeps the value" {
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    let s = loaded()
+    update(mut s, Msg.OpenLane { lane: 0 })
+    s.focus = .None
+    step(mut w, mut sh, s)
+    if w.rect_of(lane_slider_id(0, 0)) is .Some(r) {
+        let x = r.x + r.w * 0.5
+        let y = r.y + r.h * 0.5
+        w.input_with(mut s, ui.Input.Down { x, y }, draw, on)
+        w.input_with(mut s, ui.Input.Up { x, y }, draw, on)
+        assert s.mix.value("bass", .Level) == 0.0
+        // Press somewhere else, so it does not count as a double click.
+        w.input_with(mut s, ui.Input.Down { x: x - 30.0, y }, draw, on)
+        w.input_with(mut s, ui.Input.Move { x: x - 50.0, y }, draw, on)
+        w.input_with(mut s, ui.Input.Up { x: x - 50.0, y }, draw, on)
+    } else {
+        assert false
+    }
+    assert s.mix.value("bass", .Level) < -1.0 && s.mix.entry("bass", .Level).held
+}
+
+test "a hand move updates the claim of a mark in work; a proposal does not" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = temp()
+        song_fixture(dir)
+        let claim = std.path.join(dir, ".retake/claim.json")
+        // No claim file: a move must not create one.
+        let _ = session(dir) { s, events, cmds =>
+            update(mut s, Msg.Slide { lane: 1, control: .Level, ev: .Step { dir: -1, fine: false } })
+        }
+        assert !retake.song.file_exists(claim)
+        try { std.sys.Fs.make_dir_all(std.path.join(dir, ".retake"))? } catch { _ => {} }
+        put(claim, "{\"mark\":1,\"take\":1,\"mixer\":{\"master\":{},\"lanes\":{}},\"frozen\":{\"rules.json\":\"abc\"}}")
+        let _ = session(dir) { s, events, cmds =>
+            put(std.path.join(dir, "proposals.json"), "{\"master\":{},\"lanes\":{\"bass\":{\"tone\":2.0}}}")
+        }
+        assert !read(claim).contains("tone")
+        let _ = session(dir) { s, events, cmds =>
+            update(mut s, Msg.Slide { lane: 0, control: .Level, ev: .Step { dir: -1, fine: false } })
+        }
+        let text = read(claim)
+        assert text.contains("\"bass\"") && text.replace(" ", "").contains("\"held\":true") && text.contains("\"abc\"")
+        assert !text.contains("tone")
+        drop_dir(dir)
+    }
+}
+
+// ---- parameter curves ----
+
+fn curved() -> State {
+    let s = loaded()
+    if s.cur is .Some(t) {
+        let next = t.clone()
+        let pitch = CurveLine { name: "pitch", source: "instruments/bass.blood:47", t: [0.0, 0.5], v: [55.0, 110.0] }
+        let level = CurveLine { name: "level", source: "instruments/bass.blood:48", t: [0.0, 1.0], v: [1.0, 0.0] }
+        let lines: Vec<CurveLine> = [pitch, level]
+        next.blocks = [[Block { start: 1.0, len: 0.5, sound: "sub", source: "song.json:1", at: "1.3.1", lines }], []]
+        let units: Map<str, str> = Map.new()
+        next.info = [lane_info(next.blocks[0], units), LaneInfo {}]
+        s.cur = .Some(next)
+    }
+    s
+}
+
+test "curve values are linear between points; a lane lists its parameters" {
+    let c = CurveLine { name: "level", source: "", t: [0.0, 1.0, 2.0], v: [0.0, 1.0, 0.5] }
+    assert value_at(c, -1.0) == 0.0 && value_at(c, 0.5) == 0.5 && value_at(c, 1.5) == 0.75 && value_at(c, 9.0) == 0.5
+    // A short peak between two steps still counts.
+    assert peak_in(CurveLine { name: "level", source: "", t: [0.0, 0.01, 0.2], v: [0.0, 1.0, 0.0] }, -0.07, 0.07) == 1.0
+    assert number(43.654) == "43.65" && number(1530.2) == "1530" && number(-0.5) == "-0.50"
+    let s = curved()
+    if s.cur is .Some(t) {
+        assert t.info[0].params.len() == 2 && t.info[0].params[0].lo == 55.0 && t.info[0].params[0].hi == 110.0
+        // The tail counts: the note can be pointed at after its end.
+        assert note_at(t.blocks[0], 1.8) == .Some(0)
+    } else {
+        assert false
+    }
+}
+
+test "a drag on a curve marks a time and a value range; a flat drag marks every value" {
+    let s = curved()
+    let lay = layout_of(s)
+    let x0 = shown_span(s).x(1.0, lay.time_w)
+    let x1 = shown_span(s).x(1.4, lay.time_w)
+    // Pitch goes from 55 to 110 Hz. The top of the row is 110 Hz, its middle 77.8 Hz.
+    update(mut s, Msg.CurveDown { lane: 0, param: 0, x: x0, y: 4.0 })
+    update(mut s, Msg.CurveMove { lane: 0, param: 0, x: x1, y: 22.0 })
+    update(mut s, Msg.CurveUp { x: x1 })
+    let .Some(sel) = s.select else { assert false
+        return }
+    let .Some(r) = sel.param else { assert false
+        return }
+    assert !r.whole && r.high > 109.0 && r.high < 111.0 && r.low > 77.0 && r.low < 79.0
+    assert sel.start > 0.99 && sel.end < 1.41 && s.field.is_none()
+    assert new_marks(s) == 0
+    // A tap on M makes the box a mark, with its value range.
+    update(mut s, Msg.MarkDown)
+    update(mut s, Msg.MarkUp { held_ns: 100000000 })
+    assert s.field is .Some(f) && f.sel.lane == .Some(0) && f.sel.param is .Some(_)
+    let sent = false
+    for a in s.out {
+        if a is .Io { cmd } && cmd is .NewMark { ticket, start, end, lanes, param } && param is .Some(q) {
+            sent = q.name == "pitch" && q.low.is_some() && lanes[0] == "bass"
+        }
+    }
+    assert sent
+    update(mut s, Msg.DiscardMark)
+    update(mut s, Msg.CurveDown { lane: 0, param: 0, x: x0, y: 20.0 })
+    update(mut s, Msg.CurveMove { lane: 0, param: 0, x: x1, y: 22.0 })
+    assert s.select is .Some(w) && w.param is .Some(q) && q.whole
+    // Both scales have an inverse.
+    let log = Param { name: "cutoff", unit: "Hz", lo: 100.0, hi: 10000.0 }
+    let flat = Param { name: "wobble", unit: "", lo: -1.0, hi: 3.0 }
+    for u in [0.0f32, 0.25, 0.8, 1.0] {
+        assert (scaled(log, unscaled(log, u)) - u).abs() < 0.001 && (scaled(flat, unscaled(flat, u)) - u).abs() < 0.001
+    }
+}
+
+test "zoom keeps the pointer in place, fits, and turns the page during playback" {
+    let s = loaded()
+    let under = shown_span(s).time(0.25, 1.0)
+    update(mut s, Msg.Zoom { factor: 0.5, frac: 0.25 })
+    assert s.span.dur == 2.0 && (shown_span(s).time(0.25, 1.0) - under).abs() < 0.001
+    // The playhead leaves a view that showed it: the page turns.
+    s.span = Span { t0: 0.0, dur: 1.0 }
+    s.playing = true
+    s.pos = 1.01
+    assert follow(mut s, 0.99) && s.span.t0 > 1.0
+    // The person looks somewhere else: the view stays.
+    s.span = Span { t0: 3.0, dur: 1.0 }
+    assert !follow(mut s, 0.99)
+    update(mut s, Msg.ZoomSmart { frac: 0.5 })
+    assert s.span.dur == 4.0
+    s.select = .Some(Select { start: 1.0, end: 2.0, lane: .None })
+    update(mut s, Msg.ZoomFit)
+    assert s.span.t0 < 1.0 && s.span.dur < 1.2
+    // A narrow window shows one section only until the person zooms.
+    s.win_w = 900.0
+    assert shown_span(s).dur < 1.2
+}
+
+test "the grid gets finer with the zoom; clip names lose the lane and stay readable" {
+    let s = loaded()
+    let .Some(t) = s.cur else { assert false
+        return }
+    assert grid_step(t, Span { t0: 0.0, dur: 4.0 }, 1000.0, 18.0) == 0.25
+    assert grid_step(t, Span { t0: 0.0, dur: 60.0 }, 1000.0, 18.0) == 4.0
+    assert bar_text(t, 0.0) == "1.1" && bar_text(t, 2.5) == "2.2"
+    assert clip_label("bass trap", "bass", 200.0) == "trap" && clip_label("bass trap", "bass", 20.0) == ""
+    for dark in [true, false] {
+        let p = palette(dark)
+        for lane in 0..6u64 {
+            assert contrast(p.text, lane_head(p, lane)) >= 4.5
+            let (quiet, strong) = lane_shades(p, lane)
+            assert contrast(quiet, lane_area(p, lane)) >= 2.5 && contrast(strong, lane_area(p, lane)) >= 3.0
+        }
+        assert contrast(p.muted, p.panel) >= 4.5
+    }
+}
+
+fn long_list(s: State, mut v: ui.View<Msg>) {
+    v.scroll("list", ui.Box { w: .Fill, h: .Fixed { pt: 100.0 } }) { mut v =>
+        for i in 0..50u64 { v.row_ix(i, ui.Box { h: .Fixed { pt: 24.0 } }) { mut v => v.text("t", "row", text_st(mut v, 12.0, palette(s.dark).text)) } }
+    }
+}
+
+test "a swipe moves the timeline the same way as a list of the library" {
+    let s = loaded()
+    let sh = ui.FakeShell {}
+    let list = ui.Scene.open<Msg>(64, 400.0, 100.0)
+    let _ = list.step_with(s, mut sh, ui.OutlineText {}, long_list)
+    let row = ui.key("list").index(1)
+    let before = match list.rect_of(row) { .Some(r) => r.y, .None => -1.0 }
+    list.input_with(mut s, ui.Input.Wheel { x: 50.0, y: 50.0, dy: 40.0, precise: true }, long_list, on)
+    list.invalidate()
+    let _ = list.step_with(s, mut sh, ui.OutlineText {}, long_list)
+    let after = match list.rect_of(row) { .Some(r) => r.y, .None => -1.0 }
+    // The list goes forward (rows move up) for a positive delta, or backward.
+    let forward = after < before
+    s.span = Span { t0: 1.0, dur: 1.0 }
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    step(mut w, mut sh, s)
+    w.input_with(mut s, ui.Input.Wheel { x: 600.0, y: 300.0, dy: 0.0, dx: 100.0, precise: true }, draw, on)
+    assert before != after && (s.span.t0 > 1.0) == forward
+}
+
+test "one step per 2 points at most; 1000 notes stay under the triangle budget" {
+    let many: Vec<Block> = []
+    let level = CurveLine { name: "level", source: "", t: [0.0, 0.1], v: [1.0, 0.0] }
+    for i in 0..1000u64 {
+        let lines: Vec<CurveLine> = [level.clone()]
+        many.push(Block { start: i.to_f32() * 0.06, len: 0.05, sound: "hat", source: "", at: "", lines })
+    }
+    let units: Map<str, str> = Map.new()
+    let ink = ui.Color.clear()
+    let all = ribbons(many, lane_info(many, units), Span { t0: 0.0, dur: 62.0 }, 1000.0, 68.0, ink, ink, ink, .None)
+    assert all.len() > 1000 && all.len() < 6000
+    // Zoomed in, only the visible notes become triangles.
+    let near = ribbons(many, lane_info(many, units), Span { t0: 0.0, dur: 1.0 }, 1000.0, 68.0, ink, ink, ink, .None)
+    assert near.len() < 2000
+}
+
+test "a click on a curve selects the note and asks for the line that recorded it" {
+    let s = curved()
+    s.win_w = 1440.0
+    let lay = layout_of(s)
+    let x = shown_span(s).x(1.2, lay.time_w)
+    update(mut s, Msg.CurvePick { lane: 0, param: 0, x })
+    assert s.tab == .Code
+    if s.select is .Some(sel) { assert sel.start == 1.0 && sel.lane == .Some(0) } else { assert false }
+    let asked = false
+    for a in s.out {
+        if a is .Io { cmd } && cmd is .Source { refs } { asked = refs[0] == "instruments/bass.blood:47" && refs[1] == "song.json:1" }
+    }
+    assert asked
+}
+
+test "an open lane shows curve rows; a closed one shows no text of them" {
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    let s = curved()
+    assert strip_heights(s)[0] == 0.0
+    update(mut s, Msg.OpenLane { lane: 0 })
+    s.focus = .None
+    step(mut w, mut sh, s)
+    assert curve_rows(s, 0) == 2 && strip_heights(s)[0] == 88.0
+    assert w.rect_of(lane_slider_id(0, 0)).is_some()
+}
+
+test "an undone take is in the menu, plays beside the current one, and Back returns" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = temp()
+        offer_with(dir, true, "Changed")
+        let s = session(dir) { s, events, cmds =>
+            update(mut s, Msg.UndoLast)
+            settle(mut s, events, cmds, 1200)
+            // The window loop reports the slot it plays.
+            if s.cur is .Some(c) { let _ = cmds.try_send(.Listening { slot: c.slot }) }
+            update(mut s, Msg.TakeMenu)
+            settle(mut s, events, cmds, 600)
+            update(mut s, Msg.OpenTake { n: 2 })
+        }
+        assert s.takes.len() == 2 && take_label(s, s.takes[0]) == "Take 2, mark 1 undone, playing"
+        assert s.viewing == 2 && heard(s) == .Some(2)
+        assert read(std.path.join(dir, "takes/current")).trim() == "1"
+        let back = session(dir) { s, events, cmds =>
+            update(mut s, Msg.OpenTake { n: 2 })
+            settle(mut s, events, cmds, 1200)
+            update(mut s, Msg.ReturnTake)
+        }
+        assert back.viewing == 0 && back.offer is .None && heard(back) == .Some(1)
+        drop_dir(dir)
+    }
+}
+
+test "cycle length and average shade of a modulation; equal shapes are one row" {
+    // Three swings of 0 to 100 Hz in 3 s: one cycle per second.
+    let p = Param { name: "wobble", unit: "Hz", lo: 0.0, hi: 100.0 }
+    let wave = CurveLine { name: "wobble", source: "", t: [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0], v: [0.0, 100.0, 0.0, 100.0, 0.0, 100.0, 0.0] }
+    assert cycle_of(wave, p) > 0.9 && cycle_of(wave, p) < 1.3
+    assert mean_of(wave, p) == 0.5
+    // A curve that only rises has no cycle.
+    assert cycle_of(CurveLine { name: "wobble", source: "", t: [0.0, 1.0, 2.0], v: [0.0, 50.0, 100.0] }, p) > 1000.0
+    // The same shape on another scale is the same row; the opposite shape is not.
+    let q = Param { name: "other", unit: "", lo: 0.0, hi: 1.0 }
+    let twin = CurveLine { name: "other", source: "", t: [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0], v: [0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0] }
+    let flipped = CurveLine { name: "other", source: "", t: [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0], v: [1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0] }
+    let same: Vec<CurveLine> = [wave.clone(), twin]
+    let apart: Vec<CurveLine> = [wave, flipped]
+    assert same_shape([Block { start: 0.0, len: 3.0, sound: "a", source: "", at: "", lines: same }], p, q)
+    assert !same_shape([Block { start: 0.0, len: 3.0, sound: "a", source: "", at: "", lines: apart }], p, q)
+}
+
+// ---- selecting and marking are two steps ----
+
+fn new_marks(s: State) -> u64 {
+    let n: u64 = 0
+    for a in s.out {
+        if a is .Io { cmd } && cmd is .NewMark { ticket: _, start: _, end: _, lanes: _, param: _ } { n += 1 }
+    }
+    n
+}
+
+/// A drag in lane `lane` of the pure state, from second `a` to second `b`.
+fn drag_lane(mut s: State, lane: u64, a: f32, b: f32) {
+    let lay = layout_of(s)
+    let y = lane_top(lay, strip_heights(s), lane) + lay.row_h * 0.5
+    let w = lay.time_w
+    update(mut s, Msg.Timeline { p: .Down { x: shown_span(s).x(a, w), y, w } })
+    update(mut s, Msg.Timeline { p: .Move { x: shown_span(s).x(b, w), y, w } })
+    update(mut s, Msg.Timeline { p: .Up { x: shown_span(s).x(b, w), w } })
+}
+
+fn tap_m(mut s: State) {
+    update(mut s, Msg.MarkDown)
+    update(mut s, Msg.MarkUp { held_ns: 100000000 })
+}
+
+test "a drag selects and makes no mark" {
+    let s = loaded()
+    drag_lane(mut s, 0, 1.0, 2.0)
+    assert s.select is .Some(sel) && sel.lane == .Some(0) && (sel.start - 1.0).abs() < 0.01 && (sel.end - 2.0).abs() < 0.01
+    assert s.field.is_none() && new_marks(s) == 0 && s.out.len() == 1
+    // The one action reads the source lines.
+    assert s.out[0] is .Io { cmd } && cmd is .Source { refs: _ }
+    // The mix waveform: all lanes.
+    s.out = []
+    let w = layout_of(s).time_w
+    update(mut s, Msg.Timeline { p: .Down { x: w * 0.1, y: 100.0, w } })
+    update(mut s, Msg.Timeline { p: .Move { x: w * 0.6, y: 100.0, w } })
+    update(mut s, Msg.Timeline { p: .Up { x: w * 0.6, w } })
+    assert s.select is .Some(all) && all.lane is .None
+    assert s.field.is_none() && new_marks(s) == 0
+}
+
+test "a tap on M marks the selection, also during playback" {
+    let s = loaded()
+    s.playing = true
+    s.pos = 3.5
+    drag_lane(mut s, 1, 1.0, 2.0)
+    tap_m(mut s)
+    assert s.field is .Some(f) && f.sel.lane == .Some(1) && f.sel.param is .None && (f.sel.start - 1.0).abs() < 0.01
+    assert new_marks(s) == 1 && s.playing
+    // A second tap on the open field makes no second mark.
+    tap_m(mut s)
+    assert new_marks(s) == 1
+}
+
+test "a long hold marks its own time and ignores the selection" {
+    let s = loaded()
+    drag_lane(mut s, 0, 0.5, 1.0)
+    s.pos = 3.0
+    update(mut s, Msg.MarkDown)
+    s.pos = 3.5
+    update(mut s, Msg.MarkUp { held_ns: TAP_NS })
+    assert s.field is .Some(f) && f.sel.lane is .None && f.sel.start == 1.5 && f.sel.end == 3.5
+    // The decision alone, on both sides of the limit.
+    let sel = Select { start: 0.5, end: 1.0, lane: .Some(0) }
+    assert release_mark(.Some(sel), false, TAP_NS - 1, 1.5, 3.5) is .Some(a) && a.lane == .Some(0) && a.end == 1.0
+    assert release_mark(.Some(sel), false, TAP_NS, 1.5, 3.5) is .Some(b) && b.lane is .None && b.start == 1.5
+    assert release_mark(.Some(sel), true, 0, 1.5, 3.5) is .None
+}
+
+test "M without a selection marks the time, also with a tap" {
+    let s = loaded()
+    s.pos = 3.0
+    tap_m(mut s)
+    assert s.field is .Some(f) && f.sel.lane is .None && f.sel.start == 1.5 && f.sel.end == 3.0
+    assert new_marks(s) == 1
+}
+
+test "a click on a note selects it; a click on empty space clears" {
+    let s = loaded()
+    let lay = layout_of(s)
+    let y = lane_top(lay, strip_heights(s), 0) + lay.row_h * 0.5
+    let w = lay.time_w
+    let x = shown_span(s).x(1.2, w)
+    update(mut s, Msg.Timeline { p: .Down { x, y, w } })
+    update(mut s, Msg.Timeline { p: .Up { x, w } })
+    assert s.select is .Some(sel) && sel.start == 1.0 && sel.end == 1.5 && sel.lane == .Some(0)
+    assert s.field.is_none() && new_marks(s) == 0 && s.out.len() == 1
+    let off = shown_span(s).x(3.0, w)
+    update(mut s, Msg.Timeline { p: .Down { x: off, y, w } })
+    update(mut s, Msg.Timeline { p: .Up { x: off, w } })
+    assert s.select is .None
+}
+
+test "Esc discards the mark and keeps the selection; a second Esc clears it" {
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    let s = loaded()
+    drag_lane(mut s, 0, 1.0, 2.0)
+    tap_m(mut s)
+    step(mut w, mut sh, s)
+    apply_focus(mut w, mut s)
+    step(mut w, mut sh, s)
+    assert w.eph.focus == field_id()
+    w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Escape }, draw, on)
+    assert s.field.is_none() && s.select is .Some(sel) && sel.lane == .Some(0)
+    step(mut w, mut sh, s)
+    w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Escape }, draw, on)
+    assert s.select is .None
+    // Esc away from the field keeps the selection too, and typed words stay as a draft.
+    drag_lane(mut s, 0, 1.0, 2.0)
+    tap_m(mut s)
+    update(mut s, Msg.Words { text: "too loud" })
+    s.out = []
+    update(mut s, Msg.Close)
+    assert s.field.is_none() && s.select.is_some()
+    let kept = false
+    for x in s.out {
+        if x is .Io { cmd } {
+            if cmd is .Words { mark, words } { kept = words == "too loud" }
+            if cmd is .Discard { mark } { assert false }
+        }
+    }
+    assert kept
+}
+
+test "the Mark button shows with a selection and no field, and a press opens the field" {
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    let s = loaded()
+    step(mut w, mut sh, s)
+    assert w.rect_of(mark_button_id()).is_none()
+    drag_lane(mut s, 1, 1.0, 2.0)
+    step(mut w, mut sh, s)
+    let .Some(r) = w.rect_of(mark_button_id()) else { assert false
+        return }
+    let lay = layout_of(s)
+    // Above the selected lane, its right edge at the end of the selection.
+    assert r.h >= 24.0 && r.y + r.h <= 48.0 + lane_top(lay, strip_heights(s), 1)
+    assert (r.x + r.w - (lay.time_x + shown_span(s).x(2.0, lay.time_w))).abs() < 1.0
+    w.input_with(mut s, ui.Input.Down { x: r.x + 10.0, y: r.y + 12.0 }, draw, on)
+    assert s.select.is_some() && s.drag is .None
+    w.input_with(mut s, ui.Input.Up { x: r.x + 10.0, y: r.y + 12.0 }, draw, on)
+    assert s.field is .Some(f) && f.sel.lane == .Some(1) && new_marks(s) == 1
+    step(mut w, mut sh, s)
+    step(mut w, mut sh, s)
+    assert w.rect_of(mark_button_id()).is_none() && w.eph.focus == field_id()
+}
+
+test "the Mark button does not cover the timeline beside it" {
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    let s = loaded()
+    drag_lane(mut s, 1, 2.0, 3.0)
+    step(mut w, mut sh, s)
+    let .Some(r) = w.rect_of(mark_button_id()) else { assert false
+        return }
+    // Left of the button, on the same line: the press reaches lane 0.
+    w.input_with(mut s, ui.Input.Down { x: r.x - 60.0, y: r.y + 12.0 }, draw, on)
+    assert s.drag is .Some(d) && d.lane == .Some(0)
+}
+
+test "the Mark button stays inside the timeline and near a curve box" {
+    let s = loaded()
+    let lay = layout_of(s)
+    for (a, b) in [(0.0f32, 0.001f32), (3.999, 4.0), (0.0, 4.0)] {
+        let .Some((x, y)) = mark_button_at(s, lay, Select { start: a, end: b, lane: .Some(0) }) else { assert false
+            return }
+        assert x >= lay.time_x && x + MARK_BTN_W <= lay.main_w && y >= 0.0
+    }
+    // Out of view: no button.
+    s.span = Span { t0: 2.0, dur: 1.0 }
+    assert mark_button_at(s, lay, Select { start: 0.0, end: 1.0, lane: .None }) is .None
+    // A box for every value in the first curve row: the button goes below it.
+    let c = curved()
+    update(mut c, Msg.OpenLane { lane: 0 })
+    let cl = layout_of(c)
+    let range = ParamRange { param: 0, low: 0.0, high: 0.0, whole: true }
+    let strip = lane_top(cl, strip_heights(c), 0) + cl.row_h
+    assert mark_button_at(c, cl, Select { start: 1.0, end: 2.0, lane: .Some(0), param: .Some(range) }) is .Some((_, y)) && y >= strip + 42.0
+}
+
+test "the Hold to mark button follows the same rule" {
+    let s = loaded()
+    drag_lane(mut s, 0, 1.0, 2.0)
+    s.pos = 3.0
+    update(mut s, Msg.MarkPress { at_ns: 5000000000 })
+    update(mut s, Msg.MarkRelease { at_ns: 5100000000 })
+    assert s.field is .Some(f) && f.sel.lane == .Some(0)
+    update(mut s, Msg.DiscardMark)
+    update(mut s, Msg.MarkPress { at_ns: 6000000000 })
+    update(mut s, Msg.MarkRelease { at_ns: 6900000000 })
+    assert s.field is .Some(g) && g.sel.lane is .None && g.sel.start == 1.5
+}
+
+test "the pointer times its hold on the Hold to mark button" {
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    let s = loaded()
+    s.pos = 3.0
+    drag_lane(mut s, 0, 1.0, 2.0)
+    step(mut w, mut sh, s)
+    let .Some(r) = w.rect_of(ui.key("root").child("transport").child("mark")) else { assert false
+        return }
+    let x = r.x + r.w * 0.5
+    let y = r.y + r.h * 0.5
+    w.input_with(mut s, ui.Input.Down { x, y }, draw, on)
+    w.input_with(mut s, ui.Input.Up { x, y }, draw, on)
+    assert s.field is .Some(f) && f.sel.lane == .Some(0)
+    update(mut s, Msg.DiscardMark)
+    step(mut w, mut sh, s)
+    w.input_with(mut s, ui.Input.Tick { now_ns: 1000000000 }, draw, on)
+    w.input_with(mut s, ui.Input.Down { x, y }, draw, on)
+    w.input_with(mut s, ui.Input.Tick { now_ns: 2000000000 }, draw, on)
+    w.input_with(mut s, ui.Input.Up { x, y }, draw, on)
+    assert s.field is .Some(g) && g.sel.lane is .None && g.sel.start == 1.5
+}
+
+// ---- the scope menu ----
+
+priv fn told(id: u64, state: retake.song.MarkState) -> retake.song.Mark {
+    retake.song.Mark {
+        id, state, take: 2, offered_take: .None, reading: .Some("You want this note shorter."), marked_sounds: ["bass/sub"],
+        range: retake.song.MarkRange { from: "1.3.1", to: "1.4.1", seconds: [retake.song.Seconds { s: 1.0 }, retake.song.Seconds { s: 1.5 }] },
+        measured: Map.new(), question: .None, reply: .None, summary: .None,
+    }
+}
+
+/// A live change of take 1, which is what `loaded` plays, on an open card.
+priv fn carded() -> State {
+    let s = loaded()
+    let m = told(1, .Kept)
+    m.take = 5
+    m.offered_take = .Some(1)
+    apply_event(mut s, .Marks { marks: [m] })
+    s.open_mark = .Some(1)
+    s.out = []
+    s
+}
+
+priv fn chosen(s: State) -> Vec<retake.song.MarkScope> {
+    let out: Vec<retake.song.MarkScope> = []
+    for a in s.out { if a is .Io { cmd } && cmd is .Scope { id: _, scope } { out.push(scope) } }
+    out
+}
+
+priv fn click(mut w: ui.Scene<Msg>, mut s: State, x: f32, y: f32) {
+    w.input_with(mut s, ui.Input.Down { x, y }, draw, on)
+    w.input_with(mut s, ui.Input.Up { x, y }, draw, on)
+}
+
+/// The middle of row `k` of the open menu, below the scope button.
+priv fn menu_row(button: ui.Rect, k: u64) -> (f32, f32) {
+    (button.x + 110.0, button.y + button.h + 4.0 + 9.0 + 12.0 + k.to_f32() * 28.0)
+}
+
+priv fn key_in(mut w: ui.Scene<Msg>, mut sh: ui.FakeShell, mut s: State, key: ui.KeyIn) {
+    w.input_with(mut s, ui.Input.Key { key }, draw, on)
+    apply_focus(mut w, mut s)
+    step(mut w, mut sh, s)
+}
+
+test "the card shows the sentence and the scope; the menu chooses by pointer" {
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    let s = carded()
+    step(mut w, mut sh, s)
+    let button = scope_button_id(true, 1)
+    let .Some(r) = w.rect_of(button) else { assert false
+        return }
+    assert r.h >= 24.0 && s.scope_menu is .None
+    click(mut w, mut s, r.x + 10.0, r.y + 12.0)
+    assert s.scope_menu == .Some(1)
+    step(mut w, mut sh, s)
+    // The present scope: no command, the menu closes.
+    let (x, y) = menu_row(r, 0)
+    click(mut w, mut s, x, y)
+    assert s.scope_menu is .None && chosen(s).is_empty()
+    step(mut w, mut sh, s)
+    click(mut w, mut s, r.x + 10.0, r.y + 12.0)
+    step(mut w, mut sh, s)
+    let (x2, y2) = menu_row(r, 1)
+    click(mut w, mut s, x2, y2)
+    let want: Vec<retake.song.MarkScope> = [.Sound]
+    assert s.scope_menu is .None && chosen(s) == want
+}
+
+test "a press outside the scope menu closes it and does nothing else" {
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    let s = carded()
+    step(mut w, mut sh, s)
+    let .Some(r) = w.rect_of(scope_button_id(true, 1)) else { assert false
+        return }
+    let lay = layout_of(s)
+    // On a lane, on the card above the button, on the button, and on a blank part of the top bar.
+    let places: Vec<(f32, f32)> = [(lay.time_x + 100.0, 48.0 + lane_top(lay, strip_heights(s), 0) + 4.0), (r.x + 100.0, r.y - 30.0), (r.x + 10.0, r.y + 12.0), (400.0, 24.0)]
+    for at in places {
+        click(mut w, mut s, r.x + 10.0, r.y + 12.0)
+        step(mut w, mut sh, s)
+        assert s.scope_menu == .Some(1)
+        click(mut w, mut s, at.0, at.1)
+        step(mut w, mut sh, s)
+        assert s.scope_menu is .None && s.open_mark == .Some(1) && s.select is .None && s.drag is .None
+    }
+    assert chosen(s).is_empty()
+}
+
+test "the scope menu works with the keyboard; Esc closes only the menu" {
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    let s = carded()
+    let button = scope_button_id(true, 1)
+    step(mut w, mut sh, s)
+    s.focus = .Some(button)
+    apply_focus(mut w, mut s)
+    step(mut w, mut sh, s)
+    assert w.eph.focus == button
+    key_in(mut w, mut sh, mut s, ui.KeyIn.Enter)
+    assert s.scope_menu == .Some(1)
+    key_in(mut w, mut sh, mut s, ui.KeyIn.Escape)
+    assert s.scope_menu is .None && s.open_mark == .Some(1) && w.eph.focus == button
+    key_in(mut w, mut sh, mut s, ui.KeyIn.Enter)
+    // The keyboard is on the present scope. Tab goes to the next choices.
+    for k in 0..3u64 {
+        if k > 0 { key_in(mut w, mut sh, mut s, ui.KeyIn.Tab) }
+        assert w.eph.focus == scope_choice_id(true, 1, k)
+    }
+    key_in(mut w, mut sh, mut s, ui.KeyIn.Enter)
+    let want: Vec<retake.song.MarkScope> = [.Song]
+    assert s.scope_menu is .None && chosen(s) == want && w.eph.focus == button
+}
+
+test "no menu without a sentence or in other states; a claimed mark shows it unopened" {
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    let s = loaded()
+    let work = told(1, .Working)
+    work.claimed = true
+    let silent = told(2, .Working)
+    silent.reading = .None
+    let asks = told(3, .Stuck)
+    apply_event(mut s, .Marks { marks: [work, silent, asks] })
+    step(mut w, mut sh, s)
+    assert w.rect_of(scope_button_id(true, 1)).is_some()
+    for id in [2u64, 3u64] {
+        s.open_mark = .Some(id)
+        step(mut w, mut sh, s)
+        assert w.rect_of(scope_button_id(true, id)).is_none() && scope_choices(s, id).is_empty()
+        update(mut s, Msg.ScopeMenu { id })
+        assert s.scope_menu is .None
+    }
+    // The menu closes when the mark leaves the states that have one.
+    update(mut s, Msg.ScopeMenu { id: 1 })
+    assert s.scope_menu == .Some(1)
+    let stuck = told(1, .Stuck)
+    apply_event(mut s, .Marks { marks: [stuck] })
+    assert s.scope_menu is .None
+    // The narrow window: the card is in the drawer.
+    s.win_w = 1100.0
+    s.drawer = true
+    apply_event(mut s, .Marks { marks: [told(4, .Working)] })
+    s.open_mark = .Some(4)
+    step(mut w, mut sh, s)
+    step(mut w, mut sh, s)
+    assert !layout_of(s).side_inline
+    let .Some(r) = w.rect_of(scope_button_id(false, 4)) else { assert false
+        return }
+    click(mut w, mut s, r.x + 10.0, r.y + 12.0)
+    step(mut w, mut sh, s)
+    s.out = []
+    let (x, y) = menu_row(r, 2)
+    click(mut w, mut s, x, y)
+    let want: Vec<retake.song.MarkScope> = [.Song]
+    assert s.scope_menu is .None && chosen(s) == want && s.drawer
+}
+
+test "Dismiss on an extension keeps the change that is in the song" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = temp()
+        offer_with(dir, true, "Changed")
+        put(std.path.join(dir, "takes/current"), "2\n")
+        put(std.path.join(dir, "marks/001.json"), "{\"id\":1,\"state\":\"question\",\"take\":2,\"question\":\"Which?\",\"earlier\":[{\"take\":1,\"offered_take\":2,\"summary\":\"y\"}],\"range\":{\"from\":\"1.1.1\",\"to\":\"1.3.1\",\"seconds\":[0,1]},\"words\":\"x\"}")
+        let s = session(dir) { s, events, cmds => update(mut s, Msg.Drop { id: 1 }) }
+        let m = s.marks[0]
+        assert m.state == .Kept && m.take == 1 && m.offered_take == .Some(2) && m.earlier.is_empty() && m.question is .None
+        assert heard(s) == .Some(2)
+        drop_dir(dir)
+    }
+}
+
+priv fn live_part(id: u64, take: u64, offered: u64) -> retake.song.Mark {
+    let m = told(id, .Kept)
+    m.take = take
+    m.offered_take = .Some(offered)
+    m
+}
+
+priv fn undo_asked(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for a in s.out { if a is .Io { cmd } && cmd is .UndoMark { id } { out.push(id) } }
+    out
+}
+
+test "Cmd+Z takes back the parts of an extended change in their order" {
+    let s = loaded()
+    let first = told(1, .Working)
+    let other = told(2, .Working)
+    apply_event(mut s, .Marks { marks: [first, other] })
+    // Mark 2 goes live, then mark 1, then the extension of mark 1.
+    apply_event(mut s, .Marks { marks: [told(1, .Working), live_part(2, 1, 2)] })
+    apply_event(mut s, .Marks { marks: [live_part(1, 2, 3), live_part(2, 1, 2)] })
+    let wide = told(1, .Working)
+    wide.take = 2
+    wide.earlier = [retake.song.MarkChange { take: 2, offered_take: 3 }]
+    apply_event(mut s, .Marks { marks: [wide, live_part(2, 1, 2)] })
+    let extended = live_part(1, 3, 4)
+    extended.earlier = [retake.song.MarkChange { take: 2, offered_take: 3 }]
+    apply_event(mut s, .Marks { marks: [extended, live_part(2, 1, 2)] })
+    assert s.undo.len() == 3
+    s.out = []
+    update(mut s, Msg.Undo)
+    let one: Vec<u64> = [1]
+    assert undo_asked(s) == one && s.undo.len() == 2
+    // Pressed again before the file changed: nothing older goes first.
+    update(mut s, Msg.Undo)
+    assert undo_asked(s) == one && s.undo.len() == 2
+    apply_event(mut s, .Marks { marks: [live_part(1, 2, 3), live_part(2, 1, 2)] })
+    assert s.undo.len() == 2
+    update(mut s, Msg.Undo)
+    let two: Vec<u64> = [1, 1]
+    assert undo_asked(s) == two && s.undo.len() == 1
+    let gone = told(1, .Rejected)
+    apply_event(mut s, .Marks { marks: [gone, live_part(2, 1, 2)] })
+    update(mut s, Msg.Undo)
+    let three: Vec<u64> = [1, 1, 2]
+    assert undo_asked(s) == three && s.undo.is_empty()
+}
+
+test "Cmd+Z while a wider change waits ends the whole change" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = temp()
+        offer_with(dir, true, "Changed")
+        put(std.path.join(dir, "takes/current"), "2\n")
+        put(std.path.join(dir, "marks/001.json"), "{\"id\":1,\"state\":\"kept\",\"take\":1,\"offered_take\":2,\"reading\":\"x\",\"summary\":\"y\",\"range\":{\"from\":\"1.1.1\",\"to\":\"1.3.1\",\"seconds\":[0,1]},\"words\":\"x\"}")
+        put(std.path.join(dir, "song.json"), read(std.path.join(dir, "takes/002/song.json")))
+        let wide = session(dir) { s, events, cmds =>
+            update(mut s, Msg.ScopeMenu { id: 1 })
+            update(mut s, Msg.ChooseScope { scope: .Song })
+        }
+        assert wide.marks[0].state == .Working && wide.marks[0].scope == .Some(.Song) && wide.marks[0].earlier.len() == 1
+        // The present take keeps playing, and X or Cmd+Z still find the change.
+        assert heard(wide) == .Some(2) && live_mark(wide) == .Some(0)
+        let s = session(dir) { s, events, cmds =>
+            s.undo = [.Agent { mark: 1, offered: 2 }]
+            update(mut s, Msg.Undo)
+        }
+        assert s.marks[0].state == .Rejected && s.marks[0].earlier.is_empty() && heard(s) == .Some(1)
+        assert read(std.path.join(dir, "takes/current")).trim() == "1"
+        assert read(std.path.join(dir, "song.json")).contains("Tiny")
+        drop_dir(dir)
+    }
+}
+
+test "tracks, selection and curves agree in the first frame after a lane opens" {
+    // Motion is on here, as in the real window.
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    let sh = ui.FakeShell {}
+    let s = curved()
+    drag_lane(mut s, 1, 1.0, 2.0)
+    step(mut w, mut sh, s)
+    update(mut s, Msg.OpenLane { lane: 0 })
+    for _ in 0..2u64 {
+        step(mut w, mut sh, s)
+        let time = upper_id().child("cols").child("time")
+        let want = 48.0 + lane_top(layout_of(s), strip_heights(s), 1)
+        assert strip_heights(s)[0] > 0.0
+        let .Some(track) = w.rect_of(time.child("content").child("lanes").index(1)) else { assert false
+            return }
+        let .Some(sel) = w.rect_of(time.child("selection").child("box")) else { assert false
+            return }
+        assert (track.y - want).abs() < 0.5
+        assert (sel.y - want).abs() < 0.5
+        update(mut s, Msg.OpenLane { lane: 0 })
+        step(mut w, mut sh, s)
+        update(mut s, Msg.OpenLane { lane: 0 })
+    }
+}

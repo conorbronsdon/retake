@@ -1,0 +1,1028 @@
+{
+  "format": 1,
+  "name": "How Low (60 s)",
+  "engine_version": "0.1.0",
+  "tempo": 140,
+  "beats_per_bar": 4,
+  "sections": [
+    {"name": "Intro", "bars": 4},
+    {"name": "UK garage", "bars": 6},
+    {"name": "Dubstep", "bars": 6},
+    {"name": "Breath", "bars": 1},
+    {"name": "Trap", "bars": 5},
+    {"name": "Build", "bars": 2},
+    {"name": "Future bass", "bars": 6},
+    {"name": "Finale", "bars": 4},
+    {"name": "Outro", "bars": 1}
+  ],
+  "lanes": [
+    {"id": "voice", "name": "Voice", "sounds": ["all", "we", "know", "is", "how", "low", "can", "go", "all_harm", "we_harm", "know_harm", "is_harm", "how_harm", "low_harm", "can_harm", "go_harm", "all_chop", "we_chop", "know_chop", "is_chop", "how_chop", "low_chop", "can_chop", "go_chop", "all_stop", "we_stop", "know_stop", "is_stop", "how_stop", "low_stop", "can_stop", "go_stop", "all_monster", "we_monster", "know_monster", "is_monster", "how_monster", "low_monster", "can_monster", "go_monster", "all_flow", "we_flow", "know_flow", "is_flow", "how_flow", "low_flow", "can_flow", "go_flow", "all_reverse", "we_reverse", "know_reverse", "is_reverse", "how_reverse", "low_reverse", "can_reverse", "go_reverse", "how_clear", "low_clear", "we_clear", "can_clear", "go_clear"]},
+    {"id": "chords", "name": "Chords", "sounds": ["pad", "keys", "bell", "swell", "swell_short", "swell_fast", "swell_even", "swell_soft", "swell_last", "build1", "build2", "riser"]},
+    {"id": "bass", "name": "Bass", "sounds": ["organ", "sweep", "sweep_slow", "sweep_fast", "growl", "growl2", "growl3", "yoi", "eight", "floor"]},
+    {"id": "snare", "name": "Snare", "sounds": ["snare", "crack", "crack_far", "snare_soft", "roll", "rim", "clap", "tom"]},
+    {"id": "kick", "name": "Kick", "sounds": ["kick", "kick_soft", "kick_far"]},
+    {"id": "hats", "name": "Hats", "sounds": ["hat", "hat_open", "crash"]}
+  ],
+  "patterns": [
+    {
+      "name": "voice intro",
+      "lane": "voice",
+      "bars": 4,
+      "notes": [
+        {"at": "1.1.1", "len": 3.0, "sound": "all", "pitch": "C4", "level": -2.8, "shift": 0.19},
+        {"at": "1.1.3", "len": 2.89, "sound": "we", "pitch": "Eb4", "from": "C4", "level": -2.8, "shift": 0.3},
+        {"at": "1.2.1", "len": 8.53, "sound": "know", "pitch": "F4", "from": "Eb4", "level": -2.8, "shift": 0.25},
+        {"at": "1.4.3", "len": 1.8, "sound": "is", "pitch": "F4", "level": -2.8, "shift": 0.19},
+        {"at": "2.1.1", "len": 3.64, "sound": "how", "pitch": "Ab4", "from": "F4", "level": -2.8, "shift": 0.35},
+        {"at": "2.1.4", "len": 8.53, "sound": "low", "pitch": "G4", "from": "Ab4", "level": -2.8, "shift": 0.25},
+        {"at": "2.4.2", "len": 2.69, "sound": "we", "pitch": "Eb4", "from": "G4", "level": -2.8, "shift": 0.3},
+        {"at": "2.4.2", "len": 2.69, "sound": "we_harm", "pitch": "C4", "level": -3.9, "shift": 0.3},
+        {"at": "2.4.4", "len": 3.97, "sound": "can", "pitch": "F4", "from": "Eb4", "level": -2.8, "shift": 0.11},
+        {"at": "2.4.4", "len": 3.97, "sound": "can_harm", "pitch": "C#4", "from": "C4", "level": -3.9, "shift": 0.11},
+        {"at": "3.1.4", "len": 10.39, "sound": "go", "pitch": "C4", "from": "F4", "level": -2.8, "shift": 0.39},
+        {"at": "3.1.4", "len": 10.39, "sound": "go_harm", "pitch": "Ab3", "from": "C#4", "level": -3.9, "shift": 0.39}
+      ]
+    },
+    {
+      "name": "chords intro",
+      "lane": "chords",
+      "bars": 4,
+      "notes": [
+        {"at": "1.1.1", "len": 15, "sound": "pad", "pitch": "F3 C4 Eb4 Ab4", "level": -0.5},
+        {"at": "2.1.1", "len": 15, "sound": "pad", "pitch": "Eb3 Bb3 D4 G4", "level": -0.5},
+        {"at": "3.1.1", "len": 15, "sound": "pad", "pitch": "C#3 Ab3 C4 F4", "level": -0.5},
+        {"at": "4.2.3", "len": 9.6, "sound": "riser", "level": -3.2}
+      ]
+    },
+    {
+      "name": "snare intro",
+      "lane": "snare",
+      "bars": 4,
+      "notes": [
+        {"at": "1.3.1", "len": 2, "sound": "snare_soft", "level": -0.4},
+        {"at": "2.3.1", "len": 2, "sound": "snare_soft", "level": -0.4},
+        {"at": "3.3.1", "len": 2, "sound": "snare_soft", "level": -0.4},
+        {"at": "4.2.1", "len": 2, "sound": "crack_far", "pitch": "F6", "level": 2.7},
+        {"at": "4.3.2", "len": 1, "sound": "rim", "level": -3.4, "shift": 0.3},
+        {"at": "4.4.1", "len": 2, "sound": "crack_far", "pitch": "Ab4", "level": 2.7},
+        {"at": "4.4.4", "len": 0.7, "sound": "rim", "level": -1.8, "shift": 0.3}
+      ]
+    },
+    {
+      "name": "kick intro",
+      "lane": "kick",
+      "bars": 4,
+      "notes": [
+        {"at": "1.1.1", "len": 1, "sound": "kick_soft", "level": -0.4},
+        {"at": "2.1.1", "len": 1, "sound": "kick_soft", "level": -0.4},
+        {"at": "3.1.1", "len": 1, "sound": "kick_soft", "level": -0.4},
+        {"at": "4.1.1", "len": 1, "sound": "kick_far", "pitch": "E7", "level": 2.2},
+        {"at": "4.2.4", "len": 1, "sound": "kick_far", "pitch": "A5", "level": 1.2, "shift": 0.3},
+        {"at": "4.3.3", "len": 1, "sound": "kick_far", "pitch": "C#5", "level": 1.7}
+      ]
+    },
+    {
+      "name": "hats intro",
+      "lane": "hats",
+      "bars": 4,
+      "notes": [
+        {"at": "4.1.2", "len": 1, "sound": "hat", "level": -6.2, "shift": 0.3},
+        {"at": "4.1.3", "len": 1, "sound": "hat_open", "level": -1.5},
+        {"at": "4.1.4", "len": 1, "sound": "hat", "level": -9.0, "shift": 0.3},
+        {"at": "4.2.2", "len": 1, "sound": "hat", "level": -4.1, "shift": 0.3},
+        {"at": "4.2.3", "len": 1, "sound": "hat_open", "level": -1.5},
+        {"at": "4.2.4", "len": 1, "sound": "hat", "level": -6.2, "shift": 0.3},
+        {"at": "4.3.2", "len": 1, "sound": "hat", "level": -9.0, "shift": 0.3},
+        {"at": "4.3.3", "len": 1, "sound": "hat_open", "level": -1.5},
+        {"at": "4.3.4", "len": 1, "sound": "hat", "level": -4.1, "shift": 0.3},
+        {"at": "4.4.2", "len": 1, "sound": "hat", "level": -6.2, "shift": 0.3},
+        {"at": "4.4.3", "len": 1, "sound": "hat_open", "level": -1.5},
+        {"at": "4.4.4", "len": 0.7, "sound": "hat", "level": -9.0, "shift": 0.3}
+      ]
+    },
+    {
+      "name": "voice uk garage",
+      "lane": "voice",
+      "bars": 6,
+      "notes": [
+        {"at": "2.1.1", "len": 2.2, "sound": "how_clear", "pitch": "Ab4", "level": -2.0, "shift": 0.16},
+        {"at": "2.1.3", "len": 2.75, "sound": "low_clear", "pitch": "G4", "level": -2.0, "shift": 0.37},
+        {"at": "2.2.2", "len": 2.1, "sound": "we_clear", "pitch": "Eb4", "level": -2.0, "shift": 0.2},
+        {"at": "2.2.4", "len": 3.1, "sound": "can_clear", "pitch": "F4", "level": -2.0, "shift": 0.2},
+        {"at": "2.3.4", "len": 1.99, "sound": "go_clear", "pitch": "Ab4", "level": -2.0, "shift": -0.49},
+        {"at": "2.4.2", "len": 3.09, "sound": "go_clear", "pitch": "C5", "level": -2.0, "shift": -0.49},
+        {"at": "4.1.1", "len": 2.33, "sound": "low_chop", "pitch": "C5", "level": -2.6, "shift": 0.37},
+        {"at": "4.1.3", "len": 2.33, "sound": "low_chop", "pitch": "Bb4", "level": -2.6, "shift": 0.37},
+        {"at": "4.2.2", "len": 3.33, "sound": "low_chop", "pitch": "G4", "level": -2.6, "shift": 0.07},
+        {"at": "4.3.2", "len": 2.14, "sound": "how_chop", "pitch": "Ab4", "level": -2.6, "shift": 0.16},
+        {"at": "4.3.4", "len": 4.33, "sound": "low_chop", "pitch": "F4", "level": -2.6, "shift": 0.07},
+        {"at": "6.1.2", "len": 1.99, "sound": "go_chop", "pitch": "C5", "level": -2.6, "shift": -0.49},
+        {"at": "6.1.4", "len": 1.99, "sound": "go_chop", "pitch": "C5", "level": -2.6, "shift": -0.49},
+        {"at": "6.2.2", "len": 3.29, "sound": "go_stop", "pitch": "Eb5", "level": -2.6, "shift": -0.39},
+        {"at": "6.3.2", "len": 3.24, "sound": "how_monster", "pitch": "F2", "level": -2.6, "shift": -0.44},
+        {"at": "6.3.4", "len": 4.13, "sound": "low_monster", "pitch": "C2", "level": -2.6, "shift": 0.33}
+      ]
+    },
+    {
+      "name": "chords uk garage",
+      "lane": "chords",
+      "bars": 6,
+      "swing": 0.3,
+      "notes": [
+        {"at": "1.1.3", "len": 1.3, "sound": "keys", "pitch": "F3 Ab3 C4 Eb4", "level": -1.9},
+        {"at": "1.2.4", "len": 2.4, "sound": "keys", "pitch": "F3 Ab3 C4 Eb4", "level": -0.0},
+        {"at": "1.3.4", "len": 1.3, "sound": "keys", "pitch": "F3 Ab3 C4 Eb4", "level": -1.9},
+        {"at": "1.4.3", "len": 1.3, "sound": "keys", "pitch": "F3 Ab3 C4 Eb4", "level": -1.9},
+        {"at": "3.1.3", "len": 1.3, "sound": "keys", "pitch": "Ab3 C4 Eb4 G4", "level": -1.9},
+        {"at": "6.4.1", "len": 2.4, "sound": "keys", "pitch": "Ab3 C4 Eb4 G4", "level": -0.0, "hand": true},
+        {"at": "3.3.4", "len": 1.3, "sound": "keys", "pitch": "Ab3 C4 Eb4 G4", "level": -1.9},
+        {"at": "3.4.3", "len": 1.3, "sound": "keys", "pitch": "Ab3 C4 Eb4 G4", "level": -1.9},
+        {"at": "5.1.3", "len": 1.3, "sound": "keys", "pitch": "F3 Ab3 C4 Eb4", "level": -1.9},
+        {"at": "5.2.4", "len": 2.4, "sound": "keys", "pitch": "F3 Ab3 C4 Eb4", "level": -0.0},
+        {"at": "5.3.4", "len": 1.3, "sound": "keys", "pitch": "F3 Ab3 C4 Eb4", "level": -1.9},
+        {"at": "5.4.3", "len": 1.3, "sound": "keys", "pitch": "F3 Ab3 C4 Eb4", "level": -1.9}
+      ]
+    },
+    {
+      "name": "bass uk garage",
+      "lane": "bass",
+      "bars": 6,
+      "swing": 0.3,
+      "notes": [
+        {"at": "1.1.1", "len": 1.8, "sound": "organ", "pitch": "C#2", "level": -6.9},
+        {"at": "1.1.4", "len": 1.4, "sound": "organ", "pitch": "C#2", "level": -8.3},
+        {"at": "1.2.3", "len": 1.6, "sound": "organ", "pitch": "C#3", "level": -8.8},
+        {"at": "1.3.3", "len": 1.8, "sound": "organ", "pitch": "C#2", "level": -6.9},
+        {"at": "1.4.2", "len": 1.2, "sound": "organ", "pitch": "Ab2", "level": -8.8},
+        {"at": "2.1.1", "len": 1.8, "sound": "organ", "pitch": "Eb2", "level": -6.9},
+        {"at": "2.1.4", "len": 1.4, "sound": "organ", "pitch": "Eb2", "level": -8.3},
+        {"at": "2.2.3", "len": 1.6, "sound": "organ", "pitch": "Eb3", "level": -8.8},
+        {"at": "2.3.3", "len": 1.8, "sound": "organ", "pitch": "Eb2", "level": -6.9},
+        {"at": "2.4.2", "len": 1.2, "sound": "organ", "pitch": "Bb2", "level": -8.8},
+        {"at": "3.1.1", "len": 1.8, "sound": "organ", "pitch": "F2", "level": -6.9},
+        {"at": "3.1.4", "len": 1.4, "sound": "organ", "pitch": "F2", "level": -8.3},
+        {"at": "3.2.3", "len": 1.6, "sound": "organ", "pitch": "F3", "level": -8.8},
+        {"at": "3.3.3", "len": 1.8, "sound": "organ", "pitch": "F2", "level": -6.9},
+        {"at": "3.4.2", "len": 1.2, "sound": "organ", "pitch": "C3", "level": -8.8},
+        {"at": "4.1.1", "len": 1.8, "sound": "organ", "pitch": "C2", "level": -6.9},
+        {"at": "4.1.4", "len": 1.4, "sound": "organ", "pitch": "C2", "level": -8.3},
+        {"at": "4.2.3", "len": 1.6, "sound": "organ", "pitch": "C3", "level": -8.8},
+        {"at": "4.3.3", "len": 1.8, "sound": "organ", "pitch": "C2", "level": -6.9},
+        {"at": "4.4.2", "len": 1.2, "sound": "organ", "pitch": "G2", "level": -8.8},
+        {"at": "5.1.1", "len": 1.8, "sound": "organ", "pitch": "C#2", "level": -6.9},
+        {"at": "5.1.4", "len": 1.4, "sound": "organ", "pitch": "C#2", "level": -8.3},
+        {"at": "5.2.3", "len": 1.6, "sound": "organ", "pitch": "C#3", "level": -8.8},
+        {"at": "5.3.3", "len": 1.8, "sound": "organ", "pitch": "C#2", "level": -6.9},
+        {"at": "5.4.2", "len": 1.2, "sound": "organ", "pitch": "Ab2", "level": -8.8},
+        {"at": "6.1.1", "len": 1.8, "sound": "organ", "pitch": "Eb2", "level": -6.9},
+        {"at": "6.1.4", "len": 1.4, "sound": "organ", "pitch": "Eb2", "level": -8.3}
+      ]
+    },
+    {
+      "name": "snare uk garage",
+      "lane": "snare",
+      "bars": 2,
+      "swing": 0.3,
+      "notes": [
+        {"at": "1.2.1", "len": 2, "sound": "crack", "level": -1.6},
+        {"at": "1.3.2", "len": 1, "sound": "rim", "level": -7.7},
+        {"at": "1.4.1", "len": 2, "sound": "crack", "level": -1.6},
+        {"at": "2.2.1", "len": 2, "sound": "crack", "level": -1.6},
+        {"at": "2.3.2", "len": 1, "sound": "rim", "level": -7.7},
+        {"at": "2.4.1", "len": 2, "sound": "crack", "level": -1.6},
+        {"at": "2.4.4", "len": 1, "sound": "rim", "level": -6.1}
+      ]
+    },
+    {
+      "name": "snare uk garage end",
+      "lane": "snare",
+      "bars": 2,
+      "swing": 0.3,
+      "notes": [
+        {"at": "1.2.1", "len": 2, "sound": "crack", "level": -1.6},
+        {"at": "1.3.2", "len": 1, "sound": "rim", "level": -7.7},
+        {"at": "1.4.1", "len": 2, "sound": "crack", "level": -1.6},
+        {"at": "2.2.1", "len": 2, "sound": "crack", "level": -1.6}
+      ]
+    },
+    {
+      "name": "kick uk garage",
+      "lane": "kick",
+      "bars": 2,
+      "swing": 0.3,
+      "notes": [
+        {"at": "1.1.1", "len": 1, "sound": "kick", "level": -2.1},
+        {"at": "1.3.3", "len": 1, "sound": "kick", "level": -2.5},
+        {"at": "2.1.1", "len": 1, "sound": "kick", "level": -2.1},
+        {"at": "2.2.4", "len": 1, "sound": "kick", "level": -3.0},
+        {"at": "2.3.3", "len": 1, "sound": "kick", "level": -2.5}
+      ]
+    },
+    {
+      "name": "kick uk garage end",
+      "lane": "kick",
+      "bars": 2,
+      "swing": 0.3,
+      "notes": [
+        {"at": "1.1.1", "len": 1, "sound": "kick", "level": -2.1},
+        {"at": "1.3.3", "len": 1, "sound": "kick", "level": -2.5},
+        {"at": "2.1.1", "len": 1, "sound": "kick", "level": -2.1}
+      ]
+    },
+    {
+      "name": "hats uk garage",
+      "lane": "hats",
+      "bars": 2,
+      "swing": 0.3,
+      "notes": [
+        {"at": "1.1.2", "len": 1, "sound": "hat", "level": -10.5},
+        {"at": "1.1.3", "len": 1, "sound": "hat_open", "level": -5.8},
+        {"at": "1.1.4", "len": 1, "sound": "hat", "level": -13.3},
+        {"at": "1.2.2", "len": 1, "sound": "hat", "level": -8.4},
+        {"at": "1.2.3", "len": 1, "sound": "hat_open", "level": -5.8},
+        {"at": "1.2.4", "len": 1, "sound": "hat", "level": -10.5},
+        {"at": "1.3.2", "len": 1, "sound": "hat", "level": -13.3},
+        {"at": "1.3.3", "len": 1, "sound": "hat_open", "level": -5.8},
+        {"at": "1.3.4", "len": 1, "sound": "hat", "level": -8.4},
+        {"at": "1.4.2", "len": 1, "sound": "hat", "level": -10.5},
+        {"at": "1.4.3", "len": 1, "sound": "hat_open", "level": -5.8},
+        {"at": "1.4.4", "len": 1, "sound": "hat", "level": -13.3},
+        {"at": "2.1.2", "len": 1, "sound": "hat", "level": -10.5},
+        {"at": "2.1.3", "len": 1, "sound": "hat_open", "level": -5.8},
+        {"at": "2.1.4", "len": 1, "sound": "hat", "level": -13.3},
+        {"at": "2.2.2", "len": 1, "sound": "hat", "level": -8.4},
+        {"at": "2.2.3", "len": 1, "sound": "hat_open", "level": -5.8},
+        {"at": "2.2.4", "len": 1, "sound": "hat", "level": -10.5},
+        {"at": "2.3.2", "len": 1, "sound": "hat", "level": -13.3},
+        {"at": "2.3.3", "len": 1, "sound": "hat_open", "level": -5.8},
+        {"at": "2.3.4", "len": 1, "sound": "hat", "level": -8.4},
+        {"at": "2.4.2", "len": 1, "sound": "hat", "level": -10.5},
+        {"at": "2.4.3", "len": 1, "sound": "hat_open", "level": -5.8},
+        {"at": "2.4.4", "len": 1, "sound": "hat", "level": -13.3}
+      ]
+    },
+    {
+      "name": "hats uk garage end",
+      "lane": "hats",
+      "bars": 2,
+      "swing": 0.3,
+      "notes": [
+        {"at": "1.1.2", "len": 1, "sound": "hat", "level": -10.5},
+        {"at": "1.1.3", "len": 1, "sound": "hat_open", "level": -5.8},
+        {"at": "1.1.4", "len": 1, "sound": "hat", "level": -13.3},
+        {"at": "1.2.2", "len": 1, "sound": "hat", "level": -8.4},
+        {"at": "1.2.3", "len": 1, "sound": "hat_open", "level": -5.8},
+        {"at": "1.2.4", "len": 1, "sound": "hat", "level": -10.5},
+        {"at": "1.3.2", "len": 1, "sound": "hat", "level": -13.3},
+        {"at": "1.3.3", "len": 1, "sound": "hat_open", "level": -5.8},
+        {"at": "1.3.4", "len": 1, "sound": "hat", "level": -8.4},
+        {"at": "1.4.2", "len": 1, "sound": "hat", "level": -10.5},
+        {"at": "1.4.3", "len": 1, "sound": "hat_open", "level": -5.8},
+        {"at": "1.4.4", "len": 1, "sound": "hat", "level": -13.3},
+        {"at": "2.1.2", "len": 1, "sound": "hat", "level": -10.5},
+        {"at": "2.1.3", "len": 1, "sound": "hat_open", "level": -5.8},
+        {"at": "2.1.4", "len": 1, "sound": "hat", "level": -13.3},
+        {"at": "2.2.2", "len": 1, "sound": "hat", "level": -8.4},
+        {"at": "2.2.3", "len": 1, "sound": "hat_open", "level": -5.8}
+      ]
+    },
+    {
+      "name": "voice dubstep",
+      "lane": "voice",
+      "bars": 6,
+      "notes": [
+        {"at": "2.3.3", "len": 2.74, "sound": "how", "pitch": "Ab4", "level": -0.5, "shift": -0.44},
+        {"at": "2.4.1", "len": 3.93, "sound": "low", "pitch": "G4", "from": "Ab4", "level": -0.5, "shift": -0.33},
+        {"at": "4.3.2", "len": 2.09, "sound": "we", "pitch": "Eb4", "level": -0.5, "shift": 0.31},
+        {"at": "4.3.4", "len": 2.57, "sound": "can", "pitch": "F4", "from": "Eb4", "level": -0.5, "shift": -0.27},
+        {"at": "4.4.2", "len": 2.99, "sound": "go", "pitch": "C4", "from": "F4", "level": -0.5, "shift": -0.19}
+      ]
+    },
+    {
+      "name": "bass dubstep",
+      "lane": "bass",
+      "bars": 6,
+      "notes": [
+        {"at": "1.1.1", "len": 7.4, "sound": "sweep", "pitch": "F1", "level": -0.1},
+        {"at": "1.3.3", "len": 1.8, "sound": "yoi", "pitch": "Ab1", "level": -0.1},
+        {"at": "1.4.1", "len": 3, "sound": "yoi", "pitch": "C2", "level": -0.1},
+        {"at": "2.1.1", "len": 2.8, "sound": "growl", "pitch": "F1", "level": -0.1},
+        {"at": "2.1.4", "len": 4.2, "sound": "growl2", "pitch": "F1", "level": -0.1},
+        {"at": "3.1.1", "len": 7.4, "sound": "sweep", "pitch": "C#1", "level": -0.1},
+        {"at": "3.3.3", "len": 5.4, "sound": "growl2", "pitch": "Eb1", "level": -0.1},
+        {"at": "4.1.1", "len": 2.6, "sound": "yoi", "pitch": "F2", "level": -0.1},
+        {"at": "4.1.4", "len": 1.8, "sound": "yoi", "pitch": "Eb2", "level": -0.1},
+        {"at": "4.2.2", "len": 2.4, "sound": "yoi", "pitch": "C2", "level": -0.1},
+        {"at": "5.1.1", "len": 7.4, "sound": "sweep_slow", "pitch": "F1", "level": -0.1},
+        {"at": "5.3.3", "len": 5.4, "sound": "sweep_fast", "pitch": "F1", "level": -0.1},
+        {"at": "6.1.1", "len": 2.3, "sound": "growl", "pitch": "F1", "level": -0.1},
+        {"at": "6.1.4", "len": 2.3, "sound": "growl", "pitch": "Ab1", "level": -0.1, "shift": -0.33},
+        {"at": "6.2.2", "len": 2.3, "sound": "growl", "pitch": "C2", "level": -0.1, "shift": 0.33}
+      ]
+    },
+    {
+      "name": "snare dubstep",
+      "lane": "snare",
+      "bars": 2,
+      "notes": [
+        {"at": "1.3.1", "len": 2, "sound": "snare", "level": -1.3},
+        {"at": "2.3.1", "len": 2, "sound": "snare", "level": -1.3}
+      ]
+    },
+    {
+      "name": "snare dubstep end",
+      "lane": "snare",
+      "bars": 2,
+      "notes": [
+        {"at": "1.3.1", "len": 2, "sound": "snare", "level": -1.3},
+        {"at": "2.3.1", "len": 2, "sound": "snare", "level": -1.3},
+        {"at": "2.3.3", "len": 1, "sound": "tom", "pitch": "F3", "level": -3.3},
+        {"at": "2.3.4", "len": 1, "sound": "tom", "pitch": "F3", "level": -2.9},
+        {"at": "2.4.1", "len": 1, "sound": "tom", "pitch": "C#3", "level": -2.6},
+        {"at": "2.4.2", "len": 1, "sound": "tom", "pitch": "C#3", "level": -2.3},
+        {"at": "2.4.3", "len": 1, "sound": "tom", "pitch": "Ab2", "level": -2.0},
+        {"at": "2.4.4", "len": 1, "sound": "tom", "pitch": "E2", "level": -1.8}
+      ]
+    },
+    {
+      "name": "kick dubstep",
+      "lane": "kick",
+      "bars": 6,
+      "notes": [
+        {"at": "1.1.1", "len": 1, "sound": "kick", "level": -1.3},
+        {"at": "2.1.1", "len": 1, "sound": "kick", "level": -1.3},
+        {"at": "2.2.3", "len": 1, "sound": "kick", "level": -2.7},
+        {"at": "3.1.1", "len": 1, "sound": "kick", "level": -1.3},
+        {"at": "4.1.1", "len": 1, "sound": "kick", "level": -1.3},
+        {"at": "5.1.1", "len": 1, "sound": "kick", "level": -1.3},
+        {"at": "6.1.1", "len": 1, "sound": "kick", "level": -1.3},
+        {"at": "6.2.3", "len": 1, "sound": "kick", "level": -2.7}
+      ]
+    },
+    {
+      "name": "hats dubstep",
+      "lane": "hats",
+      "bars": 6,
+      "notes": [
+        {"at": "1.1.1", "len": 16, "sound": "crash", "level": -10.4},
+        {"at": "1.1.3", "len": 1, "sound": "hat", "level": -13.7},
+        {"at": "1.2.1", "len": 1, "sound": "hat_open", "level": -8.8},
+        {"at": "1.2.3", "len": 1, "sound": "hat", "level": -13.7},
+        {"at": "1.3.3", "len": 1, "sound": "hat", "level": -13.7},
+        {"at": "1.4.1", "len": 1, "sound": "hat_open", "level": -8.8},
+        {"at": "1.4.3", "len": 1, "sound": "hat", "level": -13.7},
+        {"at": "2.1.3", "len": 1, "sound": "hat", "level": -13.7},
+        {"at": "2.2.1", "len": 1, "sound": "hat_open", "level": -8.8},
+        {"at": "2.2.3", "len": 1, "sound": "hat", "level": -13.7},
+        {"at": "3.1.3", "len": 1, "sound": "hat", "level": -13.7},
+        {"at": "3.2.1", "len": 1, "sound": "hat_open", "level": -8.8},
+        {"at": "3.2.3", "len": 1, "sound": "hat", "level": -13.7},
+        {"at": "3.3.3", "len": 1, "sound": "hat", "level": -13.7},
+        {"at": "3.4.1", "len": 1, "sound": "hat_open", "level": -8.8},
+        {"at": "3.4.3", "len": 1, "sound": "hat", "level": -13.7},
+        {"at": "4.1.3", "len": 1, "sound": "hat", "level": -13.7},
+        {"at": "4.2.1", "len": 1, "sound": "hat_open", "level": -8.8},
+        {"at": "4.2.3", "len": 1, "sound": "hat", "level": -13.7},
+        {"at": "5.1.3", "len": 1, "sound": "hat", "level": -13.7},
+        {"at": "5.2.1", "len": 1, "sound": "hat_open", "level": -8.8},
+        {"at": "5.2.3", "len": 1, "sound": "hat", "level": -13.7},
+        {"at": "5.3.3", "len": 1, "sound": "hat", "level": -13.7},
+        {"at": "5.4.1", "len": 1, "sound": "hat_open", "level": -8.8},
+        {"at": "5.4.3", "len": 1, "sound": "hat", "level": -13.7},
+        {"at": "6.1.3", "len": 1, "sound": "hat", "level": -13.7},
+        {"at": "6.2.1", "len": 1, "sound": "hat_open", "level": -8.8},
+        {"at": "6.2.3", "len": 1, "sound": "hat", "level": -13.7}
+      ]
+    },
+    {
+      "name": "voice breath",
+      "lane": "voice",
+      "bars": 1,
+      "notes": [
+        {"at": "1.1.1", "len": 2.2, "sound": "all", "pitch": "C4", "level": -2.7, "shift": 0.3},
+        {"at": "1.1.3", "len": 2.59, "sound": "we", "pitch": "Eb4", "from": "C4", "level": -2.7, "shift": -0.19},
+        {"at": "1.2.1", "len": 4.53, "sound": "know", "pitch": "F4", "from": "Eb4", "level": -2.7, "shift": 0.17},
+        {"at": "1.3.2", "len": 2.84, "sound": "how_monster", "pitch": "F2", "level": -3.5, "shift": 0.36},
+        {"at": "1.4.1", "len": 3.93, "sound": "low_monster", "pitch": "C2", "level": -3.5, "shift": -0.27}
+      ]
+    },
+    {
+      "name": "chords breath",
+      "lane": "chords",
+      "bars": 1,
+      "notes": [
+        {"at": "1.1.1", "len": 8.6, "sound": "pad", "pitch": "C#3 Ab3 C4 F4", "level": -1.3}
+      ]
+    },
+    {
+      "name": "voice trap",
+      "lane": "voice",
+      "bars": 5,
+      "notes": [
+        {"at": "3.3.1", "len": 1.94, "sound": "how_flow", "pitch": "Ab3", "level": -1.6, "shift": 0.46},
+        {"at": "3.3.3", "len": 2.13, "sound": "low_flow", "pitch": "Ab3", "level": -1.6, "shift": -0.3},
+        {"at": "3.3.4", "len": 2.17, "sound": "can_flow", "pitch": "Bb3", "level": -1.6, "shift": -0.07},
+        {"at": "3.4.1", "len": 1.89, "sound": "we_flow", "pitch": "Ab3", "level": -1.6, "shift": 0.45},
+        {"at": "3.4.3", "len": 2.19, "sound": "go_flow", "pitch": "F3", "level": -1.6, "shift": -0.13},
+        {"at": "5.1.1", "len": 1.94, "sound": "how_flow", "pitch": "C4", "level": -1.6, "shift": -0.24},
+        {"at": "5.1.2", "len": 2.43, "sound": "low_flow", "pitch": "C4", "level": -1.6},
+        {"at": "5.1.4", "len": 1.94, "sound": "how_flow", "pitch": "Bb3", "level": -1.6, "shift": 0.36},
+        {"at": "5.2.2", "len": 2.53, "sound": "low_flow", "pitch": "Ab3", "level": -1.6, "shift": -0.4},
+        {"at": "5.4.4", "len": 0.69, "sound": "we", "pitch": "Eb4", "level": -2.4, "shift": 0.31}
+      ]
+    },
+    {
+      "name": "chords trap",
+      "lane": "chords",
+      "bars": 5,
+      "notes": [
+        {"at": "1.1.3", "len": 1.8, "sound": "bell", "pitch": "C5", "level": -5.4},
+        {"at": "1.2.2", "len": 1.8, "sound": "bell", "pitch": "Ab4", "level": -5.4},
+        {"at": "1.4.1", "len": 1.8, "sound": "bell", "pitch": "G4", "level": -5.4},
+        {"at": "1.4.3", "len": 1.8, "sound": "bell", "pitch": "F4", "level": -5.4},
+        {"at": "2.1.3", "len": 1.8, "sound": "bell", "pitch": "Ab4", "level": -5.4},
+        {"at": "2.2.2", "len": 1.8, "sound": "bell", "pitch": "G4", "level": -5.4},
+        {"at": "2.4.1", "len": 1.8, "sound": "bell", "pitch": "Eb4", "level": -5.4},
+        {"at": "2.4.3", "len": 1.8, "sound": "bell", "pitch": "C4", "level": -5.4},
+        {"at": "4.1.3", "len": 1.8, "sound": "bell", "pitch": "Eb5", "level": -5.4},
+        {"at": "4.2.2", "len": 1.8, "sound": "bell", "pitch": "C5", "level": -5.4},
+        {"at": "4.4.1", "len": 1.8, "sound": "bell", "pitch": "Bb4", "level": -5.4},
+        {"at": "4.4.3", "len": 1.8, "sound": "bell", "pitch": "G4", "level": -5.4}
+      ]
+    },
+    {
+      "name": "bass trap",
+      "lane": "bass",
+      "bars": 5,
+      "notes": [
+        {"at": "1.1.1", "len": 5.6, "sound": "eight", "pitch": "F1", "level": -3.9},
+        {"at": "1.3.3", "len": 5.6, "sound": "eight", "pitch": "F2", "from": "F1", "level": -3.9},
+        {"at": "2.1.1", "len": 5.6, "sound": "eight", "pitch": "C#1", "level": -3.9},
+        {"at": "2.3.3", "len": 5.6, "sound": "eight", "pitch": "Eb1", "from": "C#1", "level": -3.9},
+        {"at": "3.1.1", "len": 7.6, "sound": "eight", "pitch": "F1", "from": "Ab1", "level": -3.9},
+        {"at": "4.1.1", "len": 5.6, "sound": "eight", "pitch": "Eb1", "level": -3.9},
+        {"at": "4.3.3", "len": 5.6, "sound": "eight", "pitch": "C2", "from": "G1", "level": -3.9},
+        {"at": "5.1.1", "len": 7.6, "sound": "eight", "pitch": "F2", "from": "F1", "level": -3.9}
+      ]
+    },
+    {
+      "name": "snare trap",
+      "lane": "snare",
+      "bars": 5,
+      "notes": [
+        {"at": "1.3.1", "len": 2, "sound": "snare", "level": -1.2},
+        {"at": "1.3.1", "len": 2, "sound": "clap", "level": -8.1},
+        {"at": "2.3.1", "len": 2, "sound": "snare", "level": -1.2},
+        {"at": "2.3.1", "len": 2, "sound": "clap", "level": -8.1},
+        {"at": "3.3.1", "len": 2, "sound": "snare", "level": -1.2},
+        {"at": "3.3.1", "len": 2, "sound": "clap", "level": -8.1},
+        {"at": "4.3.1", "len": 2, "sound": "snare", "level": -1.2},
+        {"at": "4.3.1", "len": 2, "sound": "clap", "level": -8.1},
+        {"at": "5.3.1", "len": 2, "sound": "snare", "level": -1.2},
+        {"at": "5.3.1", "len": 2, "sound": "clap", "level": -8.1}
+      ]
+    },
+    {
+      "name": "kick trap",
+      "lane": "kick",
+      "bars": 5,
+      "notes": [
+        {"at": "1.1.1", "len": 1, "sound": "kick", "level": -1.2},
+        {"at": "1.3.3", "len": 1, "sound": "kick", "level": -2.6},
+        {"at": "2.1.1", "len": 1, "sound": "kick", "level": -1.2},
+        {"at": "2.2.4", "len": 1, "sound": "kick", "level": -3.1},
+        {"at": "2.3.3", "len": 1, "sound": "kick", "level": -2.6},
+        {"at": "3.1.1", "len": 1, "sound": "kick", "level": -1.2},
+        {"at": "4.1.1", "len": 1, "sound": "kick", "level": -1.2},
+        {"at": "4.2.4", "len": 1, "sound": "kick", "level": -3.1},
+        {"at": "4.3.3", "len": 1, "sound": "kick", "level": -2.6},
+        {"at": "5.1.1", "len": 1, "sound": "kick", "level": -1.2},
+        {"at": "5.3.3", "len": 1, "sound": "kick", "level": -2.6}
+      ]
+    },
+    {
+      "name": "hats trap",
+      "lane": "hats",
+      "bars": 5,
+      "notes": [
+        {"at": "1.1.1", "len": 1, "sound": "hat", "level": -5.9},
+        {"at": "1.1.3", "len": 1, "sound": "hat", "level": -9.2},
+        {"at": "1.2.1", "len": 1, "sound": "hat", "level": -5.9},
+        {"at": "1.2.3", "len": 1, "sound": "hat", "level": -9.2},
+        {"at": "1.3.1", "len": 1, "sound": "hat", "level": -5.9},
+        {"at": "1.3.3", "len": 1, "sound": "hat", "level": -9.2},
+        {"at": "1.4.1", "len": 1, "sound": "hat", "level": -14.4},
+        {"at": "1.4.1", "len": 1, "sound": "hat", "level": -12.6, "shift": 0.5},
+        {"at": "1.4.2", "len": 1, "sound": "hat", "level": -11.1},
+        {"at": "1.4.3", "len": 1, "sound": "hat", "level": -9.8, "shift": -0.5},
+        {"at": "1.4.3", "len": 1, "sound": "hat", "level": -8.7},
+        {"at": "1.4.3", "len": 1, "sound": "hat", "level": -7.8, "shift": 0.5},
+        {"at": "1.4.4", "len": 1, "sound": "hat", "level": -6.9},
+        {"at": "2.1.1", "len": 1, "sound": "hat", "level": -6.1, "shift": -0.5},
+        {"at": "2.1.1", "len": 1, "sound": "hat", "level": -5.9},
+        {"at": "2.1.3", "len": 1, "sound": "hat", "level": -9.2},
+        {"at": "2.2.1", "len": 1, "sound": "hat", "level": -5.6},
+        {"at": "2.2.2", "len": 1, "sound": "hat", "level": -6.6, "shift": -0.33},
+        {"at": "2.2.2", "len": 1, "sound": "hat", "level": -7.6, "shift": 0.33},
+        {"at": "2.2.3", "len": 1, "sound": "hat", "level": -8.7},
+        {"at": "2.2.4", "len": 1, "sound": "hat", "level": -10.1, "shift": -0.33},
+        {"at": "2.2.4", "len": 1, "sound": "hat", "level": -11.7, "shift": 0.33},
+        {"at": "2.3.1", "len": 1, "sound": "hat", "level": -5.9},
+        {"at": "2.3.3", "len": 1, "sound": "hat", "level": -9.2},
+        {"at": "2.4.1", "len": 1, "sound": "hat", "level": -5.9},
+        {"at": "2.4.3", "len": 1, "sound": "hat", "level": -9.2},
+        {"at": "3.1.1", "len": 1, "sound": "hat", "level": -5.9},
+        {"at": "3.1.3", "len": 1, "sound": "hat", "level": -9.2},
+        {"at": "3.2.1", "len": 1, "sound": "hat", "level": -5.9},
+        {"at": "3.2.3", "len": 1, "sound": "hat", "level": -9.2},
+        {"at": "3.3.1", "len": 1, "sound": "hat", "level": -5.9},
+        {"at": "3.3.3", "len": 1, "sound": "hat", "level": -9.2},
+        {"at": "3.4.1", "len": 1, "sound": "hat", "level": -5.6},
+        {"at": "3.4.2", "len": 1, "sound": "hat", "level": -7.6, "shift": -0.33},
+        {"at": "3.4.2", "len": 1, "sound": "hat", "level": -10.1, "shift": 0.33},
+        {"at": "3.4.3", "len": 1, "sound": "hat", "level": -14.4},
+        {"at": "3.4.3", "len": 1, "sound": "hat", "level": -12.6, "shift": 0.25},
+        {"at": "3.4.3", "len": 1, "sound": "hat", "level": -11.1, "shift": 0.5},
+        {"at": "3.4.4", "len": 1, "sound": "hat", "level": -9.8, "shift": -0.25},
+        {"at": "3.4.4", "len": 1, "sound": "hat", "level": -8.7},
+        {"at": "3.4.4", "len": 1, "sound": "hat", "level": -7.8, "shift": 0.25},
+        {"at": "4.1.1", "len": 1, "sound": "hat", "level": -6.9, "shift": -0.5},
+        {"at": "4.1.1", "len": 1, "sound": "hat", "level": -6.1, "shift": -0.25},
+        {"at": "4.1.1", "len": 1, "sound": "hat", "level": -5.9},
+        {"at": "4.1.3", "len": 1, "sound": "hat", "level": -9.2},
+        {"at": "4.2.1", "len": 1, "sound": "hat", "level": -5.9},
+        {"at": "4.2.3", "len": 1, "sound": "hat", "level": -9.2},
+        {"at": "4.3.1", "len": 1, "sound": "hat", "level": -5.9},
+        {"at": "4.3.3", "len": 1, "sound": "hat", "level": -5.6},
+        {"at": "4.3.3", "len": 1, "sound": "hat", "level": -6.1, "shift": 0.33},
+        {"at": "4.3.4", "len": 1, "sound": "hat", "level": -6.6, "shift": -0.33},
+        {"at": "4.3.4", "len": 1, "sound": "hat", "level": -7.1},
+        {"at": "4.3.4", "len": 1, "sound": "hat", "level": -7.6, "shift": 0.33},
+        {"at": "4.4.1", "len": 1, "sound": "hat", "level": -8.1, "shift": -0.33},
+        {"at": "4.4.1", "len": 1, "sound": "hat", "level": -8.7},
+        {"at": "4.4.1", "len": 1, "sound": "hat", "level": -9.4, "shift": 0.33},
+        {"at": "4.4.2", "len": 1, "sound": "hat", "level": -10.1, "shift": -0.33},
+        {"at": "4.4.2", "len": 1, "sound": "hat", "level": -10.8},
+        {"at": "4.4.2", "len": 1, "sound": "hat", "level": -11.7, "shift": 0.33},
+        {"at": "4.4.3", "len": 1, "sound": "hat", "level": -12.6, "shift": -0.33},
+        {"at": "4.4.3", "len": 1, "sound": "hat", "level": -9.2},
+        {"at": "5.1.1", "len": 1, "sound": "hat", "level": -5.9},
+        {"at": "5.1.3", "len": 1, "sound": "hat", "level": -9.2},
+        {"at": "5.2.1", "len": 1, "sound": "hat", "level": -5.9},
+        {"at": "5.2.3", "len": 1, "sound": "hat", "level": -9.2},
+        {"at": "5.3.1", "len": 1, "sound": "hat", "level": -14.4},
+        {"at": "5.3.2", "len": 1, "sound": "hat", "level": -12.1, "shift": -0.33},
+        {"at": "5.3.2", "len": 1, "sound": "hat", "level": -10.2, "shift": 0.33},
+        {"at": "5.3.3", "len": 1, "sound": "hat", "level": -8.7},
+        {"at": "5.3.4", "len": 1, "sound": "hat", "level": -7.5, "shift": -0.33},
+        {"at": "5.3.4", "len": 1, "sound": "hat", "level": -6.4, "shift": 0.33},
+        {"at": "5.4.1", "len": 1, "sound": "hat", "level": -14.4},
+        {"at": "5.4.1", "len": 1, "sound": "hat", "level": -13.4, "shift": 0.25},
+        {"at": "5.4.1", "len": 1, "sound": "hat", "level": -12.6, "shift": 0.5},
+        {"at": "5.4.2", "len": 1, "sound": "hat", "level": -11.8, "shift": -0.25},
+        {"at": "5.4.2", "len": 1, "sound": "hat", "level": -11.1},
+        {"at": "5.4.2", "len": 1, "sound": "hat", "level": -10.5, "shift": 0.25},
+        {"at": "5.4.3", "len": 1, "sound": "hat", "level": -9.8, "shift": -0.5},
+        {"at": "5.4.3", "len": 1, "sound": "hat", "level": -9.3, "shift": -0.25},
+        {"at": "5.4.3", "len": 1, "sound": "hat", "level": -8.7},
+        {"at": "5.4.3", "len": 1, "sound": "hat", "level": -8.2, "shift": 0.25},
+        {"at": "5.4.3", "len": 1, "sound": "hat", "level": -7.8, "shift": 0.5},
+        {"at": "5.4.4", "len": 1, "sound": "hat", "level": -7.3, "shift": -0.25},
+        {"at": "5.4.4", "len": 1, "sound": "hat", "level": -6.9},
+        {"at": "5.4.4", "len": 0.75, "sound": "hat", "level": -6.5, "shift": 0.25}
+      ]
+    },
+    {
+      "name": "voice build",
+      "lane": "voice",
+      "bars": 2,
+      "notes": [
+        {"at": "1.1.2", "len": 3.27, "sound": "can", "pitch": "F4", "from": "Eb4", "level": -2.5, "shift": 0.33},
+        {"at": "1.2.1", "len": 3.79, "sound": "go", "pitch": "Ab4", "from": "F4", "level": -2.5, "shift": 0.21},
+        {"at": "1.3.1", "len": 2.69, "sound": "we", "pitch": "F4", "from": "Ab4", "level": -2.5, "shift": -0.49},
+        {"at": "1.3.3", "len": 3.27, "sound": "can", "pitch": "G4", "from": "F4", "level": -2.5, "shift": -0.47},
+        {"at": "1.4.1", "len": 3.39, "sound": "go", "pitch": "Bb4", "from": "G4", "level": -2.5, "shift": 0.41},
+        {"at": "1.4.4", "len": 2.19, "sound": "go_chop", "pitch": "Ab4", "level": -4.0, "shift": 0.41},
+        {"at": "2.1.2", "len": 2.19, "sound": "go_chop", "pitch": "Bb4", "level": -4.0, "shift": 0.41},
+        {"at": "2.1.4", "len": 1.59, "sound": "go_chop", "pitch": "C5", "level": -4.0, "shift": 0.41},
+        {"at": "2.2.1", "len": 1.59, "sound": "go_chop", "pitch": "C5", "level": -4.0, "shift": 0.41},
+        {"at": "2.2.2", "len": 1.59, "sound": "go_chop", "pitch": "D5", "level": -4.0, "shift": 0.41},
+        {"at": "2.2.3", "len": 1.59, "sound": "go_chop", "pitch": "D5", "level": -4.0, "shift": 0.41},
+        {"at": "2.2.4", "len": 2.19, "sound": "go_chop", "pitch": "Eb5", "level": -4.0, "shift": 0.41}
+      ]
+    },
+    {
+      "name": "chords build",
+      "lane": "chords",
+      "bars": 2,
+      "notes": [
+        {"at": "1.1.1", "len": 15.6, "sound": "build1", "pitch": "C#3 Ab3 C4 Eb4 G4", "level": -2.8},
+        {"at": "1.1.1", "len": 25.8, "sound": "riser", "level": -1.4},
+        {"at": "2.1.1", "len": 9.6, "sound": "build2", "pitch": "Eb3 Bb3 D4 F4 Bb4", "level": -2.8}
+      ]
+    },
+    {
+      "name": "snare build",
+      "lane": "snare",
+      "bars": 2,
+      "notes": [
+        {"at": "1.1.1", "len": 2, "sound": "crack", "level": 2.5},
+        {"at": "1.2.1", "len": 2, "sound": "crack", "level": 2.5},
+        {"at": "1.3.1", "len": 2, "sound": "crack", "level": 2.5},
+        {"at": "1.4.1", "len": 2, "sound": "crack", "level": 2.5},
+        {"at": "2.1.1", "len": 1, "sound": "crack", "level": 2.5},
+        {"at": "2.1.2", "len": 1, "sound": "crack", "level": 3.1},
+        {"at": "2.1.3", "len": 1, "sound": "crack", "level": 3.7},
+        {"at": "2.1.4", "len": 1, "sound": "crack", "level": 4.2},
+        {"at": "2.2.1", "len": 0.5, "sound": "roll", "pitch": "Bb3", "level": -0.3},
+        {"at": "2.2.1", "len": 0.5, "sound": "roll", "pitch": "Bb3", "level": 0.4, "shift": 0.5},
+        {"at": "2.2.2", "len": 0.5, "sound": "roll", "pitch": "B3", "level": 1.1},
+        {"at": "2.2.3", "len": 0.5, "sound": "roll", "pitch": "B3", "level": 1.7, "shift": -0.5},
+        {"at": "2.2.3", "len": 0.5, "sound": "roll", "pitch": "C4", "level": 2.3},
+        {"at": "2.2.3", "len": 0.5, "sound": "roll", "pitch": "C4", "level": 2.9, "shift": 0.5},
+        {"at": "2.2.4", "len": 0.5, "sound": "roll", "pitch": "C#4", "level": 3.4},
+        {"at": "2.3.1", "len": 0.5, "sound": "roll", "pitch": "C#4", "level": 3.9, "shift": -0.5},
+        {"at": "2.3.1", "len": 0.5, "sound": "roll", "pitch": "D4", "level": 4.3},
+        {"at": "2.3.1", "len": 0.5, "sound": "roll", "pitch": "D4", "level": 4.8, "shift": 0.5},
+        {"at": "2.3.2", "len": 0.5, "sound": "roll", "pitch": "Eb4", "level": 5.2},
+        {"at": "2.3.3", "len": 0.5, "sound": "roll", "pitch": "Eb4", "level": 5.6, "shift": -0.5}
+      ]
+    },
+    {
+      "name": "hats build",
+      "lane": "hats",
+      "bars": 2,
+      "notes": [
+        {"at": "1.1.1", "len": 1, "sound": "hat", "level": 2.8, "shift": -0.5},
+        {"at": "1.1.1", "len": 1, "sound": "hat", "level": 3.2, "shift": -0.25}
+      ]
+    },
+    {
+      "name": "voice future bass",
+      "lane": "voice",
+      "bars": 6,
+      "notes": [
+        {"at": "1.4.1", "len": 4, "sound": "all_reverse", "pitch": "G4", "level": -7.0},
+        {"at": "2.1.1", "len": 2.4, "sound": "all", "pitch": "G4", "level": -1.0},
+        {"at": "2.1.1", "len": 2.4, "sound": "all_harm", "pitch": "D4", "level": -1.0},
+        {"at": "2.1.3", "len": 2.69, "sound": "we", "pitch": "Bb4", "from": "G4", "level": -1.0, "shift": -0.29},
+        {"at": "2.1.3", "len": 2.69, "sound": "we_harm", "pitch": "F4", "from": "D4", "level": -1.0, "shift": -0.29},
+        {"at": "2.2.1", "len": 10.53, "sound": "know", "pitch": "C5", "from": "Bb4", "level": -1.0, "shift": 0.07},
+        {"at": "2.2.1", "len": 10.53, "sound": "know_harm", "pitch": "G4", "from": "F4", "level": -1.0, "shift": 0.07},
+        {"at": "4.1.1", "len": 3.64, "sound": "how", "pitch": "Eb5", "level": -1.0, "shift": -0.44},
+        {"at": "4.1.1", "len": 3.64, "sound": "how_harm", "pitch": "B4", "level": -1.0, "shift": -0.44},
+        {"at": "4.1.4", "len": 6.53, "sound": "low", "pitch": "D5", "from": "Eb5", "level": -1.0, "shift": -0.33},
+        {"at": "4.1.4", "len": 6.53, "sound": "low_harm", "pitch": "Bb4", "from": "B4", "level": -1.0, "shift": -0.33},
+        {"at": "4.3.2", "len": 2.59, "sound": "we", "pitch": "Bb4", "from": "D5", "level": -1.0, "shift": 0.11},
+        {"at": "4.3.2", "len": 2.59, "sound": "we_harm", "pitch": "F#4", "from": "Bb4", "level": -1.0, "shift": 0.11},
+        {"at": "4.3.4", "len": 3.87, "sound": "can", "pitch": "C5", "from": "Bb4", "level": -1.0, "shift": -0.07},
+        {"at": "4.3.4", "len": 3.87, "sound": "can_harm", "pitch": "Ab4", "from": "F#4", "level": -1.0, "shift": -0.07},
+        {"at": "5.3.4", "len": 5, "sound": "go_reverse", "pitch": "Eb5", "level": -7.0},
+        {"at": "5.4.4", "len": 7.39, "sound": "go", "pitch": "Eb5", "level": -1.0, "shift": 0.41},
+        {"at": "5.4.4", "len": 7.39, "sound": "go_harm", "pitch": "Bb4", "level": -1.0, "shift": 0.41},
+        {"at": "6.3.1", "len": 3.04, "sound": "how", "pitch": "D5", "from": "Eb5", "level": -1.0, "shift": 0.16},
+        {"at": "6.3.1", "len": 3.04, "sound": "how_harm", "pitch": "A4", "from": "Bb4", "level": -1.0, "shift": 0.16},
+        {"at": "6.3.4", "len": 4.73, "sound": "low", "pitch": "Bb4", "from": "D5", "level": -1.0, "shift": -0.33},
+        {"at": "6.3.4", "len": 4.73, "sound": "low_harm", "pitch": "F4", "from": "A4", "level": -1.0, "shift": -0.33}
+      ]
+    },
+    {
+      "name": "chords future bass",
+      "lane": "chords",
+      "bars": 6,
+      "notes": [
+        {"at": "1.1.1", "len": 2.8, "sound": "swell_short", "pitch": "C#3 Ab3 C4 Eb4 F4", "level": -1.0},
+        {"at": "1.1.4", "len": 2.8, "sound": "swell_short", "pitch": "C#3 Ab3 C4 Eb4 F4", "level": -1.0},
+        {"at": "1.2.3", "len": 1.8, "sound": "swell_short", "pitch": "C#3 Ab3 C4 Eb4 F4", "level": -1.0},
+        {"at": "1.3.1", "len": 7.6, "sound": "swell", "pitch": "C#3 Ab3 C4 Eb4 F4", "level": -1.0},
+        {"at": "2.1.1", "len": 7, "sound": "swell_soft", "pitch": "Eb3 Bb3 D4 F4 G4", "level": -1.0},
+        {"at": "3.1.1", "len": 2.8, "sound": "swell_short", "pitch": "F3 Ab3 C4 Eb4 G4", "level": -1.0},
+        {"at": "3.1.4", "len": 2.8, "sound": "swell_short", "pitch": "F3 Ab3 C4 Eb4 G4", "level": -1.0},
+        {"at": "3.2.3", "len": 1.8, "sound": "swell_short", "pitch": "F3 Ab3 C4 Eb4 G4", "level": -1.0},
+        {"at": "3.3.1", "len": 7.6, "sound": "swell", "pitch": "F3 Ab3 C4 Eb4 G4", "level": -1.0},
+        {"at": "4.1.1", "len": 7, "sound": "swell_soft", "pitch": "C3 G3 Bb3 Eb4 G4", "level": -1.0},
+        {"at": "5.1.1", "len": 2.8, "sound": "swell_short", "pitch": "C#3 Ab3 C4 F4 Ab4", "level": -1.0},
+        {"at": "5.1.4", "len": 2.8, "sound": "swell_short", "pitch": "C#3 Ab3 C4 F4 Ab4", "level": -1.0},
+        {"at": "5.2.3", "len": 1.8, "sound": "swell_short", "pitch": "C#3 Ab3 C4 F4 Ab4", "level": -1.0},
+        {"at": "5.3.1", "len": 7.6, "sound": "swell_fast", "pitch": "C#3 Ab3 C4 F4 Ab4", "level": -1.0},
+        {"at": "6.1.1", "len": 7, "sound": "swell_soft", "pitch": "Eb3 Bb3 D4 G4 Bb4", "level": -1.0}
+      ]
+    },
+    {
+      "name": "bass future bass",
+      "lane": "bass",
+      "bars": 6,
+      "notes": [
+        {"at": "1.1.1", "len": 5.8, "sound": "floor", "pitch": "C#1", "level": -7.1},
+        {"at": "1.2.3", "len": 4.8, "sound": "floor", "pitch": "C#1", "level": -7.1},
+        {"at": "1.3.4", "len": 4.8, "sound": "floor", "pitch": "C#1", "level": -7.1},
+        {"at": "2.1.1", "len": 7.8, "sound": "floor", "pitch": "Eb1", "level": -7.1},
+        {"at": "2.3.2", "len": 6.8, "sound": "floor", "pitch": "Eb1", "level": -7.1},
+        {"at": "3.1.1", "len": 5.8, "sound": "floor", "pitch": "F1", "level": -7.1},
+        {"at": "3.2.3", "len": 4.8, "sound": "floor", "pitch": "F1", "level": -7.1},
+        {"at": "3.3.4", "len": 4.8, "sound": "floor", "pitch": "F1", "level": -7.1},
+        {"at": "4.1.1", "len": 7.8, "sound": "floor", "pitch": "C1", "level": -7.1},
+        {"at": "4.3.2", "len": 6.8, "sound": "floor", "pitch": "C1", "level": -7.1},
+        {"at": "5.1.1", "len": 5.8, "sound": "floor", "pitch": "C#1", "level": -7.1},
+        {"at": "5.2.3", "len": 4.8, "sound": "floor", "pitch": "C#1", "level": -7.1},
+        {"at": "5.3.4", "len": 4.8, "sound": "floor", "pitch": "C#1", "level": -7.1},
+        {"at": "6.1.1", "len": 7.8, "sound": "floor", "pitch": "Eb1", "level": -7.1},
+        {"at": "6.3.2", "len": 6.8, "sound": "floor", "pitch": "Eb1", "level": -7.1}
+      ]
+    },
+    {
+      "name": "snare future bass",
+      "lane": "snare",
+      "bars": 2,
+      "notes": [
+        {"at": "1.3.1", "len": 2, "sound": "snare", "level": -1.6},
+        {"at": "2.3.1", "len": 2, "sound": "snare", "level": -1.6}
+      ]
+    },
+    {
+      "name": "snare future bass end",
+      "lane": "snare",
+      "bars": 2,
+      "notes": [
+        {"at": "1.3.1", "len": 2, "sound": "snare", "level": -1.6},
+        {"at": "2.3.1", "len": 2, "sound": "snare", "level": -1.6}
+      ]
+    },
+    {
+      "name": "kick future bass",
+      "lane": "kick",
+      "bars": 2,
+      "notes": [
+        {"at": "1.1.1", "len": 1, "sound": "kick", "level": -1.6},
+        {"at": "1.2.3", "len": 1, "sound": "kick", "level": -3.0},
+        {"at": "1.3.4", "len": 1, "sound": "kick", "level": -3.0},
+        {"at": "2.1.1", "len": 1, "sound": "kick", "level": -1.6},
+        {"at": "2.2.3", "len": 1, "sound": "kick", "level": -3.0}
+      ]
+    },
+    {
+      "name": "kick future bass end",
+      "lane": "kick",
+      "bars": 2,
+      "notes": [
+        {"at": "1.1.1", "len": 1, "sound": "kick", "level": -1.6},
+        {"at": "1.2.3", "len": 1, "sound": "kick", "level": -3.0},
+        {"at": "1.3.4", "len": 1, "sound": "kick", "level": -3.0},
+        {"at": "2.1.1", "len": 1, "sound": "kick", "level": -1.6},
+        {"at": "2.2.3", "len": 1, "sound": "kick", "level": -3.0}
+      ]
+    },
+    {
+      "name": "hats future bass",
+      "lane": "hats",
+      "bars": 6,
+      "notes": [
+        {"at": "1.1.1", "len": 16, "sound": "crash", "level": -8.5},
+        {"at": "1.1.3", "len": 1, "sound": "hat", "level": -10.9},
+        {"at": "1.2.1", "len": 1, "sound": "hat_open", "level": -10.9},
+        {"at": "1.3.3", "len": 1, "sound": "hat", "level": -10.9},
+        {"at": "1.4.1", "len": 1, "sound": "hat_open", "level": -10.9},
+        {"at": "1.4.3", "len": 1, "sound": "hat", "level": -10.9},
+        {"at": "2.1.3", "len": 1, "sound": "hat", "level": -10.9},
+        {"at": "2.2.1", "len": 1, "sound": "hat_open", "level": -10.9},
+        {"at": "2.3.3", "len": 1, "sound": "hat", "level": -10.9},
+        {"at": "2.4.1", "len": 1, "sound": "hat_open", "level": -10.9},
+        {"at": "2.4.3", "len": 1, "sound": "hat", "level": -10.9},
+        {"at": "3.1.3", "len": 1, "sound": "hat", "level": -10.9},
+        {"at": "3.2.1", "len": 1, "sound": "hat_open", "level": -10.9},
+        {"at": "3.3.3", "len": 1, "sound": "hat", "level": -10.9},
+        {"at": "3.4.1", "len": 1, "sound": "hat_open", "level": -10.9},
+        {"at": "3.4.3", "len": 1, "sound": "hat", "level": -10.9},
+        {"at": "4.1.3", "len": 1, "sound": "hat", "level": -10.9},
+        {"at": "4.2.1", "len": 1, "sound": "hat_open", "level": -10.9},
+        {"at": "4.3.3", "len": 1, "sound": "hat", "level": -10.9},
+        {"at": "4.4.1", "len": 1, "sound": "hat_open", "level": -10.9},
+        {"at": "4.4.2", "len": 1, "sound": "hat", "level": -14.7},
+        {"at": "4.4.2", "len": 1, "sound": "hat", "level": -13.1, "shift": 0.33},
+        {"at": "4.4.3", "len": 1, "sound": "hat", "level": -11.8, "shift": -0.33},
+        {"at": "4.4.3", "len": 1, "sound": "hat", "level": -10.6},
+        {"at": "4.4.3", "len": 1, "sound": "hat", "level": -9.6, "shift": 0.33},
+        {"at": "4.4.4", "len": 1, "sound": "hat", "level": -8.7, "shift": -0.33},
+        {"at": "4.4.4", "len": 1, "sound": "hat", "level": -7.8},
+        {"at": "4.4.4", "len": 1, "sound": "hat", "level": -7.1, "shift": 0.33},
+        {"at": "5.1.1", "len": 1, "sound": "hat", "level": -6.4, "shift": -0.33},
+        {"at": "5.1.3", "len": 1, "sound": "hat", "level": -10.9},
+        {"at": "5.2.1", "len": 1, "sound": "hat_open", "level": -10.9},
+        {"at": "5.3.3", "len": 1, "sound": "hat", "level": -10.9},
+        {"at": "5.4.1", "len": 1, "sound": "hat_open", "level": -10.9},
+        {"at": "5.4.3", "len": 1, "sound": "hat", "level": -10.9},
+        {"at": "6.1.3", "len": 1, "sound": "hat", "level": -10.9},
+        {"at": "6.2.1", "len": 1, "sound": "hat_open", "level": -10.9},
+        {"at": "6.3.3", "len": 1, "sound": "hat", "level": -10.9},
+        {"at": "6.4.1", "len": 1, "sound": "hat_open", "level": -10.9},
+        {"at": "6.4.2", "len": 1, "sound": "hat", "level": -14.7},
+        {"at": "6.4.2", "len": 1, "sound": "hat", "level": -13.1, "shift": 0.33},
+        {"at": "6.4.3", "len": 1, "sound": "hat", "level": -11.8, "shift": -0.33},
+        {"at": "6.4.3", "len": 1, "sound": "hat", "level": -10.6},
+        {"at": "6.4.3", "len": 1, "sound": "hat", "level": -9.6, "shift": 0.33},
+        {"at": "6.4.4", "len": 1, "sound": "hat", "level": -8.7, "shift": -0.33},
+        {"at": "6.4.4", "len": 1, "sound": "hat", "level": -7.8},
+        {"at": "6.4.4", "len": 0.67, "sound": "hat", "level": -7.1, "shift": 0.33}
+      ]
+    },
+    {
+      "name": "voice finale",
+      "lane": "voice",
+      "bars": 4,
+      "notes": [
+        {"at": "3.3.2", "len": 2.29, "sound": "we", "pitch": "Bb4", "level": -0.4, "shift": -0.29},
+        {"at": "3.3.3", "len": 2.67, "sound": "can", "pitch": "C5", "from": "Bb4", "level": -0.4, "shift": 0.33},
+        {"at": "3.4.2", "len": 3.19, "sound": "go", "pitch": "Eb5", "from": "C5", "level": -0.4, "shift": -0.39}
+      ]
+    },
+    {
+      "name": "chords finale",
+      "lane": "chords",
+      "bars": 4,
+      "notes": [
+        {"at": "1.3.3", "len": 5.6, "sound": "swell", "pitch": "F3 Ab3 C4 Eb4 G4", "level": 0.2},
+        {"at": "4.1.1", "len": 7.4, "sound": "swell_even", "pitch": "F3 Ab3 C4 Eb4 G4", "level": 0.2}
+      ]
+    },
+    {
+      "name": "bass finale",
+      "lane": "bass",
+      "bars": 4,
+      "notes": [
+        {"at": "1.1.1", "len": 7.4, "sound": "sweep", "pitch": "F1", "level": -1.2},
+        {"at": "1.3.3", "len": 5.6, "sound": "floor", "pitch": "F1", "level": -1.2},
+        {"at": "2.1.1", "len": 3.4, "sound": "growl", "pitch": "C#1", "level": -1.2},
+        {"at": "2.2.1", "len": 3.4, "sound": "growl3", "pitch": "C#1", "level": -1.2, "shift": -0.1},
+        {"at": "2.3.3", "len": 5.6, "sound": "eight", "pitch": "C#2", "from": "C#1", "level": -1.2},
+        {"at": "3.1.1", "len": 1.8, "sound": "organ", "pitch": "Eb2", "level": -1.2},
+        {"at": "3.1.4", "len": 1.4, "sound": "organ", "pitch": "Eb2", "level": -2.7, "shift": 0.3},
+        {"at": "3.2.3", "len": 1.6, "sound": "organ", "pitch": "Eb3", "level": -3.2},
+        {"at": "4.1.1", "len": 7.4, "sound": "floor", "pitch": "F1", "level": -1.2}
+      ]
+    },
+    {
+      "name": "snare finale",
+      "lane": "snare",
+      "bars": 4,
+      "notes": [
+        {"at": "1.3.1", "len": 2, "sound": "snare", "level": -0.7},
+        {"at": "2.3.1", "len": 2, "sound": "snare", "level": -0.7},
+        {"at": "3.2.1", "len": 2, "sound": "crack", "level": -0.7},
+        {"at": "3.3.1", "len": 2, "sound": "snare", "level": -0.7},
+        {"at": "4.3.1", "len": 2, "sound": "snare", "level": -0.7},
+        {"at": "4.3.3", "len": 1, "sound": "tom", "pitch": "F3", "level": -2.7},
+        {"at": "4.3.4", "len": 1, "sound": "tom", "pitch": "F3", "level": -2.4},
+        {"at": "4.4.1", "len": 1, "sound": "tom", "pitch": "C#3", "level": -2.0},
+        {"at": "4.4.2", "len": 1, "sound": "tom", "pitch": "C#3", "level": -1.7},
+        {"at": "4.4.3", "len": 1, "sound": "tom", "pitch": "Ab2", "level": -1.5},
+        {"at": "4.4.4", "len": 1, "sound": "tom", "pitch": "E2", "level": -1.2}
+      ]
+    },
+    {
+      "name": "kick finale",
+      "lane": "kick",
+      "bars": 4,
+      "notes": [
+        {"at": "1.1.1", "len": 1, "sound": "kick", "level": -0.7},
+        {"at": "2.1.1", "len": 1, "sound": "kick", "level": -0.7},
+        {"at": "3.1.1", "len": 1, "sound": "kick", "level": -1.2},
+        {"at": "4.1.1", "len": 1, "sound": "kick", "level": -0.7},
+        {"at": "4.2.3", "len": 1, "sound": "kick", "level": -2.1}
+      ]
+    },
+    {
+      "name": "hats finale",
+      "lane": "hats",
+      "bars": 4,
+      "notes": [
+        {"at": "1.1.1", "len": 1, "sound": "hat", "level": -5.5, "shift": -0.33},
+        {"at": "1.1.1", "len": 16, "sound": "crash", "level": -7.7},
+        {"at": "1.1.3", "len": 1, "sound": "hat", "level": -13.1},
+        {"at": "1.2.1", "len": 1, "sound": "hat_open", "level": -8.3},
+        {"at": "1.2.3", "len": 1, "sound": "hat", "level": -13.1},
+        {"at": "2.3.3", "len": 1, "sound": "hat", "level": -13.9, "shift": -0.5},
+        {"at": "2.3.3", "len": 1, "sound": "hat", "level": -11.6, "shift": -0.08},
+        {"at": "2.3.3", "len": 1, "sound": "hat", "level": -9.8, "shift": 0.33},
+        {"at": "2.3.4", "len": 1, "sound": "hat", "level": -8.3, "shift": -0.25},
+        {"at": "2.3.4", "len": 1, "sound": "hat", "level": -7.0, "shift": 0.17},
+        {"at": "2.4.1", "len": 1, "sound": "hat", "level": -5.9, "shift": -0.42},
+        {"at": "2.4.1", "len": 1, "sound": "hat", "level": -5.2},
+        {"at": "2.4.1", "len": 1, "sound": "hat", "level": -5.5, "shift": 0.25},
+        {"at": "2.4.1", "len": 1, "sound": "hat", "level": -5.8, "shift": 0.5},
+        {"at": "2.4.2", "len": 1, "sound": "hat", "level": -6.2, "shift": -0.25},
+        {"at": "2.4.2", "len": 1, "sound": "hat", "level": -6.6},
+        {"at": "2.4.2", "len": 1, "sound": "hat", "level": -7.0, "shift": 0.25},
+        {"at": "2.4.3", "len": 1, "sound": "hat", "level": -7.4, "shift": -0.5},
+        {"at": "2.4.3", "len": 1, "sound": "hat", "level": -7.8, "shift": -0.25},
+        {"at": "2.4.3", "len": 1, "sound": "hat", "level": -8.3},
+        {"at": "2.4.3", "len": 1, "sound": "hat", "level": -8.7, "shift": 0.25},
+        {"at": "2.4.3", "len": 1, "sound": "hat", "level": -9.3, "shift": 0.5},
+        {"at": "2.4.4", "len": 1, "sound": "hat", "level": -9.8, "shift": -0.25},
+        {"at": "2.4.4", "len": 1, "sound": "hat", "level": -10.4},
+        {"at": "2.4.4", "len": 1, "sound": "hat", "level": -11.0, "shift": 0.25},
+        {"at": "3.1.1", "len": 1, "sound": "hat", "level": -11.6, "shift": -0.5},
+        {"at": "3.1.1", "len": 1, "sound": "hat", "level": -12.4, "shift": -0.25},
+        {"at": "3.1.2", "len": 1, "sound": "hat", "level": -10.6, "shift": 0.3},
+        {"at": "3.1.3", "len": 1, "sound": "hat_open", "level": -5.2},
+        {"at": "3.1.4", "len": 1, "sound": "hat", "level": -10.6, "shift": 0.3},
+        {"at": "3.2.2", "len": 1, "sound": "hat", "level": -10.6, "shift": 0.3},
+        {"at": "3.2.3", "len": 1, "sound": "hat_open", "level": -5.2},
+        {"at": "3.2.4", "len": 1, "sound": "hat", "level": -10.6, "shift": 0.3}
+      ]
+    },
+    {
+      "name": "voice outro",
+      "lane": "voice",
+      "bars": 1,
+      "notes": [
+        {"at": "1.2.4", "len": 3.04, "sound": "how_monster", "pitch": "F2", "level": -4.6, "shift": -0.44},
+        {"at": "1.3.2", "len": 4.53, "sound": "low_monster", "pitch": "C2", "level": -4.6, "shift": 0.13}
+      ]
+    },
+    {
+      "name": "chords outro",
+      "lane": "chords",
+      "bars": 1,
+      "notes": [
+        {"at": "1.1.1", "len": 7, "sound": "swell_last", "pitch": "F2 C3 Ab3 C4 G4", "level": -3.1}
+      ]
+    },
+    {
+      "name": "bass outro",
+      "lane": "bass",
+      "bars": 1,
+      "notes": [
+        {"at": "1.1.1", "len": 6.5, "sound": "floor", "pitch": "F1", "level": -7.3}
+      ]
+    },
+    {
+      "name": "kick outro",
+      "lane": "kick",
+      "bars": 1,
+      "notes": [
+        {"at": "1.1.1", "len": 1, "sound": "kick", "level": -2.8}
+      ]
+    },
+    {
+      "name": "hats outro",
+      "lane": "hats",
+      "bars": 1,
+      "notes": [
+        {"at": "1.1.1", "len": 16, "sound": "crash", "level": -11.9}
+      ]
+    }
+  ],
+  "arrangement": [
+    {"pattern": "voice intro", "bar": 1},
+    {"pattern": "chords intro", "bar": 1},
+    {"pattern": "snare intro", "bar": 1},
+    {"pattern": "kick intro", "bar": 1},
+    {"pattern": "hats intro", "bar": 1},
+    {"pattern": "voice uk garage", "bar": 5},
+    {"pattern": "chords uk garage", "bar": 5},
+    {"pattern": "bass uk garage", "bar": 5},
+    {"pattern": "snare uk garage", "bar": 5, "times": 2},
+    {"pattern": "snare uk garage end", "bar": 9},
+    {"pattern": "kick uk garage", "bar": 5, "times": 2},
+    {"pattern": "kick uk garage end", "bar": 9},
+    {"pattern": "hats uk garage", "bar": 5, "times": 2},
+    {"pattern": "hats uk garage end", "bar": 9},
+    {"pattern": "voice dubstep", "bar": 11},
+    {"pattern": "bass dubstep", "bar": 11},
+    {"pattern": "snare dubstep", "bar": 11, "times": 2},
+    {"pattern": "snare dubstep end", "bar": 15},
+    {"pattern": "kick dubstep", "bar": 11},
+    {"pattern": "hats dubstep", "bar": 11},
+    {"pattern": "voice breath", "bar": 17},
+    {"pattern": "chords breath", "bar": 17},
+    {"pattern": "voice trap", "bar": 18},
+    {"pattern": "chords trap", "bar": 18},
+    {"pattern": "bass trap", "bar": 18},
+    {"pattern": "snare trap", "bar": 18},
+    {"pattern": "kick trap", "bar": 18},
+    {"pattern": "hats trap", "bar": 18},
+    {"pattern": "voice build", "bar": 23},
+    {"pattern": "chords build", "bar": 23},
+    {"pattern": "snare build", "bar": 23},
+    {"pattern": "hats build", "bar": 23},
+    {"pattern": "voice future bass", "bar": 25},
+    {"pattern": "chords future bass", "bar": 25},
+    {"pattern": "bass future bass", "bar": 25},
+    {"pattern": "snare future bass", "bar": 25, "times": 2},
+    {"pattern": "snare future bass end", "bar": 29},
+    {"pattern": "kick future bass", "bar": 25, "times": 2},
+    {"pattern": "kick future bass end", "bar": 29},
+    {"pattern": "hats future bass", "bar": 25},
+    {"pattern": "voice finale", "bar": 31},
+    {"pattern": "chords finale", "bar": 31},
+    {"pattern": "bass finale", "bar": 31},
+    {"pattern": "snare finale", "bar": 31},
+    {"pattern": "kick finale", "bar": 31},
+    {"pattern": "hats finale", "bar": 31},
+    {"pattern": "voice outro", "bar": 35},
+    {"pattern": "chords outro", "bar": 35},
+    {"pattern": "bass outro", "bar": 35},
+    {"pattern": "kick outro", "bar": 35},
+    {"pattern": "hats outro", "bar": 35}
+  ]
+}

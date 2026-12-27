@@ -1,0 +1,67 @@
+/// The audio producer: one task that owns the mixer and feeds the bridge.
+namespace retake.app
+
+/// Frames rendered per write.
+pub const BLOCK: u64 = 64
+/// Frames queued ahead of the device, and the device buffer asked for.
+pub const TARGET: u32 = 192
+pub const DEVICE: u32 = 64
+
+/// Shared with the window loop. Atomics only.
+pub struct Link {
+    pub stop: std.sync.Atomic<bool>
+    pub lost: std.sync.Atomic<bool>
+    pub reopen: std.sync.Atomic<bool>
+    /// The newest load installed in the mixer.
+    pub installed: std.sync.Atomic<u64>
+}
+
+pub fn Link.new() -> Link {
+    Link {
+        stop: std.sync.Atomic.new(false),
+        lost: std.sync.Atomic.new(false),
+        reopen: std.sync.Atomic.new(false),
+        installed: std.sync.Atomic.new(0u64),
+    }
+}
+
+/// Runs until `stop`. It does not allocate, lock or touch files.
+pub fn produce(o: retake.audio.Output, controls: retake.mixer.Controls, link: Link,
+    sets: std.sync.Channel<SetMsg>, retired: std.sync.Channel<retake.mixer.LaneSet>,
+) needs { retake.audio.Device, std.tasks.Tasks } {
+    let mixer = retake.mixer.Mixer.new(retake.mixer.LaneSet.empty())
+    let block: Vec<f32> = Vec.filled(BLOCK * 2, 0.0f32)
+    let _ = retake.audio.realtime_thread(64u32)
+    let _ = o.write(block.view_of())
+    let _ = o.write(block.view_of())
+    try { o.start()? } catch { retake.audio.DeviceError { .. } => link.lost.store(true, std.sync.Ordering.Release) }
+    while !link.stop.load(std.sync.Ordering.Acquire) {
+        while sets.try_recv() is .Ok(msg) {
+            let SetMsg { slot, gen, set } = move msg
+            let old = mixer.put_set(slot, move set)
+            let _ = retired.try_send(move old)
+            link.installed.store(gen, std.sync.Ordering.Release)
+        }
+        if link.lost.load(std.sync.Ordering.Acquire) {
+            // Wait for the person. Then open the device the system uses now.
+            if !link.reopen.load(std.sync.Ordering.Acquire) {
+                try { std.tasks.sleep(std.time.millis(20))? } catch { std.tasks.Cancelled { .. } => {} }
+                continue
+            }
+            try {
+                o.reopen()?
+                link.lost.store(false, std.sync.Ordering.Release)
+            } catch { retake.audio.DeviceError { .. } => {} }
+            link.reopen.store(false, std.sync.Ordering.Release)
+            continue
+        }
+        if o.lost() {
+            controls.pause()
+            link.lost.store(true, std.sync.Ordering.Release)
+            continue
+        }
+        if o.wait(64u32, 100000u32) < 64 { continue }
+        retake.mixer.process(mut mixer, controls, mut block.items.slice_mut(0, BLOCK * 2))
+        let _ = o.write(block.view_of())
+    }
+}

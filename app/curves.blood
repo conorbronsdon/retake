@@ -1,0 +1,465 @@
+/// Parameter curves: what drove each note. Data and geometry here; nodes in timeline and draw.
+namespace retake.app
+
+/// One parameter of one note. Times are seconds from the start of the note.
+pub struct CurveLine {
+    pub name: str
+    pub source: str
+    pub t: Vec<f32>
+    pub v: Vec<f32>
+}
+
+/// A parameter of a lane, with its range over the whole song.
+pub struct Param { pub name: str, pub unit: str, pub lo: f32, pub hi: f32 }
+
+/// What one lane needs to draw its curves. `params` is empty without curves.json.
+pub struct LaneInfo {
+    /// In order of importance: pitch, level, then the instrument's own.
+    pub params: Vec<Param> = []
+    /// The main modulation: "cutoff", else the first own parameter, else "".
+    pub shade: str = ""
+    /// Sounds without pitch sit on their own heights, in this order.
+    pub sounds: Vec<str> = []
+    /// No note of the lane has a pitch in the song: drums, the kick included.
+    pub drum: bool = false
+    /// Params before this index get a row at once; the rest repeat the shape of one of
+    /// them and wait behind "more".
+    pub shown: u64 = 0
+}
+
+pub struct ClipView {
+    pub start: f32
+    pub end: f32
+    pub pattern: str
+    /// The line of `arrangement`, in bars. 0 bars: not known, so the clip cannot change.
+    pub bar: u64 = 0
+    pub bars: u64 = 0
+    pub skip: u64 = 0
+    /// The length of its pattern.
+    pub loop_bars: u64 = 1
+}
+
+pub fn LaneInfo.param(i: LaneInfo, name: str) -> Option<u64> {
+    for k in 0..i.params.len() { if i.params[k].name == name { return .Some(k) } }
+    .None
+}
+
+/// The value at `t`, linear between points. Held flat outside.
+pub fn value_at(c: CurveLine, t: f32) -> f32 {
+    let n = c.t.len()
+    if n == 0 { return 0.0 }
+    let lo: u64 = 0
+    let hi = n
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if c.t[mid] <= t { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == 0 { return c.v[0] }
+    if lo == n { return c.v[n - 1] }
+    let a = c.t[lo - 1]
+    let b = c.t[lo]
+    if b <= a { return c.v[lo] }
+    c.v[lo - 1] + (c.v[lo] - c.v[lo - 1]) * ((t - a) / (b - a))
+}
+
+/// The highest value between `a` and `b`. A short attack must not fall between two steps.
+pub fn peak_in(c: CurveLine, a: f32, b: f32) -> f32 {
+    let best = std.num.max(value_at(c, a), value_at(c, b))
+    for i in 0..c.t.len() {
+        if c.t[i] > b { break }
+        if c.t[i] >= a { best = std.num.max(best, c.v[i]) }
+    }
+    best
+}
+
+/// 0..1 in the range of a parameter. Pitch and cutoff are heard on a log scale.
+pub fn scaled(p: Param, v: f32) -> f32 {
+    if p.name == "pitch" || p.name == "cutoff" {
+        let lo = std.f32.log10(std.num.max(p.lo, 1.0))
+        let hi = std.f32.log10(std.num.max(p.hi, 1.0))
+        // At least one octave, so that a single note does not fill the lane.
+        let span = std.num.max(hi - lo, 0.30103)
+        let base = (lo + hi - span) * 0.5
+        return std.num.clamp((std.f32.log10(std.num.max(v, 1.0)) - base) / span, 0.0, 1.0)
+    }
+    if p.hi - p.lo <= 0.0 { return 0.5 }
+    std.num.clamp((v - p.lo) / (p.hi - p.lo), 0.0, 1.0)
+}
+
+/// The value at 0..1 of the range: the inverse of `scaled`.
+pub fn unscaled(p: Param, u: f32) -> f32 {
+    if p.name == "pitch" || p.name == "cutoff" {
+        let lo = std.f32.log10(std.num.max(p.lo, 1.0))
+        let hi = std.f32.log10(std.num.max(p.hi, 1.0))
+        let span = std.num.max(hi - lo, 0.30103)
+        return std.f32.exp(((lo + hi - span) * 0.5 + u * span) * 2.302585)
+    }
+    p.lo + u * (p.hi - p.lo)
+}
+
+/// A curve row is 44 pt high; the curve uses 36 pt of it.
+pub fn curve_y(u: f32) -> f32 { 40.0 - u * 36.0 }
+pub fn curve_level(y: f32) -> f32 { std.num.clamp((40.0 - y) / 36.0, 0.0, 1.0) }
+
+/// How long the drawn note lasts: to the end of its level curve.
+pub fn note_dur(b: Block) -> f32 {
+    for c in b.lines {
+        if c.name == "level" && !c.t.is_empty() { return std.num.max(c.t[c.t.len() - 1], 0.005) }
+    }
+    std.num.max(b.len, 0.005)
+}
+
+priv fn line_named(b: Block, name: str) -> Option<u64> {
+    for i in 0..b.lines.len() { if b.lines[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// A quad with two vertical edges: (x0, a0..b0) to (x1, a1..b1). Shared edges are exact.
+pub fn quad(mut tris: Vec<ui.engine.TriInst>, x0: f32, a0: f32, b0: f32, x1: f32, a1: f32, b1: f32, ink: ui.Color) {
+    let inner = ui.engine.TRI_SHARP_CA
+    tris.push(ui.engine.tri_solid(x0, a0, x1, a1, x1, b1, ink, 1.0, std.u32.MAX, ui.engine.TRI_SHARP_BC | inner))
+    tris.push(ui.engine.tri_solid(x0, a0, x1, b1, x0, b0, ink, 1.0, std.u32.MAX, ui.engine.TRI_SHARP_AB | inner))
+}
+
+/// The same quad with a color at each corner: `a` at the top edge, `b` at the bottom edge.
+pub fn shaded(mut tris: Vec<ui.engine.TriInst>, x0: f32, a0: f32, b0: f32, x1: f32, a1: f32, b1: f32, top0: ui.Color, low0: ui.Color, top1: ui.Color, low1: ui.Color) {
+    let inner = ui.engine.TRI_SHARP_CA
+    tris.push(ui.engine.tri_inst(x0, a0, x1, a1, x1, b1, top0, top1, low1, 1.0, std.u32.MAX, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | inner))
+    tris.push(ui.engine.tri_inst(x0, a0, x1, b1, x0, b0, top0, low1, low0, 1.0, std.u32.MAX, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | inner))
+}
+
+priv fn thickness(h: f32) -> f32 { std.num.clamp(h * 0.24, 5.0, 16.0) }
+
+/// The highest point a note's ribbon reaches in a lane of height `h`.
+pub fn note_top(b: Block, info: LaneInfo, h: f32) -> f32 {
+    let thick = thickness(h)
+    let pad = thick * 0.5 + 2.0
+    let room = std.num.max(h - 2.0 * pad, 1.0)
+    let top: f32 = h
+    if !info.drum && info.param("pitch") is .Some(p) {
+        for c in b.lines {
+            if c.name != "pitch" { continue }
+            for v in c.v { top = std.num.min(top, h - pad - scaled(info.params[p], v) * room - thick * 0.5) }
+        }
+    }
+    if top < h { return top }
+    let at: f32 = 0.5
+    for i in 0..info.sounds.len() {
+        if info.sounds[i] == b.sound { at = (i.to_f32() + 0.5) / info.sounds.len().to_f32() }
+    }
+    pad + room * at - thick * 0.625
+}
+
+/// A closed lane: one ribbon per note. Height = pitch, thickness = level, shade = modulation.
+/// Only the part inside the span becomes triangles: at most one step per 2 points.
+pub fn ribbons(blocks: Vec<Block>, info: LaneInfo, span: Span, w: f32, h: f32,
+    weak: ui.Color, strong: ui.Color, chosen: ui.Color, picked: Option<(f32, f32)>,
+    outline: ui.Color = ui.Color.clear(),
+    // A plain selection: the notes keep their own color and only get the outline.
+    keep_hue: bool = false,
+    // Not empty: only these notes count as selected.
+    only: Vec<u64> = [],
+    // Notes in these times belong to a mark: an outline in the color `chosen`.
+    flagged: Vec<(f32, f32)> = [],
+    // The light around each note, as a part of its color. 0 = flat notes.
+    glow: f32 = 0.0,
+) -> Vec<ui.engine.TriInst> {
+    let tris: Vec<ui.engine.TriInst> = Vec.with_capacity(2048)
+    let thick = thickness(h)
+    let pad = thick * 0.5 + 2.0
+    let room = std.num.max(h - 2.0 * pad, 1.0)
+    let level = info.param("level")
+    let pitch = info.param("pitch")
+    let shade = info.param(info.shade)
+    for index in 0..blocks.len() {
+        let b = blocks[index]
+        let dur = note_dur(b)
+        if b.start + dur <= span.t0 || b.start >= span.t0 + span.dur { continue }
+        let nx0 = span.x(b.start, w)
+        let nx1 = std.num.max(span.x(b.start + dur, w), nx0 + 2.0)
+        let unpitched = info.drum || (!b.lines.is_empty() && line_named(b, "pitch") is .None)
+        // Fast unpitched hits keep a gap to the next hit of their sound, so they never
+        // close into a solid bar.
+        if unpitched {
+            for j in (index + 1)..std.num.min(index + 9, blocks.len()) {
+                if blocks[j].sound != b.sound { continue }
+                let next = span.x(blocks[j].start, w)
+                if next > nx0 { nx1 = std.num.min(nx1, nx0 + std.num.max((next - nx0) * 0.55, 0.75)) }
+                break
+            }
+        }
+        let x0 = std.num.max(nx0, 0.0)
+        let x1 = std.num.min(nx1, w)
+        if x1 <= x0 { continue }
+        let steps = std.num.clamp(std.f32.ceil((x1 - x0) / 2.0).to_u64(), 1, 2048)
+        let dx = (x1 - x0) / steps.to_f32()
+        let level_line = line_named(b, "level")
+        let shade_line = if info.shade.is_empty() { Option<u64>.None } else { line_named(b, info.shade) }
+        let hit = match picked { .Some((from, to)) => touches(b.start, b.len, from, to) && (only.is_empty() || only.contains(b.note)), .None => false }
+        let flag = !hit && touches_any(b.start, b.len, flagged)
+        let voices: Vec<Option<u64>> = []
+        if !unpitched {
+            for i in 0..b.lines.len() { if b.lines[i].name == "pitch" { voices.push(.Some(i)) } }
+        }
+        if voices.is_empty() { voices.push(.None) }
+        // The notes of a chord keep a gap of 1 pt.
+        let wide = thick
+        if voices.len() > 1 && pitch is .Some(p) {
+            let ys: Vec<f32> = [scaled(info.params[p], value_at(b.lines[v ?? 0], dur * 0.5)) * room for v in voices]
+            for i in 0..ys.len() {
+                for j in (i + 1)..ys.len() {
+                    let apart = std.num.max(ys[i] - ys[j], ys[j] - ys[i])
+                    if apart > 0.01 { wide = std.num.min(wide, std.num.max(apart - 1.0, 1.0)) }
+                }
+            }
+        }
+        // A pitch drop of a few milliseconds would be a tall spike when zoomed out.
+        let skip = if 0.03 * w / span.dur < 3.0 { std.num.min(0.03, dur * 0.5) } else { 0.0 }
+        // A modulation faster than 6 pt per cycle would alias: show its average.
+        let flat: Option<f32> = if shade_line is .Some(i) && shade is .Some(p) && cycle_of(b.lines[i], info.params[p]) * w / span.dur < 6.0 {
+            .Some(mean_of(b.lines[i], info.params[p]))
+        } else {
+            .None
+        }
+        for voice in voices {
+            // Unpitched: a fixed height for each sound of the lane.
+            let fixed = match info.sounds.len() {
+                0 => h * 0.5,
+                n => {
+                    let at: u64 = 0
+                    for i in 0..n { if info.sounds[i] == b.sound { at = i } }
+                    pad + room * (at.to_f32() + 0.5) / n.to_f32()
+                },
+            }
+            // The edges of a selected note, for its outline.
+            let xs: Vec<f32> = []
+            let top: Vec<f32> = []
+            let low: Vec<f32> = []
+            let px: f32 = x0
+            let py: f32 = 0.0
+            let ph: f32 = 0.0
+            // The light. It is lower between the notes of a chord, and at both ends of a note.
+            let reach_y = if voices.len() > 1 { std.num.min(5.0, wide) } else { 6.0 }
+            let shine = glow * if hit { 1.8 } else { 1.0 }
+            let pe: f32 = 0.3
+            for k in 0..(steps + 1) {
+                let x = x0 + k.to_f32() * dx
+                let t = std.num.clamp(span.time(x, w) - b.start, 0.0, dur)
+                let loud = if level_line is .Some(i) && level is .Some(p) {
+                    let reach = dx / w * span.dur * 0.5
+                    std.num.clamp(peak_in(b.lines[i], t - reach, t + reach) / std.num.max(info.params[p].hi, 0.001), 0.0, 1.0)
+                } else {
+                    0.7
+                }
+                let y = if voice is .Some(i) && pitch is .Some(p) {
+                    h - pad - scaled(info.params[p], value_at(b.lines[i], std.num.max(t, skip))) * room
+                } else {
+                    fixed
+                }
+                // A lane with several drum sounds: thickness by the cube, so loud hits stand out
+                // from quiet ones. One sound alone (the kick): thickness is the level.
+                let alone = unpitched && info.sounds.len() <= 1
+                let weight = if alone { loud * 1.6 } else if unpitched { loud * loud * loud * 1.25 } else { loud }
+                let most = if voices.len() > 1 { wide } else if alone { std.num.min(thick * 1.6, h - 4.0) } else { thick * 1.25 }
+                let half = std.num.max(std.num.min(weight * thick, most) * 0.5, 0.5)
+                if k > 0 {
+                    let ink = if hit && !keep_hue {
+                        chosen
+                    } else if unpitched {
+                        ui.Color.mix_srgb(weak, strong, 0.3 + 0.7 * std.num.min(weight, 1.0))
+                    } else if shade_line is .Some(i) && shade is .Some(p) {
+                        let m = flat ?? scaled(info.params[p], value_at(b.lines[i], std.num.clamp(span.time(x - dx * 0.5, w) - b.start, 0.0, dur)))
+                        ui.Color.mix_srgb(weak, strong, m)
+                    } else {
+                        ui.Color.mix_srgb(weak, strong, 0.35)
+                    }
+                    if glow > 0.0 {
+                        let e = std.num.clamp(std.num.min(x - x0, x1 - x) / 5.0, 0.3, 1.0)
+                        let none = ui.Color.scale_alpha(ink, 0.0)
+                        let g0 = ui.Color.scale_alpha(ink, shine * pe)
+                        let g1 = ui.Color.scale_alpha(ink, shine * e)
+                        shaded(mut tris, px, py - ph - reach_y, py - ph, x, y - half - reach_y, y - half, none, g0, none, g1)
+                        shaded(mut tris, px, py + ph, py + ph + reach_y, x, y + half, y + half + reach_y, g0, none, g1, none)
+                        // The upper edge catches the light.
+                        let lit = ui.Color.mix_srgb(ink, ui.Color.srgb(255, 255, 255, 1.0), 0.22)
+                        shaded(mut tris, px, py - ph, py + ph, x, y - half, y + half, lit, ink, lit, ink)
+                        pe = e
+                    } else {
+                        quad(mut tris, px, py - ph, py + ph, x, y - half, y + half, ink)
+                    }
+                }
+                px = x
+                py = y
+                ph = half
+                if hit || flag {
+                    xs.push(x)
+                    top.push(y - half)
+                    low.push(y + half)
+                }
+            }
+            // Color alone must not say it, so the shape changes too.
+            if !xs.is_empty() {
+                let n = xs.len() - 1
+                // With the lane hue inside, the line stands outside the note, so a small
+                // hit keeps its color.
+                let out: f32 = if keep_hue || flag { 0.75 } else { 0.0 }
+                let edge = if flag { chosen } else { outline }
+                let left = xs[0] - out
+                let right = xs[n] + out
+                stroke(mut tris, [left, left], [top[0] - out - 0.75, low[0] + out + 0.75], 0.75, edge)
+                stroke(mut tris, [right, right], [top[n] - out - 0.75, low[n] + out + 0.75], 0.75, edge)
+                stroke(mut tris, xs, [y - out for y in top], 0.75, edge)
+                stroke(mut tris, xs, [y + out for y in low], 0.75, edge)
+            }
+        }
+    }
+    tris
+}
+
+/// Seconds per cycle of a modulation: turns that move at least 15 % of the range.
+/// A curve that does not swing has no cycle.
+pub fn cycle_of(c: CurveLine, p: Param) -> f32 {
+    let n = c.t.len()
+    if n < 3 { return 1.0e9 }
+    let turns: u64 = 0
+    let dir: i32 = 0
+    let mark = scaled(p, c.v[0])
+    for i in 1..n {
+        let y = scaled(p, c.v[i])
+        if dir >= 0 && y < mark - 0.15 {
+            if dir > 0 { turns += 1 }
+            dir = -1
+            mark = y
+        } else if dir <= 0 && y > mark + 0.15 {
+            if dir < 0 { turns += 1 }
+            dir = 1
+            mark = y
+        } else if (dir > 0 && y > mark) || (dir < 0 && y < mark) {
+            mark = y
+        }
+    }
+    if turns < 2 { return 1.0e9 }
+    (c.t[n - 1] - c.t[0]) * 2.0 / turns.to_f32()
+}
+
+/// The time-weighted average of a curve, 0..1 in the range of its parameter.
+pub fn mean_of(c: CurveLine, p: Param) -> f32 {
+    let n = c.t.len()
+    if n == 0 { return 0.0 }
+    let dur = c.t[n - 1] - c.t[0]
+    if dur <= 0.0 { return scaled(p, c.v[0]) }
+    let sum: f32 = 0.0
+    for i in 1..n { sum = sum + (scaled(p, c.v[i - 1]) + scaled(p, c.v[i])) * 0.5 * (c.t[i] - c.t[i - 1]) }
+    sum / dur
+}
+
+/// A joined line of constant width: both sides are offset along the normal.
+priv fn stroke(mut tris: Vec<ui.engine.TriInst>, xs: Vec<f32>, ys: Vec<f32>, half: f32, ink: ui.Color) {
+    let n = xs.len()
+    if n < 2 { return }
+    let ax: f32 = 0.0
+    let ay: f32 = 0.0
+    let bx: f32 = 0.0
+    let by: f32 = 0.0
+    let inner = ui.engine.TRI_SHARP_CA
+    for i in 0..n {
+        let i0 = if i == 0 { 0u64 } else { i - 1 }
+        let i1 = std.num.min(i + 1, n - 1)
+        // Unit directions into and out of the vertex.
+        let (ux, uy) = unit(xs[i] - xs[i0], ys[i] - ys[i0])
+        let (vx, vy) = unit(xs[i1] - xs[i], ys[i1] - ys[i])
+        let (tx, ty) = unit(ux + vx, uy + vy)
+        // The miter is as long as the width needs, at most twice the half width.
+        let edge = if i == 0 { tx * vx + ty * vy } else { tx * ux + ty * uy }
+        let m = half / std.num.max(edge, 0.5)
+        let cx = xs[i] + ty * m
+        let cy = ys[i] - tx * m
+        let dx = xs[i] - ty * m
+        let dy = ys[i] + tx * m
+        if i > 0 {
+            tris.push(ui.engine.tri_solid(ax, ay, cx, cy, dx, dy, ink, 1.0, std.u32.MAX, ui.engine.TRI_SHARP_BC | inner))
+            tris.push(ui.engine.tri_solid(ax, ay, dx, dy, bx, by, ink, 1.0, std.u32.MAX, ui.engine.TRI_SHARP_AB | inner))
+        }
+        ax = cx
+        ay = cy
+        bx = dx
+        by = dy
+    }
+}
+
+priv fn unit(x: f32, y: f32) -> (f32, f32) {
+    let len = std.f32.sqrt(x * x + y * y)
+    if len <= 0.000001 { return (0.0, 0.0) }
+    (x / len, y / len)
+}
+
+/// One curve row of an open lane: a smooth line per note, 44 pt high. `within`: only these times.
+pub fn curve_row(blocks: Vec<Block>, param: Param, span: Span, w: f32, ink: ui.Color, within: Option<(f32, f32)> = .None) -> Vec<ui.engine.TriInst> {
+    let tris: Vec<ui.engine.TriInst> = Vec.with_capacity(1024)
+    for b in blocks {
+        if b.start + note_dur(b) <= span.t0 || b.start >= span.t0 + span.dur { continue }
+        for c in b.lines {
+            if c.name != param.name || c.t.is_empty() { continue }
+            let end = c.t[c.t.len() - 1]
+            let x0 = std.num.max(span.x(b.start, w), 0.0)
+            let x1 = std.num.min(std.num.max(span.x(b.start + end, w), span.x(b.start, w) + 2.0), w)
+            if within is .Some((from, to)) {
+                x0 = std.num.max(x0, span.x(from, w))
+                x1 = std.num.min(x1, span.x(to, w))
+            }
+            if x1 <= x0 { continue }
+            // Too fast to draw as a line: a quiet band from its lowest to its highest value.
+            if cycle_of(c, param) * w / span.dur < 6.0 {
+                let lo: f32 = 1.0
+                let hi: f32 = 0.0
+                for v in c.v {
+                    lo = std.num.min(lo, scaled(param, v))
+                    hi = std.num.max(hi, scaled(param, v))
+                }
+                quad(mut tris, x0, curve_y(hi), curve_y(lo), x1, curve_y(hi), curve_y(lo), ui.Color.scale_alpha(ink, 0.25))
+                continue
+            }
+            let steps = std.num.clamp(std.f32.ceil(x1 - x0).to_u64(), 1, 4096)
+            let dx = (x1 - x0) / steps.to_f32()
+            let xs: Vec<f32> = [x0 + k.to_f32() * dx for k in 0..(steps + 1)]
+            let ys: Vec<f32> = [curve_y(scaled(param, value_at(c, std.num.clamp(span.time(x, w) - b.start, 0.0, end)))) for x in xs]
+            // A faint fill down to the floor, as in an automation lane.
+            let under = ui.Color.scale_alpha(ink, 0.26)
+            let floor = ui.Color.scale_alpha(ink, 0.02)
+            for k in 1..xs.len() { shaded(mut tris, xs[k - 1], ys[k - 1], 40.0, xs[k], ys[k], 40.0, under, floor, under, floor) }
+            stroke(mut tris, xs, ys, 0.75, ink)
+        }
+    }
+    tris
+}
+
+/// True if two parameters draw the same shape in their rows.
+pub fn same_shape(blocks: Vec<Block>, a: Param, b: Param) -> bool {
+    let sum: f32 = 0.0
+    let count: u64 = 0
+    for k in 0..blocks.len() {
+        let i = line_named(blocks[k], a.name)
+        let j = line_named(blocks[k], b.name)
+        if i is .None && j is .None { continue }
+        // One without the other is a difference.
+        let .Some(x) = i else { return false }
+        let .Some(y) = j else { return false }
+        let dur = note_dur(blocks[k])
+        for step in 0..16u64 {
+            let t = dur * (step.to_f32() + 0.5) / 16.0
+            let d = scaled(a, value_at(blocks[k].lines[x], t)) - scaled(b, value_at(blocks[k].lines[y], t))
+            sum = sum + std.num.max(d, 0.0 - d)
+            count += 1
+        }
+    }
+    count > 0 && sum / count.to_f32() < 0.08
+}
+
+/// A value with its unit: whole from 100 up, else two places.
+pub fn number(v: f32) -> str {
+    let a = std.num.max(v, 0.0 - v)
+    let sign = if v < 0.0 && a >= 0.005 { "-" } else { "" }
+    if a >= 100.0 { return "${sign}${std.f32.round(a).to_u64()}" }
+    let cents = std.f32.round(a * 100.0).to_u64()
+    "${sign}${cents / 100}.${cents % 100 / 10}${cents % 10}"
+}

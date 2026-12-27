@@ -1,0 +1,53 @@
+/// Offline "render the mix" on the same graph, and WAV output.
+namespace retake.mixer
+
+/// The mix of `lanes` with `state`: `frames + tail` stereo frames, limiter delay removed.
+pub fn render_mix(lanes: LaneSet, state: MixerState, lane_ids: [str], tempo: f32, tail: u64) -> Vec<f32> {
+    let controls = Controls.new()
+    controls.apply(state, lane_ids)
+    controls.set_tempo(tempo)
+    let total = lanes.frames + tail
+    let copy = LaneSet {
+        frames: total,
+        lanes: lanes.lanes.clone(),
+        kicks: lanes.kicks.clone(),
+        trim_db: lanes.trim_db,
+    }
+    let mixer = Mixer.new(copy)
+    controls.play()
+    mixer.start_at(controls, 0)
+    let out: Vec<f32> = Vec.filled((total + LIMITER_LATENCY) * 2, 0.0f32)
+    process(mut mixer, controls, mut out.items.slice_mut(0, out.len()))
+    let cut: [f32] = out[LIMITER_LATENCY * 2..out.len()]
+    cut.to_vec()
+}
+
+/// Starts playback without the fade-in (for offline rendering). Call before the first `process`.
+pub fn Mixer.start_at(mut m: Mixer, c: Controls, frame: u64) {
+    m.jump_now(frame, c.is_playing())
+}
+
+/// A 32-bit float stereo WAV file.
+pub fn wav_bytes(samples: [f32]) -> Vec<u8> {
+    let data = samples.len() * 4
+    let b = std.bytes.Bytes.with_capacity(data + 44)
+    b.push_str("RIFF")
+    b.push_u32_le((data + 36).to_u32())
+    b.push_str("WAVEfmt ")
+    b.push_u32_le(16u32)
+    b.push_u16_le(3u16) // IEEE float
+    b.push_u16_le(2u16)
+    b.push_u32_le(SAMPLE_RATE.to_u32())
+    b.push_u32_le((SAMPLE_RATE * 8).to_u32())
+    b.push_u16_le(8u16)
+    b.push_u16_le(32u16)
+    b.push_str("data")
+    b.push_u32_le(data.to_u32())
+    for x in samples { b.push_u32_le(x.to_bits()) }
+    std.bytes.Bytes.into_vec(b)
+}
+
+pub fn write_wav(path: str, samples: [f32]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = wav_bytes(samples)
+    std.sys.Fs.write_atomic(path, bytes.view_of())?
+}
