@@ -1,10 +1,10 @@
 # Retake
 
-[![Point at what bothers you](docs/img/og.png)](https://nodetool-ai.github.io/retake/)
+[![Point at what bothers you](docs/img/og.png)](https://nodetool.ai/retake/)
 
 A music studio that you direct by listening, for macOS and Linux (Windows is experimental). Mark a moment, let your coding agent change the code behind it, and hear the change while the song plays. `B` plays the version from before, `X` takes the change back.
 
-[Hear a real mark, before and after](https://nodetool-ai.github.io/retake/#hear)
+[Hear a real mark, before and after](https://nodetool.ai/retake/#hear)
 
 ## Install
 
