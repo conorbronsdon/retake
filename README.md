@@ -2,7 +2,7 @@
 
 [![Point at what bothers you](docs/img/og.png)](https://nodetool-ai.github.io/retake/)
 
-A music studio that you direct by listening, for macOS, Linux and Windows. Mark a moment, let your coding agent change the code behind it, and hear the change while the song plays. `B` plays the version from before, `X` takes the change back.
+A music studio that you direct by listening, for macOS and Linux (Windows is experimental). Mark a moment, let your coding agent change the code behind it, and hear the change while the song plays. `B` plays the version from before, `X` takes the change back.
 
 [Hear a real mark, before and after](https://nodetool-ai.github.io/retake/#hear)
 
@@ -23,7 +23,7 @@ irm https://nodetool-ai.github.io/retake/install.ps1 | iex        # Windows, in 
 |---|---|
 | macOS 15 or newer, Apple silicon | Xcode Command Line Tools |
 | Linux, x86-64 or arm64 | Clang 19 or newer, a Vulkan driver, `wgpu-native`, desktop development packages. The script says what is missing and how to get it |
-| Windows 10 or 11, x86-64 (experimental) | Git, Clang, Visual Studio Build Tools with the C++ workload |
+| Windows 10 or 11, x86-64 (experimental: the window sometimes stops when a computer has no graphics card) | Git, Clang, Visual Studio Build Tools with the C++ workload |
 
 The script ([macOS and Linux](docs/install.sh), [Windows](docs/install.ps1)) puts the source in `~/retake` and builds it there. It installs the [Blood](https://blood-lang.org) compiler 0.0.25 in `~/.blood` if you do not have it, and links the skill for your agent. Run it again to update.
 

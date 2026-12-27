@@ -2,7 +2,7 @@
 """Starts the real programs on this computer: the first start of the example, pictures of the
 window, and playback in real time.
 
-    python3 tests/smoke.py OUT_FOLDER
+    python3 tests/smoke.py OUT_FOLDER [--no-play | --play]     # default: everything
 
 The window stays in the background, and no sound is heard.
 """
@@ -40,8 +40,19 @@ def run(command, env, seconds):
 def main():
     out = os.path.abspath(sys.argv[1])
     os.makedirs(out, exist_ok=True)
-    env = dict(os.environ, RETAKE_BACKGROUND="1", RETAKE_AUDIO="null",
-               RETAKE_HOME=os.path.join(out, "home"))
+    if "--play" not in sys.argv:
+        pictures(out)
+    if "--no-play" not in sys.argv:
+        play(out)
+    shutil.rmtree(os.path.join(out, "home"), ignore_errors=True)
+
+
+def quiet(out):
+    return dict(os.environ, RETAKE_BACKGROUND="1", RETAKE_AUDIO="null", RETAKE_HOME=os.path.join(out, "home"))
+
+
+def pictures(out):
+    env = quiet(out)
 
     # The first start builds and renders the song, then opens the window.
     start = time.time()
@@ -73,6 +84,9 @@ def main():
     size = os.path.getsize(os.path.join(shots, "default.png"))
     check(size > 60000, f"the picture has content ({size} bytes)")
 
+
+def play(out):
+    env = quiet(out)
     code, text = run([APP, SONG, "--probe", "6", "--trace", "--probe-shot", os.path.join(out, "playing.png")], env, 60)
     print(text)
     check(code == 0, "the probe ended")
@@ -81,7 +95,6 @@ def main():
     else:
         played = int(text.split("played_s=")[1].split()[0])
         check(played >= 4, f"the song played for {played} s")
-    shutil.rmtree(os.path.join(out, "home"), ignore_errors=True)
 
 
 if __name__ == "__main__":

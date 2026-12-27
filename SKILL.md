@@ -1,6 +1,6 @@
 ---
 name: retake
-description: Retake is a native music tool for macOS, Linux and Windows that a person directs by listening. They mix by hand and mark moments; you change the song code and the new take plays at once. Use when the user says "open Retake", asks to work on a Retake song or mark, or wants a song changed with Retake.
+description: Retake is a native music tool for macOS and Linux (Windows is experimental) that a person directs by listening. They mix by hand and mark moments; you change the song code and the new take plays at once. Use when the user says "open Retake", asks to work on a Retake song or mark, or wants a song changed with Retake.
 ---
 
 # Retake
