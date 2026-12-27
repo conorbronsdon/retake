@@ -177,12 +177,101 @@ pub fn controls() -> Vec<Spec> {
     out
 }
 
-pub fn find_control(scope: Scope, key: str) -> Option<Control> {
-    for i in 0..CONTROL_COUNT {
-        let s = control_at(i).spec()
-        if s.scope == scope && s.key == key { return .Some(s.control) }
+fn find_insert_control(key: str) -> Option<Control> {
+    if key.is_empty() { return .None }
+    match key.byte(0) {
+        'a' => if key == "attack_ms" { .Some(.Attack) } else { .None },
+        'c' => if key == "comp_on" { .Some(.CompOn) } else { .None },
+        'e' => {
+            if key == "eq_on" { return .Some(.EqOn) }
+            if key.len() < 5 || key.byte(1) != 'q' { return .None }
+            match key.byte(2) {
+                '1' => if key == "eq1_gain" { .Some(.Band1Gain) }
+                    else if key == "eq1_hz" { .Some(.Band1Hz) }
+                    else if key == "eq1_q" { .Some(.Band1Q) }
+                    else if key == "eq1_shape" { .Some(.Band1Shape) }
+                    else { .None },
+                '2' => if key == "eq2_gain" { .Some(.Band2Gain) }
+                    else if key == "eq2_hz" { .Some(.Band2Hz) }
+                    else if key == "eq2_q" { .Some(.Band2Q) }
+                    else if key == "eq2_shape" { .Some(.Band2Shape) }
+                    else { .None },
+                '3' => if key == "eq3_gain" { .Some(.Band3Gain) }
+                    else if key == "eq3_hz" { .Some(.Band3Hz) }
+                    else if key == "eq3_q" { .Some(.Band3Q) }
+                    else if key == "eq3_shape" { .Some(.Band3Shape) }
+                    else { .None },
+                '4' => if key == "eq4_gain" { .Some(.Band4Gain) }
+                    else if key == "eq4_hz" { .Some(.Band4Hz) }
+                    else if key == "eq4_q" { .Some(.Band4Q) }
+                    else if key == "eq4_shape" { .Some(.Band4Shape) }
+                    else { .None },
+                _ => .None,
+            }
+        },
+        'k' => if key == "key_lane" { .Some(.Key) }
+            else if key == "key_hp" { .Some(.KeyHP) }
+            else { .None },
+        'o' => if key == "ott_on" { .Some(.OttOn) }
+            else if key == "ott_depth" { .Some(.Depth) }
+            else if key == "ott_time" { .Some(.OttTime) }
+            else if key == "ott_up" { .Some(.Up) }
+            else if key == "ott_down" { .Some(.Down) }
+            else { .None },
+        'r' => if key == "ratio" { .Some(.Ratio) }
+            else if key == "release_ms" { .Some(.Release) }
+            else { .None },
+        't' => if key == "threshold" { .Some(.Threshold) } else { .None },
+        _ => .None,
     }
-    .None
+}
+
+pub fn find_control(scope: Scope, key: str) -> Option<Control> {
+    if key.is_empty() { return .None }
+    match scope {
+        .Lane => {
+            match key.byte(0) {
+                'd' => if key == "drive" { return .Some(.Drive) },
+                'e' => if key == "echo" { return .Some(.Echo) },
+                'l' => if key == "level" { return .Some(.Level) }
+                    else if key == "low_cut" { return .Some(.LowCut) },
+                'm' => if key == "mute" { return .Some(.Mute) },
+                'p' => if key == "pan" { return .Some(.Pan) }
+                    else if key == "punch" { return .Some(.Punch) }
+                    else if key == "pump" { return .Some(.Pump) },
+                's' => if key == "solo" { return .Some(.Solo) }
+                    else if key == "space" { return .Some(.Space) },
+                't' => if key == "tone" { return .Some(.Tone) },
+                _ => {},
+            }
+            find_insert_control(key)
+        },
+        .Master => {
+            match key.byte(0) {
+                'c' => if key == "ceiling" { return .Some(.Ceiling) },
+                'e' => if key == "echo" { return .Some(.EchoTime) },
+                'l' => if key == "level" { return .Some(.MasterLevel) },
+                'm' => if key == "mastering" { return .Some(.FinishOn) }
+                    else if key == "mono_bass" { return .Some(.MonoBass) },
+                'p' => if key == "pump" { return .Some(.MasterPump) }
+                    else if key == "plate" { return .Some(.Plate) }
+                    else if key == "plate_damp" { return .Some(.Damp) }
+                    else if key == "push" { return .Some(.Push) },
+                'r' => if key == "reverb" { return .Some(.Reverb) }
+                    else if key == "repeats" { return .Some(.Repeats) }
+                    else if key == "rumble" { return .Some(.Rumble) },
+                's' => if key == "soft_clip" { return .Some(.SoftClip) },
+                't' => if key == "tilt" { return .Some(.BalanceTilt) }
+                    else if key == "trim" { return .Some(.Trim) },
+                'w' => if key == "width" { return .Some(.Width) },
+                _ => {},
+            }
+            match find_insert_control(key) {
+                .Some(c) => .Some(insert_control(true, c)),
+                .None => .None,
+            }
+        },
+    }
 }
 
 /// Echo times as fractions of a whole note: 1/32 to 1/2.

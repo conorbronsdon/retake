@@ -592,3 +592,176 @@ test "process_with_live renders live audio when live_lane >= lanes and zeroes sh
     for i in 6144..8192u64 { recovered_pk = std.f32.max(recovered_pk, buf2[i * 2].abs()) }
     assert recovered_pk > 0.15
 }
+
+test "cached DSP coefficients match fresh tuning and update on change" {
+    let hp = HighPass.new()
+    hp.tune(180.0)
+    let a1 = hp.a1; let a2 = hp.a2; let a3 = hp.a3
+    hp.tune(180.0)
+    assert hp.a1 == a1 && hp.a2 == a2 && hp.a3 == a3
+    hp.tune(320.0)
+    assert hp.a1 != a1
+
+    let tilt = Tilt.new()
+    tilt.tune(4.5)
+    let b0 = tilt.b0; let b1 = tilt.b1; let ta1 = tilt.a1
+    tilt.tune(4.5)
+    assert tilt.b0 == b0 && tilt.b1 == b1 && tilt.a1 == ta1
+    tilt.tune(-3.0)
+    assert tilt.b0 != b0
+
+    let rev = Reverb.new()
+    rev.tune(2.4)
+    let g0 = rev.gains[0]; let inp = rev.input
+    rev.tune(2.4)
+    assert rev.gains[0] == g0 && rev.input == inp
+    rev.tune(0.5)
+    assert rev.gains[0] != g0
+
+    let plate = PlateTank.new()
+    plate.tune(2.4)
+    let d0 = plate.decay
+    plate.tune(2.4)
+    assert plate.decay == d0
+    plate.tune(0.6)
+    assert plate.decay != d0
+}
+
+test "reverb and plate sleep at silence, wake cleanly on input, and respect blend endpoints" {
+    // Reverb starts asleep, stays asleep on silence, wakes on impulse, sleeps after tail decays, and wakes again.
+    let r = Reverb.new()
+    r.tune(0.3)
+    assert !r.is_active()
+    let (z0, z1) = r.step(0.0, 0.0)
+    assert z0 == 0.0 && z1 == 0.0 && !r.is_active()
+    let _ = r.step(0.5, 0.5)
+    assert r.is_active()
+    let max_out: f32 = 0.0
+    for _ in 0..48000u64 {
+        let (a, b) = r.step(0.0, 0.0)
+        max_out = std.f32.max(max_out, std.f32.max(a.abs(), b.abs()))
+    }
+    assert max_out > 0.01
+    // After 0.3s RT60 + 4096 quiet frames (~1.3s total), reverb must return to sleep.
+    for _ in 0..48000u64 {
+        let _ = r.step(0.0, 0.0)
+    }
+    assert !r.is_active()
+    // Second impulse wakes cleanly and produces matching energy.
+    let _ = r.step(0.5, 0.5)
+    assert r.is_active()
+    let max_out2: f32 = 0.0
+    for _ in 0..8000u64 {
+        let (a, b) = r.step(0.0, 0.0)
+        max_out2 = std.f32.max(max_out2, std.f32.max(a.abs(), b.abs()))
+    }
+    assert (max_out2 - max_out).abs() < 0.002
+
+    // PlateTank starts asleep, wakes on impulse, sleeps after decay, and wakes again.
+    let p = PlateTank.new()
+    p.tune(0.3)
+    p.damp = Ramp.at(0.5)
+    assert !p.is_active()
+    let (pz0, pz1) = p.step(0.0)
+    assert pz0 == 0.0 && pz1 == 0.0 && !p.is_active()
+    let _ = p.step(0.5)
+    assert p.is_active()
+    let pmax: f32 = 0.0
+    for _ in 0..48000u64 {
+        let (a, b) = p.step(0.0)
+        pmax = std.f32.max(pmax, std.f32.max(a.abs(), b.abs()))
+    }
+    assert pmax > 0.01
+    for _ in 0..96000u64 {
+        let _ = p.step(0.0)
+    }
+    assert !p.is_active()
+    let _ = p.step(0.5)
+    assert p.is_active()
+
+    // Blend endpoints in Mixer: Plate=0% keeps plate asleep; Plate=100% keeps FDN reverb asleep.
+    let c0 = Controls.new()
+    let s0 = state_with([(.Space, -6.0)], true)
+    s0.set_by_hand("", .Plate, 0.0)
+    c0.apply(s0, lane_ids().view_of())
+    let m0 = Mixer.new(one_lane(sine(4096, 440.0, 0.25)))
+    c0.play()
+    m0.start_at(c0, 0)
+    let buf0: Vec<f32> = Vec.filled(4096 * 2, 0.0f32)
+    process(mut m0, c0, mut buf0.items.slice_mut(0, buf0.len()))
+    assert m0.reverb.is_active() && !m0.plate.is_active()
+
+    let c1 = Controls.new()
+    let s1 = state_with([(.Space, -6.0)], true)
+    s1.set_by_hand("", .Plate, 100.0)
+    c1.apply(s1, lane_ids().view_of())
+    let m1 = Mixer.new(one_lane(sine(4096, 440.0, 0.25)))
+    c1.play()
+    m1.start_at(c1, 0)
+    let buf1: Vec<f32> = Vec.filled(4096 * 2, 0.0f32)
+    process(mut m1, c1, mut buf1.items.slice_mut(0, buf1.len()))
+    assert !m1.reverb.is_active() && m1.plate.is_active()
+}
+
+test "measure_mix_stream matches render_mix bit-for-bit and supports cancellation" {
+    let ids: Vec<str> = ["a", "b"]
+    let s = default_state(ids.view_of())
+    s.set_by_hand("a", .Level, -2.0)
+    s.set_by_hand("a", .Tone, 3.0)
+    s.set_by_hand("a", .Drive, 35.0)
+    s.set_by_hand("a", .Space, -10.0)
+    s.set_by_hand("a", .Echo, -12.0)
+    s.set_by_hand("a", .Pump, 60.0)
+    s.set_by_hand("b", .LowCut, 120.0)
+    s.set_by_hand("b", .CompOn, 1.0)
+    s.set_by_hand("b", .Threshold, -24.0)
+    s.set_by_hand("", .Plate, 40.0)
+    s.set_by_hand("", .FinishOn, 1.0)
+    s.set_by_hand("", .Push, 3.0)
+    s.set_by_hand("", .SoftClip, 50.0)
+
+    let frames: u64 = 24050 // non-multiple of 64 and 96 to test edge bins
+    let set = LaneSet {
+        frames,
+        lanes: [noise(frames, 0.35, 11), sine(frames, 330.0, 0.25)],
+        kicks: [0, 6000, 12000, 18000],
+        trim_db: -1.5,
+    }
+
+    // Reference: full render_mix + LoudnessMeter + 96-frame peak scan.
+    let rendered = render_mix(set, s, ids.view_of(), 128.0, 0)
+    let ref_meter = LoudnessMeter.new()
+    let ref_peaks: Vec<f32> = []
+    let best: f32 = 0.0
+    for i in 0..frames {
+        let l = rendered[i * 2]
+        let r = rendered[i * 2 + 1]
+        ref_meter.push(l, r)
+        best = std.f32.max(best, std.f32.max(l.abs(), r.abs()))
+        if (i + 1) % 96 == 0 {
+            ref_peaks.push(best)
+            best = 0.0
+        }
+    }
+
+    // Streaming zero-clone measurement (500 peaks/sec = 96 frames/peak).
+    let (stream_peaks, stream_lufs) = measure_mix_stream(set, s, ids.view_of(), 128.0, 500)
+    assert stream_peaks.len() == ref_peaks.len()
+    for i in 0..ref_peaks.len() {
+        assert stream_peaks[i] == ref_peaks[i]
+    }
+    assert stream_lufs == ref_meter.integrated
+
+    // Cancellable variant: matching rev succeeds identically; mismatched rev aborts with .None.
+    let rev = std.sync.Atomic.new(7u64)
+    let .Some((c_peaks, c_lufs)) = measure_mix_stream_cancel(set, s, ids.view_of(), 128.0, 500, rev, 7u64) else {
+        assert false
+        return
+    }
+    assert c_peaks == ref_peaks && c_lufs == ref_meter.integrated
+    assert measure_mix_stream_cancel(set, s, ids.view_of(), 128.0, 500, rev, 6u64) is .None
+
+    // Empty LaneSet returns empty peaks and OFF_DB.
+    let (ep, el) = measure_mix_stream(LaneSet.empty(), s, ids.view_of(), 120.0, 500)
+    assert ep.is_empty() && el == OFF_DB
+}

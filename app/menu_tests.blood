@@ -85,3 +85,107 @@ test "mono fallback synth chokes earlier fallback voice after 25 ms" {
     assert active_count == 1
     std.sync.Channel.close_drain(move retired) { move item => let _ = item }
 }
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+fn rt_apply_key_zero_alloc(mut m: MonitorSynth, midi: u8, move samples: Vec<f32>, retired: std.sync.Channel<RetiredBuf>) {
+    m.apply_prep(.Key { midi, samples }, retired)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+fn rt_flush_zero_alloc(mut m: MonitorSynth, retired: std.sync.Channel<RetiredBuf>) {
+    m.flush_pending(retired)
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+fn rt_render_live_zero_alloc(mut m: MonitorSynth, mut out: [f32]) -> bool {
+    m.render_live(mut out)
+}
+
+test "MonitorSynth pending key overwrite, flush, and bounded bank-reset retirement are zero-alloc" {
+    let m = MonitorSynth.new()
+    let retired = std.sync.Channel<RetiredBuf>.new(64)
+    let meta = retake.engine.PrepMeta { lane: "keys", sound: "piano", pitched: true, one_shot: false, release_s: 0.05 }
+    m.apply_prep(.Reset { meta }, retired)
+
+    // Pre-allocate buffers off the RT budget, then install key 60 with zero RT allocations.
+    let b1: Vec<f32> = Vec.filled(2048, 0.25f32)
+    let b2: Vec<f32> = Vec.filled(2048, 0.50f32)
+    let b3: Vec<f32> = Vec.filled(2048, 0.75f32)
+    rt_apply_key_zero_alloc(mut m, 60u8, move b1, retired)
+    assert m.bank.has_key(60u8)
+
+    // Hold key 60 so key_in_use(60) is true.
+    assert m.handle(.Msg { msg: midi_note_on(60u8, 127u8) }) is .None
+    let tmp: Vec<f32> = Vec.filled(128, 0.0f32)
+    assert rt_render_live_zero_alloc(mut m, mut tmp.items.slice_mut(0, 128))
+
+    // Overwrite pending key 60 twice in place: zero alloc, mask count stays 1, b2 is queued for retirement.
+    rt_apply_key_zero_alloc(mut m, 60u8, move b2, retired)
+    assert m.pending_key_count() == 1
+    assert m.pending_retire_count() == 0
+    rt_apply_key_zero_alloc(mut m, 60u8, move b3, retired)
+    assert m.pending_key_count() == 1
+    assert m.pending_retire_count() == 1
+
+    // While key 60 is still held, flush_pending keeps it pending (zero alloc) and drains b2.
+    rt_flush_zero_alloc(mut m, retired)
+    assert m.pending_key_count() == 1
+    assert m.pending_retire_count() == 0
+
+    // Release voice 60 and let it finish, then flush installs b3 and queues b1 for retirement.
+    m.panic()
+    rt_flush_zero_alloc(mut m, retired)
+    assert m.pending_key_count() == 0
+    assert (m.bank.slots[60][0] - 0.75f32).abs() < 0.0001
+
+    // Drain retired channel before testing bounded bank-reset drain.
+    let drained_before: u64 = 0
+    while retired.try_recv() is .Ok(_) { drained_before += 1 }
+    assert drained_before == 2
+
+    // Populate 20 keys, then trigger a bank reset: retirements are queued and drained <= 8 per block.
+    for k in 40..60u64 {
+        let buf: Vec<f32> = Vec.filled(64, 0.1f32)
+        rt_apply_key_zero_alloc(mut m, k.to_u8(), move buf, retired)
+    }
+    let meta2 = retake.engine.PrepMeta { lane: "keys", sound: "rhodes", pitched: true, one_shot: false, release_s: 0.05 }
+    m.apply_prep(.Reset { meta: meta2 }, retired)
+    assert m.pending_retire_count() == 21 // 20 keys (40..59) + key 60
+    // First flush_pending sends at most 8 buffers.
+    rt_flush_zero_alloc(mut m, retired)
+    assert m.pending_retire_count() == 13
+    rt_flush_zero_alloc(mut m, retired)
+    assert m.pending_retire_count() == 5
+    rt_flush_zero_alloc(mut m, retired)
+    assert m.pending_retire_count() == 0
+    let reset_retired: u64 = 0
+    while retired.try_recv() is .Ok(_) { reset_retired += 1 }
+    assert reset_retired == 21
+
+    std.sync.Channel.close_drain(move retired) { move item => let _ = item }
+}
+
+test "fallback synth pitch LUT and cached SVF render cleanly with zero allocations" {
+    let m = MonitorSynth.new()
+    // Verify LUT matches exact 12-TET A4=440 Hz formula.
+    assert (m.midi_hz[69] - 440.0).abs() < 1.0e-9
+    assert (m.midi_hz[60] - 261.6255653005986).abs() < 1.0e-6
+    assert (m.midi_hz[81] - 880.0).abs() < 1.0e-9
+
+    assert m.handle(.Msg { msg: midi_note_on(60u8, 110u8) }) == .Some(60u8)
+    assert m.handle(.Msg { msg: midi_note_on(67u8, 100u8) }) == .Some(67u8)
+    let buf: Vec<f32> = Vec.filled(512 * 2, 0.0f32)
+    assert rt_render_live_zero_alloc(mut m, mut buf.items.slice_mut(0, buf.len()))
+    let pk1: f32 = 0.0
+    for x in buf { pk1 = std.f32.max(pk1, x.abs()) }
+    assert pk1 > 0.05 && std.f32.is_finite(pk1)
+
+    // Move CC 74 cutoff down and verify cached SVF updates and attenuates highs cleanly.
+    let _ = m.handle(.Msg { msg: MidiMsg { status: 0xB0u8, d1: 74u8, d2: 20u8 } })
+    let _ = m.handle(.Msg { msg: MidiMsg { status: 0xB0u8, d1: 71u8, d2: 40u8 } })
+    let buf2: Vec<f32> = Vec.filled(1024 * 2, 0.0f32)
+    assert rt_render_live_zero_alloc(mut m, mut buf2.items.slice_mut(0, buf2.len()))
+    for x in buf2 { assert std.f32.is_finite(x) && x.abs() < 2.0 }
+    assert (m.svf_last_cut - m.cutoff_cur).abs() < 1.0e-9
+    assert (m.svf_last_res - m.res_cur).abs() < 1.0e-9
+}

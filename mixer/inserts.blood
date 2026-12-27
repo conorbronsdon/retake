@@ -23,11 +23,20 @@ fn MatchEnergy.next(mut a: MatchEnergy, l: f32, r: f32, wl: f32, wr: f32) -> f32
 }
 
 @derive(Copy)
-struct Detector { attack: f32 = 0.0, release: f32 = 0.0, env: f32 = 0.0 }
+struct Detector {
+    attack: f32 = 0.0, release: f32 = 0.0, env: f32 = 0.0,
+    last_attack: f32 = -1.0, last_release: f32 = -1.0,
+}
 
 fn Detector.tune(mut d: Detector, attack: f32, release: f32) {
-    d.attack = pole(std.f32.max(0.1, attack))
-    d.release = pole(std.f32.max(0.1, release))
+    if attack != d.last_attack {
+        d.last_attack = attack
+        d.attack = pole(std.f32.max(0.1, attack))
+    }
+    if release != d.last_release {
+        d.last_release = release
+        d.release = pole(std.f32.max(0.1, release))
+    }
 }
 
 fn Detector.db(mut d: Detector, l: f32, r: f32) -> f32 {
@@ -40,7 +49,7 @@ struct Compressor {
     gr: f32 = 1.0
     det: Detector = Detector {}, makeup: MatchEnergy = MatchEnergy {},
     key: u64 = 0, old_key: u64 = 0, want_key: u64 = 0, key_fade: u64 = 0,
-    hp: f32 = 0.0, hp_on: bool = false, lp_l: f32 = 0.0, lp_r: f32 = 0.0, old_lp_l: f32 = 0.0, old_lp_r: f32 = 0.0,
+    hp: f32 = 0.0, hp_on: bool = false, last_hp_hz: f32 = -1.0, lp_l: f32 = 0.0, lp_r: f32 = 0.0, old_lp_l: f32 = 0.0, old_lp_r: f32 = 0.0,
     makeup_mix: Ramp = Ramp.at(1.0),
     wet: Ramp = Ramp.at(0.0), threshold: Ramp = Ramp.at(-16.0), ratio: Ramp = Ramp.at(4.0)
 }
@@ -310,8 +319,11 @@ fn Inserts.tune(mut fx: Inserts, c: Controls, lane: u64, first: bool, count: u64
         }
         fx.comp.makeup_mix.aim(if key == 0 { 1.0 } else { 0.0 }, 960)
         let hp_hz = setting(c, lane, .KeyHP)
-        fx.comp.hp = cutoff_coef(hp_hz)
-        fx.comp.hp_on = hp_hz > 20.0
+        if hp_hz != fx.comp.last_hp_hz {
+            fx.comp.last_hp_hz = hp_hz
+            fx.comp.hp = cutoff_coef(hp_hz)
+            fx.comp.hp_on = hp_hz > 20.0
+        }
         fx.comp.det.tune(setting(c, lane, .Attack), setting(c, lane, .Release))
         fx.comp.threshold.aim(setting(c, lane, .Threshold), 960)
         fx.comp.ratio.aim(setting(c, lane, .Ratio), 960)

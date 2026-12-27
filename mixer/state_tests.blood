@@ -165,3 +165,34 @@ test "mixer.json and proposals.json survive a round trip" {
         assert load_proposals("proposals.json")?.master.lookup("reverb") == Option.Some(2.5f32)
     }
 }
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+fn lookup_zero_alloc(scope: Scope, key: str) -> Option<Control> {
+    find_control(scope, key)
+}
+
+test "fast find_control matches every Spec key/scope with zero heap allocations" {
+    let all = controls()
+    assert all.len() == CONTROL_COUNT
+    for s in all {
+        assert lookup_zero_alloc(s.scope, s.key) == Option.Some(s.control)
+    }
+    // Scope-specific keys must not match the opposite scope.
+    assert lookup_zero_alloc(.Master, "mute") is .None
+    assert lookup_zero_alloc(.Master, "pan") is .None
+    assert lookup_zero_alloc(.Master, "drive") is .None
+    assert lookup_zero_alloc(.Lane, "ceiling") is .None
+    assert lookup_zero_alloc(.Lane, "plate") is .None
+    assert lookup_zero_alloc(.Lane, "mastering") is .None
+    assert lookup_zero_alloc(.Lane, "") is .None
+    assert lookup_zero_alloc(.Master, "unknown_key") is .None
+    // Keys shared by both scopes resolve to the right scope's control.
+    assert lookup_zero_alloc(.Lane, "level") == Option.Some(Control.Level)
+    assert lookup_zero_alloc(.Master, "level") == Option.Some(Control.MasterLevel)
+    assert lookup_zero_alloc(.Lane, "echo") == Option.Some(Control.Echo)
+    assert lookup_zero_alloc(.Master, "echo") == Option.Some(Control.EchoTime)
+    assert lookup_zero_alloc(.Lane, "pump") == Option.Some(Control.Pump)
+    assert lookup_zero_alloc(.Master, "pump") == Option.Some(Control.MasterPump)
+    assert lookup_zero_alloc(.Lane, "eq2_gain") == Option.Some(Control.Band2Gain)
+    assert lookup_zero_alloc(.Master, "eq2_gain") == Option.Some(Control.MasterBand2Gain)
+}

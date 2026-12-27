@@ -281,14 +281,14 @@ pub fn Mixer.put_set(mut m: Mixer, slot: u32, move lanes: LaneSet) -> LaneSet {
 
 pub fn Mixer.latency_frames(m: Mixer) -> u64 { LIMITER_LATENCY }
 
-fn set_frames(m: Mixer, slot: u32) -> u64 { if slot == 0 { m.set_a.frames } else { m.set_b.frames } }
+fn slot_frames(frames_a: u64, frames_b: u64, slot: u32) -> u64 { if slot == 0 { frames_a } else { frames_b } }
 
 fn gain_of(c: Controls, lane: u64, control: Control) -> f32 {
     let db = c.get(lane, control)
     if db <= OFF_DB + 1.0 { 0.0 } else { db_to_gain(db) }
 }
 
-fn read_params(mut m: Mixer, c: Controls) {
+fn read_params(mut m: Mixer, c: Controls, frames_a: u64, frames_b: u64) {
     let count = c.lane_count.load(std.sync.Ordering.Acquire).to_u64()
     let any_solo = false
     for i in 0..count {
@@ -319,7 +319,7 @@ fn read_params(mut m: Mixer, c: Controls) {
     m.finishing.tune(c, !m.primed)
     m.fx.tune(c, MAX_LANES, !m.primed, count)
     m.plate.mix.aim(c.get(0, .Plate) * 0.01, 1440)
-    m.plate.damp.aim(1.0 - cutoff_coef(16000.0 * std.f32.exp2(-0.042 * c.get(0, .Damp))), 720)
+    m.plate.aim_damp(c.get(0, .Damp))
     m.master.aim(gain_of(c, 0, .MasterLevel), SMOOTH_FRAMES)
     m.ceiling.aim(db_to_gain(c.get(0, .Ceiling) - LIMITER_MARGIN_DB), SMOOTH_FRAMES)
     m.repeats.aim(c.get(0, .Repeats) / 100.0, SMOOTH_FRAMES)
@@ -335,7 +335,7 @@ fn read_params(mut m: Mixer, c: Controls) {
     }
     let playing = c.is_playing()
     // Play after the end of the song starts again at the top.
-    if playing && m.play.target == 0.0 && m.play.cur == 0.0 && m.pos >= set_frames(m, m.slot) { m.pos = 0 }
+    if playing && m.play.target == 0.0 && m.play.cur == 0.0 && m.pos >= slot_frames(frames_a, frames_b, m.slot) { m.pos = 0 }
     m.play.aim(if playing { 1.0 } else { 0.0 }, PLAY_FADE)
 
     if !m.primed {
@@ -383,7 +383,7 @@ fn kicks_from(set: LaneSet, pos: u64) -> u64 {
 }
 
 /// Fills the per-frame read plan: positions, crossfade, play gain and pump.
-fn plan(mut m: Mixer, c: Controls, n: u64) {
+fn plan_sets(mut m: Mixer, c: Controls, set_a: LaneSet, frames_a: u64, set_b: LaneSet, frames_b: u64, n: u64) {
     let loop_end = c.loop_end.load(std.sync.Ordering.Acquire)
     let loop_start = c.loop_start.load(std.sync.Ordering.Relaxed)
     let want = c.slot.load(std.sync.Ordering.Acquire)
@@ -419,12 +419,12 @@ fn plan(mut m: Mixer, c: Controls, n: u64) {
         m.mix_old[i] = m.fade.to_f32() / CROSSFADE_FRAMES.to_f32()
         if amp > 0.0 {
             if m.pos != m.kick_next_pos || m.slot != m.kick_slot {
-                m.kick_at = if m.slot == 0 { kicks_from(m.set_a, m.pos) } else { kicks_from(m.set_b, m.pos) }
+                m.kick_at = if m.slot == 0 { kicks_from(set_a, m.pos) } else { kicks_from(set_b, m.pos) }
                 m.kick_slot = m.slot
             }
-            let count = if m.slot == 0 { m.set_a.kicks.len() } else { m.set_b.kicks.len() }
+            let count = if m.slot == 0 { set_a.kicks.len() } else { set_b.kicks.len() }
             while m.kick_at < count {
-                let at = if m.slot == 0 { m.set_a.kicks[m.kick_at] } else { m.set_b.kicks[m.kick_at] }
+                let at = if m.slot == 0 { set_a.kicks[m.kick_at] } else { set_b.kicks[m.kick_at] }
                 if at > m.pos { break }
                 if at == m.pos { m.pump.kick() }
                 m.kick_at = m.kick_at + 1
@@ -432,7 +432,7 @@ fn plan(mut m: Mixer, c: Controls, n: u64) {
         }
         m.duck[i] = m.pump.next()
         if amp > 0.0 {
-            let end = set_frames(m, m.slot)
+            let end = slot_frames(frames_a, frames_b, m.slot)
             if m.pos < end { m.pos = m.pos + 1 }
             m.kick_next_pos = m.pos
             m.old_pos = m.old_pos + 1
@@ -527,18 +527,20 @@ fn run_strip(mut s: Strip, keys: [f32], lane: u64, duck: [f32], frame: u64, n: u
     }
 }
 
-fn run_chunk(mut m: Mixer, c: Controls, live_lane: Option<u64>, live: [f32], mut out: [f32]) {
+fn run_chunk_sets(mut m: Mixer, c: Controls, set_a: LaneSet, frames_a: u64, set_b: LaneSet, frames_b: u64,
+    live_lane: Option<u64>, live: [f32], mut out: [f32],
+) {
     let n = out.len() / 2
-    plan(mut m, c, n)
+    plan_sets(mut m, c, set_a, frames_a, set_b, frames_b, n)
     for i in 0..n * 2 {
         m.dry[i] = 0.0
         m.to_space[i] = 0.0
         m.to_echo[i] = 0.0
     }
-    let trim_a = db_to_gain(m.set_a.trim_db)
-    let trim_b = db_to_gain(m.set_b.trim_db)
+    let trim_a = db_to_gain(set_a.trim_db)
+    let trim_b = db_to_gain(set_b.trim_db)
     let none: Vec<f32> = []
-    let lanes = std.num.min(MAX_LANES, std.num.max(m.set_a.lanes.len(), m.set_b.lanes.len()))
+    let lanes = std.num.min(MAX_LANES, std.num.max(set_a.lanes.len(), set_b.lanes.len()))
     if lanes < m.last_lanes {
         for lane in lanes..m.last_lanes {
             let base = (lane + 1) * CHUNK * 2
@@ -550,8 +552,8 @@ fn run_chunk(mut m: Mixer, c: Controls, live_lane: Option<u64>, live: [f32], mut
         for i in 0..CHUNK * 2 { m.keys[base + i] = 0.0 }
     }
     for lane in 0..lanes {
-        let data_a: [f32] = if lane < m.set_a.lanes.len() { m.set_a.lanes[lane].view_of() } else { none.view_of() }
-        let data_b: [f32] = if lane < m.set_b.lanes.len() { m.set_b.lanes[lane].view_of() } else { none.view_of() }
+        let data_a: [f32] = if lane < set_a.lanes.len() { set_a.lanes[lane].view_of() } else { none.view_of() }
+        let data_b: [f32] = if lane < set_b.lanes.len() { set_b.lanes[lane].view_of() } else { none.view_of() }
         let base = (lane + 1) * CHUNK * 2
         capture(data_a, data_b, trim_a, trim_b, m.cur.view_of(), m.old.view_of(),
             m.cur_slot.view_of(), m.old_slot_buf.view_of(), m.mix_old.view_of(),
@@ -594,11 +596,18 @@ fn run_chunk(mut m: Mixer, c: Controls, live_lane: Option<u64>, live: [f32], mut
             m.reverb.tune(room)
             m.plate.tune(room)
         }
-        let (vl, vr) = m.reverb.step(m.to_space[i * 2], m.to_space[i * 2 + 1])
         let blend = m.plate.mix.next()
-        let (pl, pr) = m.plate.step(0.5 * (m.to_space[i * 2] + m.to_space[i * 2 + 1]))
-        vl += blend * (pl - vl)
-        vr += blend * (pr - vr)
+        let sl = m.to_space[i * 2]
+        let sr = m.to_space[i * 2 + 1]
+        let (vl, vr) = if blend < 1.0 { m.reverb.step(sl, sr) } else { m.reverb.step(0.0, 0.0) }
+        let (pl, pr) = if blend > 0.0 { m.plate.step(0.5 * (sl + sr)) } else { m.plate.step(0.0) }
+        if blend == 1.0 {
+            vl = pl
+            vr = pr
+        } else if blend > 0.0 {
+            vl += blend * (pl - vl)
+            vr += blend * (pr - vr)
+        }
         let (el, er) = m.delay.step(m.to_echo[i * 2], m.to_echo[i * 2 + 1], m.repeats.next())
         let gain = m.master.next()
         let l = (m.dry[i * 2] + vl + el) * gain
@@ -614,7 +623,7 @@ fn run_chunk(mut m: Mixer, c: Controls, live_lane: Option<u64>, live: [f32], mut
             m.block.clip = std.f32.min(m.block.clip, m.finishing.gr)
             m.block.finish_in = std.f32.max(m.block.finish_in, std.f32.max(fl.abs(),fr.abs()))
             m.block.limiter_in = std.f32.max(m.block.limiter_in, std.f32.max(ml.abs(),mr.abs()))
-            m.block.send = std.f32.max(m.block.send, std.f32.max(m.to_space[i*2].abs(),m.to_space[i*2+1].abs()))
+            m.block.send = std.f32.max(m.block.send, std.f32.max(sl.abs(),sr.abs()))
             m.block.wet = std.f32.max(m.block.wet, std.f32.max(vl.abs(),vr.abs()))
         }
         m.meter.push(ol, or)
@@ -635,7 +644,9 @@ pub fn process(mut m: Mixer, c: Controls, mut out: [f32]) {
 pub fn process_with_live(mut m: Mixer, c: Controls, live_lane: Option<u64>, live: [f32], mut out: [f32]) {
     m.monitoring = c.monitor.enabled.load(std.sync.Ordering.Acquire)
     m.block = BlockLevels {}
-    read_params(mut m, c)
+    let set_a = std.mem.replace(mut m.set_a, LaneSet.empty())
+    let set_b = std.mem.replace(mut m.set_b, LaneSet.empty())
+    read_params(mut m, c, set_a.frames, set_b.frames)
     let frames = out.len() / 2
     let done = 0u64
     while done < frames {
@@ -645,13 +656,34 @@ pub fn process_with_live(mut m: Mixer, c: Controls, live_lane: Option<u64>, live
         } else {
             live[0..0]
         }
-        run_chunk(mut m, c, live_lane, slice_live, mut out[done * 2..(done + n) * 2])
+        run_chunk_sets(mut m, c, set_a, set_a.frames, set_b, set_b.frames, live_lane, slice_live, mut out[done * 2..(done + n) * 2])
         done = done + n
     }
+    m.set_a = set_a
+    m.set_b = set_b
     if m.monitoring { c.monitor.publish(m,out) }
     else if c.monitor.end.load(std.sync.Ordering.Relaxed) != 0 { c.monitor.end.store(0u64,std.sync.Ordering.Release) }
     publish(mut m, c, frames)
     c.publish_master(out)
+}
+
+/// Primes an offline mixer once against static `Controls` before streaming chunks via `run_chunk_sets`.
+fn prime_borrowed(mut m: Mixer, c: Controls, total_frames: u64) {
+    m.monitoring = false
+    read_params(mut m, c, total_frames, 0)
+}
+
+/// Offline borrowed-set renderer for an already-primed mixer (no per-chunk `read_params` or cloning).
+fn process_borrowed_primed(mut m: Mixer, c: Controls, lanes: LaneSet, total_frames: u64,
+    empty_set: LaneSet, empty_live: [f32], mut out: [f32],
+) {
+    let frames = out.len() / 2
+    let done = 0u64
+    while done < frames {
+        let n = std.num.min(CHUNK, frames - done)
+        run_chunk_sets(mut m, c, lanes, total_frames, empty_set, 0, .None, empty_live, mut out[done * 2..(done + n) * 2])
+        done = done + n
+    }
 }
 
 fn publish(mut m: Mixer, c: Controls, frames: u64) {

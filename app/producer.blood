@@ -229,4 +229,5 @@ pub fn produce(o: retake.audio.Output, controls: retake.mixer.Controls, link: Li
         synth.mix_click(mut block.items.slice_mut(0, BLOCK * 2), click_on, pos, tempo, bpb)
         let _ = o.write(block.view_of())
     }
+    let _ = synth.drain_retired(prep_retired, 256u64)
 }
