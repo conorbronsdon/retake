@@ -197,7 +197,7 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
     let s = new_state(o.dir)
     s.settings = settings_copy(initial_settings)
     s.devices = snapshot_devices(out)
-    let last_cc_filter = CcFilter {}
+    let cc_filter_cache = CcFilterCache {}
     s.join = join_of(o)
     let show_rack = o.master_fx
     s.win_w = o.width
@@ -446,9 +446,7 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
         link.armed_lane.store(match s.armed { .Some(l) => l, .None => NO_ARMED }, std.sync.Ordering.Release)
         link.midi_channel.store(s.settings.midi_channel, std.sync.Ordering.Release)
         link.midi_monitor.store(s.settings.midi_monitor, std.sync.Ordering.Release)
-        let cur_cc_filter = active_cc_filter(s)
-        if cur_cc_filter != last_cc_filter {
-            last_cc_filter = cur_cc_filter
+        if cc_filter_cache.sync(s) is .Some(cur_cc_filter) {
             let _ = cc_filters.try_send(cur_cc_filter)
         }
         link.click.store(s.recording.is_some() && s.settings.rec_click, std.sync.Ordering.Release)

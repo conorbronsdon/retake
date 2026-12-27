@@ -1066,3 +1066,180 @@ test "apply_cc_filter releases latched sustain when Learn or CC 64 mapping activ
     for s in buf { peak_restored = std.f32.max(peak_restored, s.abs()) }
     assert peak_restored > 0.02
 }
+
+test "prepare_hand_ops batches mixed note/clip/track/record ops in exact submission order with O(1) snapshot lookup" {
+    let song_json = "{\n  \"format\": 1,\n  \"name\": \"test\",\n  \"engine_version\": \"0.1.0\",\n  \"tempo\": 120,\n  \"beats_per_bar\": 4,\n  \"lanes\": [\n    {\"id\": \"bass\", \"name\": \"Bass\", \"sounds\": [\"sub\"]},\n    {\"id\": \"lead\", \"name\": \"Lead\", \"sounds\": [\"lead\"]}\n  ],\n  \"sections\": [{\"name\": \"a\", \"bars\": 4}],\n  \"patterns\": [\n    {\"name\": \"p_bass\", \"lane\": \"bass\", \"bars\": 1, \"notes\": [{\"at\": \"1.1.1\", \"len\": 2, \"pitch\": \"C2\"}]},\n    {\"name\": \"p_lead\", \"lane\": \"lead\", \"bars\": 1, \"notes\": [{\"at\": \"1.1.1\", \"len\": 2, \"pitch\": \"C4\"}]}\n  ],\n  \"arrangement\": [\n    {\"pattern\": \"p_bass\", \"bar\": 1, \"bars\": 2},\n    {\"pattern\": \"p_lead\", \"bar\": 1, \"bars\": 2}\n  ]\n}\n"
+    let texts: Map<u64, str> = Map.new()
+    let n0 = retake.song.Note { at: "1.1.1", len: 2.0, sound: .None, pitch: .Some("C2"), level: .None, from: .None, vowel: .None, shift: .None }
+    let n1 = retake.song.Note { at: "1.1.1", len: 2.0, sound: .None, pitch: .Some("D2"), level: .None, from: .None, vowel: .None, shift: .None, hand: .Some(true) }
+    let c0 = retake.song.ClipPlace { pattern: "p_bass", bar: 1, skip: 0, bars: 2 }
+    let c1 = retake.song.ClipPlace { pattern: "p_bass", bar: 2, skip: 0, bars: 2 }
+    let synth_lane = retake.song.Lane { id: "synth", name: "Synth", sounds: ["rt_juno_pad"] }
+    let rec_n0 = retake.song.Note { at: "1.1.1", len: 2.0, sound: .None, pitch: .Some("E4"), level: .None, from: .None, vowel: .None, shift: .None }
+    let rec_n1 = retake.song.Note { at: "1.1.1", len: 2.0, sound: .None, pitch: .Some("G4"), level: .None, from: .None, vowel: .None, shift: .None, hand: .Some(true) }
+    let rec_pat = retake.song.Pattern { name: "synth rec 1", lane: "synth", bars: 1, swing: .None, notes: [retake.song.note_copy(rec_n0)] }
+
+    let items: Vec<HandItem> = [
+        .Edit { hand: HandEdit { seq: 1, restores: .None, edit: retake.song.NoteEdit { pattern: "p_bass", before: retake.song.note_copy(n0), after: retake.song.note_copy(n1) } } },
+        .Clip { hand: ClipHand { seq: 2, restores: .None, edit: retake.song.ClipEdit { removed: [retake.song.clip_copy(c0)], added: [retake.song.clip_copy(c1)] } } },
+        .Track { hand: TrackHand { seq: 3, restores: .None, edit: retake.song.TrackEdit { add: true, lane: retake.song.lane_copy(synth_lane), index: 2 } } },
+        .Record { hand: RecordHand { seq: 4, restores: .None, edit: retake.song.RecordEdit { pattern: retake.song.pattern_copy(rec_pat), clips: retake.song.ClipEdit { removed: [], added: [retake.song.ClipPlace { pattern: "synth rec 1", bar: 3, skip: 0, bars: 1 }] } } } },
+        .Edit { hand: HandEdit { seq: 5, restores: .None, edit: retake.song.NoteEdit { pattern: "synth rec 1", before: retake.song.note_copy(rec_n0), after: retake.song.note_copy(rec_n1) } } },
+        .Edit { hand: HandEdit { seq: 6, restores: .Some(1), edit: retake.song.NoteEdit { pattern: "p_bass", before: retake.song.note_copy(n1), after: retake.song.note_copy(n0) } } },
+    ]
+    let (file, saved) = prepare_hand_ops(song_json.clone(), move items, [9u64], texts)
+    assert texts.lookup(1).is_none()
+    assert saved.len() == 6 && file.ops.len() == 6 && file.keep == [9u64]
+    // Op 6 restored seq 1 from staged map.
+    assert file.ops[5] is .Edit { edit } && edit.restore.is_some()
+    // Replaying file.ops in one pass yields valid song with all 6 ordered operations applied.
+    try {
+        let out = retake.song.apply_hand_ops(song_json, retake.song.ordered_hand_ops(file))?
+        let parsed = retake.song.parse_song("song.json", out)?.song
+        assert parsed.lane_index("synth") == .Some(2)
+        assert parsed.patterns[0].notes[0].pitch == .Some("C2") // undone back to C2
+        let .Some(si) = parsed.pattern_index("synth rec 1") else { assert false; return }
+        assert parsed.patterns[si].notes[0].pitch == .Some("G4")
+    } catch { _ => assert false }
+}
+
+test "linear Takes remap handles pending overrides, insertions, duplicates, slot fallback, and large groups" {
+    let s = with_clips()
+    let prev_notes: Vec<NoteInfo> = []
+    let next_notes: Vec<NoteInfo> = []
+    // Pattern p_bass: 200 notes, with an extra note inserted at index 0 in `next` (shifts ordinals by +1).
+    let inserted = retake.song.Note { at: "1.1.1", len: 0.5, sound: .None, pitch: .Some("A1"), level: .None, from: .None, vowel: .None, shift: .None }
+    next_notes.push(NoteInfo { pattern: "p_bass", lane: "bass", sound: "bass", value: inserted, swing: 0.0, total: 64.0 })
+    for i in 0..200u64 {
+        let bar = i / 16 + 1
+        let beat = (i % 16) / 4 + 1
+        let six = i % 4 + 1
+        let n = retake.song.Note {
+            at: "${bar}.${beat}.${six}", len: 1.0, sound: .None, pitch: .Some("C2"),
+            level: .Some(retake.song.Db { db: -(i % 12).to_f64() }), from: .None, vowel: .None, shift: .None,
+        }
+        prev_notes.push(NoteInfo { pattern: "p_bass", lane: "bass", sound: "bass", value: retake.song.note_copy(n), swing: 0.0, total: 64.0 })
+        // Note 10 has a pending edit (pitch -> D2) that landed in next.
+        let n_next = retake.song.note_copy(n)
+        if i == 10 { n_next.pitch = .Some("D2") }
+        next_notes.push(NoteInfo { pattern: "p_bass", lane: "bass", sound: "bass", value: n_next, swing: 0.0, total: 64.0 })
+    }
+    // Pattern p_slot: same length, note 200 changed pitch at same (sound, at, shift) -> falls back to slot match.
+    let s_old = retake.song.Note { at: "1.1.1", len: 1.0, sound: .None, pitch: .Some("F2"), level: .None, from: .None, vowel: .None, shift: .Some(-0.0) }
+    let s_new = retake.song.Note { at: "1.1.1", len: 1.0, sound: .None, pitch: .Some("G2"), level: .None, from: .None, vowel: .None, shift: .Some(0.0) }
+    prev_notes.push(NoteInfo { pattern: "p_slot", lane: "bass", sound: "bass", value: s_old, swing: 0.0, total: 16.0 })
+    next_notes.push(NoteInfo { pattern: "p_slot", lane: "bass", sound: "bass", value: s_new, swing: 0.0, total: 16.0 })
+
+    // Pattern p_dup: two identical notes in next after an insertion -> ambiguous exact match returns .None.
+    let dup = retake.song.Note { at: "1.1.1", len: 1.0, sound: .None, pitch: .Some("C3"), level: .None, from: .None, vowel: .None, shift: .None }
+    prev_notes.push(NoteInfo { pattern: "p_dup", lane: "bass", sound: "bass", value: retake.song.note_copy(dup), swing: 0.0, total: 16.0 })
+    next_notes.push(NoteInfo { pattern: "p_dup", lane: "bass", sound: "bass", value: retake.song.note_copy(dup), swing: 0.0, total: 16.0 })
+    next_notes.push(NoteInfo { pattern: "p_dup", lane: "bass", sound: "bass", value: retake.song.note_copy(dup), swing: 0.0, total: 16.0 })
+
+    let pending_n10 = retake.song.note_copy(prev_notes[10].value)
+    pending_n10.pitch = .Some("D2")
+    s.pending = [Pending { seq: 1, note: 10, after: pending_n10 }]
+
+    if s.cur is .Some(t) {
+        let prev = t.clone()
+        prev.notes = prev_notes
+        s.cur = .Some(prev)
+    }
+    s.picked = .Some(Picked { note: 200, lane: 0, at: 0.0 })
+    // Include duplicates in group to verify Set<u64> deduplication preserves order.
+    let grp: Vec<u64> = [0, 10, 10, 199, 200, 201]
+    s.group = .Some(Group { notes: grp, sel: Select { start: 0.0, end: 8.0, lane: .Some(0) } })
+
+    if s.cur is .Some(t) {
+        let next = t.clone()
+        next.notes = next_notes
+        apply_event(mut s, .Takes { cur: .Some(next), offer: .None, viewing: 0 })
+    }
+
+    // Slot fallback remapped note 200 -> 201 (shifted by the 1 inserted note in p_bass).
+    assert s.picked is .Some(pk) && pk.note == 201
+    // Pending note 10 -> 11.
+    assert s.pending.len() == 1 && s.pending[0].note == 11
+    // Group: 0->1, 10->11 (deduped), 199->200, 200->201, 201(p_dup)->202 (ordinal 0 exact match!).
+    assert s.group is .Some(g) && g.notes == [1u64, 11u64, 200u64, 201u64, 202u64]
+}
+
+test "CcFilterCache skips rebuilds when clean and invalidates on Learn, mappings, channel, and Takes" {
+    let s = with_clips()
+    let cache = CcFilterCache {}
+    // Initial sync builds once (empty filter matches default CcFilter -> returns .None).
+    assert cache.sync(s) is .None && cache.builds == 1
+
+    // Repeated UI ticks without state changes do zero rebuilds!
+    for _ in 0..50u64 {
+        assert cache.sync(s) is .None
+    }
+    assert cache.builds == 1
+
+    // Peaks event does not invalidate CC filter cache.
+    apply_event(mut s, .Peaks { take: 1, peaks: [0.2, 0.3], lufs: -14.0 })
+    assert cache.sync(s) is .None && cache.builds == 1
+
+    // Entering MIDI Learn bumps rev and emits updated filter.
+    update(mut s, Msg.MidiLearn)
+    assert cache.sync(s) is .Some(f1) && f1.learning && cache.builds == 2
+    assert cache.sync(s) is .None && cache.builds == 2
+
+    // Binding CC 74 -> bass · tone bumps rev; exiting MIDI Learn emits channel-exact filter.
+    update(mut s, Msg.MidiLearnPick { lane: 0, control: .Tone })
+    assert handle_midi_learn_cc(mut s, midi_cc(74u8, 64u8))
+    let _ = cache.sync(s)
+    update(mut s, Msg.Close) // exits midi_learn
+    assert cache.sync(s) is .Some(f2) && !f2.learning && f2.blocks(midi_cc(74u8, 64u8))
+    let b_after = cache.builds
+    assert cache.sync(s) is .None && cache.builds == b_after
+
+    // Changing MIDI channel bumps rev (rebuilds once).
+    update(mut s, Msg.SetMidiChannel { channel: 2u64 })
+    let _ = cache.sync(s)
+    assert cache.builds == b_after + 1
+
+    // New take removing "bass" lane invalidates cache and clears CC 74 from filter.
+    if s.cur is .Some(t) {
+        let shrunk = t.clone()
+        shrunk.lane_ids = ["kick"]
+        shrunk.lane_names = ["Kick"]
+        shrunk.blocks = [shrunk.blocks[1].clone()]
+        shrunk.clips = [shrunk.clips[1].clone()]
+        shrunk.info = [shrunk.info[1].clone()]
+        apply_event(mut s, .Takes { cur: .Some(shrunk), offer: .None, viewing: 0 })
+    }
+    assert cache.sync(s) is .Some(f3) && !f3.blocks(midi_cc(74u8, 64u8))
+}
+
+test "simplify_ctrl ordered fast path matches loop-wrapped sort path identically" {
+    // 1. Ordered monotonic ramp + duplicate timestamp + pitch_bend negative clamp.
+    let ordered_ctrl = RecordedCtrl {
+        name: "pitch_bend", cc: .None,
+        times: [0.0f32, 0.0f32, 0.5f32, 1.0f32, 1.5f32, 2.0f32],
+        values: [-0.5, -1.5, -0.5, 0.0, 0.5, 1.2],
+    }
+    let .Some(sc1) = simplify_ctrl(ordered_ctrl, 0.0f32, 0.5, 4.0) else { assert false; return }
+    assert sc1.points.len() == 2
+    assert sc1.points[0].beat == 0.0 && sc1.points[0].value == -1.0
+    assert sc1.points[1].beat == 4.0 && sc1.points[1].value == 1.0
+
+    // 2. Out-of-order loop wrap with pass-2 tie overwrite produces exact chronological breakpoints.
+    let wrapped_ctrl = RecordedCtrl {
+        name: "cutoff", cc: .Some(74),
+        times: [0.0f32, 1.0f32, 2.0f32, 0.0f32, 0.5f32, 1.0f32],
+        values: [0.1, 0.2, 0.9, 0.4, 0.8, 0.3],
+    }
+    let .Some(sc2) = simplify_ctrl(wrapped_ctrl, 0.0f32, 0.5, 4.0) else { assert false; return }
+    // Equivalent pre-sorted input (with pass-2 values winning ties at 0.0 and 1.0).
+    let equiv_ordered = RecordedCtrl {
+        name: "cutoff", cc: .Some(74),
+        times: [0.0f32, 0.5f32, 1.0f32, 2.0f32],
+        values: [0.4, 0.8, 0.3, 0.9],
+    }
+    let .Some(sc3) = simplify_ctrl(equiv_ordered, 0.0f32, 0.5, 4.0) else { assert false; return }
+    assert sc2.points.len() == sc3.points.len()
+    for i in 0..sc2.points.len() {
+        assert sc2.points[i].beat == sc3.points[i].beat && sc2.points[i].value == sc3.points[i].value
+    }
+}

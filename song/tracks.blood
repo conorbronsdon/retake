@@ -69,31 +69,59 @@ priv fn remove_lane_text(text: str, lane_id: str) -> str fails { SongError } {
     splice(text, (open, close), "[${lead}${std.text.join(lines, between)}${tail}]")
 }
 
-priv fn same_strs(a: Vec<str>, b: Vec<str>) -> bool {
-    if a.len() != b.len() { return false }
-    for i in 0..a.len() { if a[i] != b[i] { return false } }
-    true
-}
-
 /// True when everything outside `lane_id` (its lane entry, patterns, and placements) matches.
-priv fn same_song_outside_lane(a: Song, b: Song, lane_id: str) -> bool {
+fn same_song_outside_lane(a: Song, b: Song, lane_id: str) -> bool {
     if a.format != b.format || a.name != b.name || a.engine_version != b.engine_version
         || a.tempo != b.tempo || a.beats_per_bar != b.beats_per_bar
-        || std.json.encode(a.sections) != std.json.encode(b.sections)
+        || !same_sections(a.sections, b.sections)
     { return false }
-    let al: Vec<str> = [std.json.encode(l) for l in a.lanes if l.id != lane_id]
-    let bl: Vec<str> = [std.json.encode(l) for l in b.lanes if l.id != lane_id]
-    if !same_strs(al, bl) { return false }
-    let ap: Vec<str> = [std.json.encode(p) for p in a.patterns if p.lane != lane_id]
-    let bp: Vec<str> = [std.json.encode(p) for p in b.patterns if p.lane != lane_id]
-    if !same_strs(ap, bp) { return false }
+    let la: u64 = 0
+    let lb: u64 = 0
+    while true {
+        while la < a.lanes.len() && a.lanes[la].id == lane_id { la += 1 }
+        while lb < b.lanes.len() && b.lanes[lb].id == lane_id { lb += 1 }
+        if la >= a.lanes.len() || lb >= b.lanes.len() {
+            if !(la >= a.lanes.len() && lb >= b.lanes.len()) { return false }
+            break
+        }
+        if !same_lane(a.lanes[la], b.lanes[lb]) { return false }
+        la += 1
+        lb += 1
+    }
     let apats: Set<str> = Set.new()
-    for p in a.patterns { if p.lane == lane_id { let _ = apats.insert(p.name.clone()) } }
     let bpats: Set<str> = Set.new()
-    for p in b.patterns { if p.lane == lane_id { let _ = bpats.insert(p.name.clone()) } }
-    let aa: Vec<str> = [std.json.encode(c) for c in a.arrangement if !apats.contains(c.pattern)]
-    let ba: Vec<str> = [std.json.encode(c) for c in b.arrangement if !bpats.contains(c.pattern)]
-    same_strs(aa, ba)
+    let pa: u64 = 0
+    let pb: u64 = 0
+    while true {
+        while pa < a.patterns.len() && a.patterns[pa].lane == lane_id {
+            let _ = apats.insert(a.patterns[pa].name.clone())
+            pa += 1
+        }
+        while pb < b.patterns.len() && b.patterns[pb].lane == lane_id {
+            let _ = bpats.insert(b.patterns[pb].name.clone())
+            pb += 1
+        }
+        if pa >= a.patterns.len() || pb >= b.patterns.len() {
+            if !(pa >= a.patterns.len() && pb >= b.patterns.len()) { return false }
+            break
+        }
+        if !same_pattern(a.patterns[pa], b.patterns[pb]) { return false }
+        pa += 1
+        pb += 1
+    }
+    let aa: u64 = 0
+    let ba: u64 = 0
+    while true {
+        while aa < a.arrangement.len() && apats.contains(a.arrangement[aa].pattern) { aa += 1 }
+        while ba < b.arrangement.len() && bpats.contains(b.arrangement[ba].pattern) { ba += 1 }
+        if aa >= a.arrangement.len() || ba >= b.arrangement.len() {
+            return aa >= a.arrangement.len() && ba >= b.arrangement.len()
+        }
+        if !same_placement(a.arrangement[aa], b.arrangement[ba]) { return false }
+        aa += 1
+        ba += 1
+    }
+    true
 }
 
 priv fn extract_lane_patterns(text: str, lane_id: str) -> Vec<Pattern> {
@@ -112,7 +140,7 @@ priv fn extract_lane_clips(text: str, lane_id: str) -> Vec<ClipPlace> {
     } catch { _ => [] }
 }
 
-priv fn apply_track_with(text: str, e: TrackEdit, allow_restore: bool, fallback: Option<str>) -> Applied fails { SongError } {
+fn apply_track_with(text: str, e: TrackEdit, allow_restore: bool, fallback: Option<str>) -> Applied fails { SongError } {
     let old = text.clone()
     let song = decode_json<Song>("song.json", text)?
     if allow_restore && e.restore is .Some(kept) {

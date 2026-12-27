@@ -80,9 +80,38 @@ pub fn midi_learn_badge(s: State, lane: u64, control: retake.mixer.Control) -> s
     ""
 }
 
+/// Marks the cached audio-thread CC filter dirty so the window loop rebuilds it once.
+pub fn mark_cc_filter_dirty(mut s: State) {
+    s.cc_filter_rev += 1
+}
+
+/// Revision-cached CC filter for the window loop. Avoids rebuilding `active_cc_filter(s)`
+/// when `midi_learn`, `midi_mappings`, `midi_channel`, and current take lanes are unchanged.
+@derive(Copy)
+pub struct CcFilterCache {
+    pub seen_rev: u64 = 0
+    pub filter: CcFilter = CcFilter {}
+    pub builds: u64 = 0
+}
+
+/// Rebuilds the CC filter only when `s.cc_filter_rev` advanced; returns `.Some(filter)` if
+/// the effective bitmask changed and must be sent to the audio producer.
+pub fn CcFilterCache.sync(mut c: CcFilterCache, s: State) -> Option<CcFilter> {
+    if c.seen_rev == s.cc_filter_rev { return .None }
+    c.seen_rev = s.cc_filter_rev
+    c.builds += 1
+    let next = active_cc_filter(s)
+    if next != c.filter {
+        c.filter = next
+        return .Some(next)
+    }
+    .None
+}
+
 /// Toggles MIDI Learn mode on or off.
 pub fn toggle_midi_learn(mut s: State) {
     s.midi_learn = !s.midi_learn
+    mark_cc_filter_dirty(mut s)
     s.learn_target = .None
     s.grip = .None
     s.typing = .None
@@ -103,7 +132,10 @@ pub fn toggle_midi_learn(mut s: State) {
 /// Arms `(lane, control)` to learn the next incoming MIDI CC.
 pub fn midi_learn_pick(mut s: State, lane: u64, control: retake.mixer.Control) {
     let use_lane = if control.spec().scope == .Master { 0u64 } else { lane }
-    s.midi_learn = true
+    if !s.midi_learn {
+        s.midi_learn = true
+        mark_cc_filter_dirty(mut s)
+    }
     s.grip = .None
     s.typing = .None
     s.learn_target = .Some(LearnTarget { lane: use_lane, control })
@@ -121,6 +153,7 @@ pub fn midi_unmap_index(mut s: State, index: u64) {
     if index >= s.settings.midi_mappings.len() { return }
     let removed = mapping_copy(s.settings.midi_mappings[index])
     try { let _ = s.settings.midi_mappings.remove(index)? } catch { _ => return }
+    mark_cc_filter_dirty(mut s)
     s.out.push(.SaveSettings { settings: settings_copy(s.settings) })
     s.notice = "Removed CC ${removed.cc} mapping"
 }
@@ -137,6 +170,7 @@ pub fn midi_toggle_follow(mut s: State, index: u64) {
     } else {
         s.settings.midi_mappings[index].lane = "*"
     }
+    mark_cc_filter_dirty(mut s)
     s.out.push(.SaveSettings { settings: settings_copy(s.settings) })
 }
 
@@ -144,6 +178,7 @@ pub fn midi_toggle_follow(mut s: State, index: u64) {
 pub fn midi_toggle_invert(mut s: State, index: u64) {
     if index >= s.settings.midi_mappings.len() { return }
     s.settings.midi_mappings[index].invert = !s.settings.midi_mappings[index].invert
+    mark_cc_filter_dirty(mut s)
     s.out.push(.SaveSettings { settings: settings_copy(s.settings) })
 }
 
@@ -151,6 +186,7 @@ pub fn midi_toggle_invert(mut s: State, index: u64) {
 pub fn midi_clear_all(mut s: State) {
     if s.settings.midi_mappings.is_empty() { return }
     s.settings.midi_mappings = []
+    mark_cc_filter_dirty(mut s)
     s.out.push(.SaveSettings { settings: settings_copy(s.settings) })
     s.notice = "Cleared all MIDI mappings"
 }
@@ -177,9 +213,20 @@ priv fn resolve_mapping(s: State, m: MidiMapping) -> Option<(u64, retake.mixer.C
 /// (and all CCs 0..119 during Learn mode) never trigger `MonitorSynth`.
 pub fn active_cc_filter(s: State) -> CcFilter {
     let f = CcFilter { learning: s.midi_learn }
+    if s.settings.midi_mappings.is_empty() { return f }
+    let has_lanes = lane_count(s) > 0
+    let lane_set: Set<str> = Set.new()
+    if s.cur is .Some(t) {
+        for id in t.lane_ids { let _ = lane_set.insert(id.clone()) }
+    }
     for m in s.settings.midi_mappings {
         if m.cc >= 120 { continue }
-        if resolve_mapping(s, m) is .None { continue }
+        let valid = if m.lane.is_empty() {
+            retake.mixer.find_control(.Master, m.control).is_some()
+        } else {
+            has_lanes && (m.lane == "*" || lane_set.contains(m.lane)) && retake.mixer.find_control(.Lane, m.control).is_some()
+        }
+        if !valid { continue }
         let bit: u64 = if m.cc < 64 { 1u64 << m.cc } else { 1u64 << (m.cc - 64) }
         if m.channel == 0 {
             for ch in 0..16u64 {
@@ -222,6 +269,7 @@ pub fn handle_midi_learn_cc(mut s: State, msg: MidiMsg) -> bool {
         kept.push(MidiMapping { cc, channel: ch, lane: lane_key, control: ctrl_key, invert: false })
         s.settings.midi_mappings = kept
         s.learn_target = .None
+        mark_cc_filter_dirty(mut s)
         s.out.push(.SaveSettings { settings: settings_copy(s.settings) })
         s.notice = "Mapped CC ${cc} (Ch ${ch}) → ${learn_target_label(s, tgt.lane, tgt.control)}"
         return true

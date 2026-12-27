@@ -262,3 +262,69 @@ test "a new name for a pattern passes the lock; a copy cannot bring a deleted no
     let got = breaks(base, copied)?
     assert got.len() == 1 && got[0].contains("the person deleted it") && got[0].contains("at bar 3.1.1")
 }
+
+test "HandFile ordered heterogeneous ops round-trip JSON, preserve legacy fields, and merge with O(S) replay" {
+    let base = song_text()
+    // 1. Legacy JSON without `ops` still decodes cleanly and preserves legacy ordering.
+    let legacy_json = "{\"edits\":[],\"clips\":[],\"keep\":[1]}"
+    let legacy = decode_json<HandFile>("hand.json", legacy_json)?
+    assert legacy.ops.is_empty() && legacy.keep == [1u64] && ordered_hand_ops(legacy).is_empty()
+
+    // 2. Heterogeneous sequence: Note -> Clip -> Track(add) -> Record(on new track) -> Note(on new recorded pattern).
+    let f1 = notes_of(base, 1)?[0].clone()
+    let g1 = note_copy(f1)
+    g1.pitch = .Some("G1")
+    g1.hand = .Some(true)
+    let op_note1 = HandOp.Edit { edit: edit("b", note_copy(f1), note_copy(g1)) }
+
+    let op_clip = HandOp.Clip {
+        edit: ClipEdit {
+            removed: [ClipPlace { pattern: "b", bar: 1, skip: 0, bars: 4 }],
+            added: [ClipPlace { pattern: "b", bar: 1, skip: 0, bars: 2 }],
+        },
+    }
+
+    let lead_lane = Lane { id: "lead", name: "Lead", sounds: ["rt_moog_lead"] }
+    let op_track = HandOp.Track { edit: TrackEdit { add: true, lane: lane_copy(lead_lane), index: 2 } }
+
+    let rec_n0 = Note { at: "1.1.1", len: 2.0, sound: .None, pitch: .Some("C4"), level: .None, from: .None, vowel: .None, shift: .None }
+    let rec_pat = Pattern { name: "lead rec 1", lane: "lead", bars: 1, swing: .None, notes: [note_copy(rec_n0)] }
+    let op_rec = HandOp.Record {
+        edit: RecordEdit {
+            pattern: pattern_copy(rec_pat),
+            clips: ClipEdit { removed: [], added: [ClipPlace { pattern: "lead rec 1", bar: 3, skip: 0, bars: 1 }] },
+        },
+    }
+
+    let rec_n1 = note_copy(rec_n0)
+    rec_n1.pitch = .Some("D4")
+    rec_n1.hand = .Some(true)
+    let op_note2 = HandOp.Edit { edit: edit("lead rec 1", note_copy(rec_n0), note_copy(rec_n1)) }
+
+    let hf = HandFile { ops: [op_note1, op_clip, op_track, op_rec, op_note2], keep: [2u64] }
+    let encoded = std.json.encode(hf)
+    let decoded = decode_json<HandFile>("hand.json", encoded)?
+    let ops = ordered_hand_ops(decoded)
+    assert ops.len() == 5 && decoded.keep == [2u64]
+
+    // Applying in submission order succeeds (note2 depends on rec which depends on track!).
+    let rendered = apply_hand_ops(base, ops)?
+    let parsed = parse_song("song.json", rendered)?.song
+    assert parsed.lane_index("lead") == .Some(2)
+    let .Some(ridx) = parsed.pattern_index("lead rec 1") else { assert false; return }
+    assert parsed.patterns[ridx].notes[0].pitch == .Some("D4")
+    assert parsed.patterns[1].notes[0].pitch == .Some("G1")
+
+    // Fast-path merge when working == initial_text returns rendered directly.
+    assert merge_hand_ops(base, base, rendered, ops)? == rendered
+
+    // Concurrent-agent merge: agent changed tempo AND modified the edited note in pattern "b".
+    let working = base.replace("\"tempo\": 120", "\"tempo\": 128").replace("\"pitch\": \"F1\"", "\"pitch\": \"E1\"")
+    let merged = merge_hand_ops(working, base, rendered, ops)?
+    let ms = parse_song("song.json", merged)?.song
+    assert ms.tempo == 128.0
+    assert ms.lane_index("lead") == .Some(2)
+    assert ms.patterns[1].notes[0].pitch == .Some("G1")
+    let .Some(mridx) = ms.pattern_index("lead rec 1") else { assert false; return }
+    assert ms.patterns[mridx].notes[0].pitch == .Some("D4")
+}

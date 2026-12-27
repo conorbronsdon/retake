@@ -74,25 +74,83 @@ pub struct Loaded {
     pub set: retake.mixer.LaneSet
 }
 
+/// Streaming zero-clone waveform peak and integrated LUFS measurement in 4096-frame chunks.
+/// Temporarily moves `set` into a `Mixer` and restores it intact before returning.
+/// Aborts early and returns `.None` if `rev.load(Acquire) != want_rev`.
+/// Once `@perf-rt-mixer`'s `retake.mixer.measure_mix_stream_cancel` lands, this helper can delegate directly.
+priv fn measure_mix_stream_cancel_local(
+    mut set: retake.mixer.LaneSet,
+    mix: retake.mixer.MixerState,
+    ids: [str],
+    tempo: f32,
+    peaks_per_sec: u64,
+    rev: std.sync.Atomic<u64>,
+    want_rev: u64,
+) -> Option<(Vec<f32>, f32)> {
+    let frames = set.frames
+    let step: u64 = std.num.max(1u64, 48000u64 / std.num.max(peaks_per_sec, 1u64))
+    let controls = retake.mixer.Controls.new()
+    controls.apply(mix, ids)
+    controls.set_tempo(tempo)
+    controls.play()
+    let owned = std.mem.replace(mut set, retake.mixer.LaneSet.empty())
+    let mixer = retake.mixer.Mixer.new(move owned)
+    mixer.start_at(controls, 0)
+    let meter = retake.mixer.LoudnessMeter.new()
+    let peaks: Vec<f32> = Vec.with_capacity(frames / step + 1)
+    let block: u64 = 4096
+    let chunk: Vec<f32> = Vec.filled(block * 2, 0.0f32)
+    let total = frames + retake.mixer.LIMITER_LATENCY
+    let done: u64 = 0
+    let emitted: u64 = 0
+    let best: f32 = 0.0
+    let aborted = false
+    while done < total {
+        if rev.load(std.sync.Ordering.Acquire) != want_rev {
+            aborted = true
+            break
+        }
+        let n = std.num.min(block, total - done)
+        retake.mixer.process(mut mixer, controls, mut chunk.items.slice_mut(0, n * 2))
+        for i in 0..n {
+            if done + i < retake.mixer.LIMITER_LATENCY { continue }
+            let l = chunk[i * 2]
+            let r = chunk[i * 2 + 1]
+            meter.push(l, r)
+            best = std.f32.max(best, std.f32.max(l.abs(), r.abs()))
+            emitted += 1
+            if emitted % step == 0 {
+                peaks.push(best)
+                best = 0.0
+            }
+        }
+        done += n
+    }
+    set = mixer.put_set(0, retake.mixer.LaneSet.empty())
+    if aborted { return .None }
+    .Some((peaks, meter.integrated))
+}
+
+priv fn measure_mix_stream_local(
+    mut set: retake.mixer.LaneSet,
+    mix: retake.mixer.MixerState,
+    ids: [str],
+    tempo: f32,
+    peaks_per_sec: u64,
+) -> (Vec<f32>, f32) {
+    let never = std.sync.Atomic.new(0u64)
+    measure_mix_stream_cancel_local(mut set, mix, ids, tempo, peaks_per_sec, never, 0u64) ?? ([], retake.mixer.OFF_DB)
+}
+
 /// Waveform peaks of the real mix, and its integrated loudness.
 pub fn measure_mix(set: retake.mixer.LaneSet, mix: retake.mixer.MixerState, ids: Vec<str>, tempo: f32) -> (Vec<f32>, f32) {
-    let samples = retake.mixer.render_mix(set, mix, ids.view_of(), tempo, 0)
-    let meter = retake.mixer.LoudnessMeter.new()
-    let step: u64 = 96 // 2 ms
-    let peaks: Vec<f32> = Vec.with_capacity(samples.len() / 192 + 1)
-    let best: f32 = 0.0
-    let frames = samples.len() / 2
-    for i in 0..frames {
-        let l = samples[i * 2]
-        let r = samples[i * 2 + 1]
-        meter.push(l, r)
-        best = std.f32.max(best, std.f32.max(l.abs(), r.abs()))
-        if (i + 1) % step == 0 {
-            peaks.push(best)
-            best = 0.0
-        }
+    let copy = retake.mixer.LaneSet {
+        frames: set.frames,
+        lanes: set.lanes.clone(),
+        kicks: set.kicks.clone(),
+        trim_db: set.trim_db,
     }
-    (peaks, meter.integrated)
+    measure_mix_stream_local(mut copy, mix, ids.view_of(), tempo, 500u64)
 }
 
 /// Heuristic for classifying a brand-new empty lane (no notes yet) as unpitched drums vs pitched.
@@ -255,7 +313,7 @@ priv fn load_take_with(dir: str, take: u64, mix: retake.mixer.MixerState, move k
     let set = retake.mixer.LaneSet { frames: info.frames, lanes, kicks, trim_db: 0.0 }
     let (peaks, lufs) = match move known {
         .Some(k) => k,
-        .None => measure_mix(set, mix, ids, tempo),
+        .None => measure_mix_stream_local(mut set, mix, ids.view_of(), tempo, 500u64),
     }
     let infos = [lane_info(blocks[i], units) for i in 0..ids.len()]
     for i in 0..infos.len() { infos[i].drum = drums.contains(ids[i]) }
@@ -342,6 +400,69 @@ pub fn lane_info(blocks: Vec<Block>, units: Map<str, str>) -> LaneInfo {
 /// What one slot of the mixer holds. `stamp` is the render time of the files.
 struct Slot { take: u64 = 0, stamp: i64 = 0, trim_of: u64 = 0, gen: u64 = 0, used: bool = false }
 
+priv struct MeasureSlot {
+    take: u64 = 0
+    stamp: i64 = 0
+    set: retake.mixer.LaneSet = retake.mixer.LaneSet.empty()
+    ids: Vec<str> = []
+    tempo: f32 = 120.0
+    valid: bool = false
+}
+
+priv enum MeasureCmd {
+    Cache { slot: u64, take: u64, stamp: i64, set: retake.mixer.LaneSet, ids: Vec<str>, tempo: f32 }
+    Run { slot: u64, take: u64, stamp: i64, rev: u64, mix: retake.mixer.MixerState }
+    Stop
+}
+
+priv struct MeasureResult {
+    take: u64
+    stamp: i64
+    rev: u64
+    peaks: Vec<f32>
+    lufs: f32
+}
+
+priv fn measure_task(
+    jobs: std.sync.Channel<MeasureCmd>,
+    done: std.sync.Channel<MeasureResult>,
+    rev_atomic: std.sync.Atomic<u64>,
+) {
+    let slots: Vec<MeasureSlot> = [MeasureSlot {}, MeasureSlot {}]
+    let stop = false
+    while !stop {
+        let first = try { jobs.recv()? } catch { _ => return }
+        let batch: Vec<MeasureCmd> = [first]
+        while jobs.try_recv() is .Ok(more) { batch.push(move more) }
+        let latest: Option<(u64, u64, i64, u64, retake.mixer.MixerState)> = .None
+        for cmd in move batch {
+            match move cmd {
+                .Cache { slot, take, stamp, set, ids, tempo } => {
+                    if slot < slots.len() {
+                        slots[slot] = MeasureSlot { take, stamp, set, ids, tempo, valid: true }
+                    }
+                },
+                .Run { slot, take, stamp, rev, mix } => {
+                    latest = .Some((slot, take, stamp, rev, mix))
+                },
+                .Stop => stop = true,
+            }
+        }
+        if stop { break }
+        let .Some((slot, take, stamp, rev, mix)) = move latest else { continue }
+        if rev != rev_atomic.load(std.sync.Ordering.Acquire) { continue }
+        if slot >= slots.len() { continue }
+        if !slots[slot].valid || slots[slot].take != take || slots[slot].stamp != stamp { continue }
+        let ids = slots[slot].ids.clone()
+        let tempo = slots[slot].tempo
+        if measure_mix_stream_cancel_local(mut slots[slot].set, mix, ids.view_of(), tempo, 500u64, rev_atomic, rev) is .Some((peaks, lufs)) {
+            if rev == rev_atomic.load(std.sync.Ordering.Acquire) {
+                let _ = done.try_send(MeasureResult { take, stamp, rev, peaks, lufs })
+            }
+        }
+    }
+}
+
 struct Io {
     dir: str
     mix: retake.mixer.MixerState
@@ -356,6 +477,9 @@ struct Io {
     /// The older take the person opened from the menu, or 0.
     viewing: u64 = 0
     marks_sig: str = "?"
+    marks_cache: Vec<retake.song.Mark> = []
+    has_ready_marks: bool = false
+    marks_reads: u64 = 0
     takes_sig: str = "?"
     rules_sig: i64 = -1
     mix_stamp: i64 = 0
@@ -410,6 +534,7 @@ priv fn before_take(marks: Vec<retake.song.Mark>, cur: u64) -> Option<u64> {
 
 priv fn Io.load_into(mut io: Io, slot: u64, take: u64, trim_of: u64, trim_lufs: Option<f32>,
     sets: std.sync.Channel<SetMsg>, events: std.sync.Channel<IoEvent>,
+    measure_jobs: std.sync.Channel<MeasureCmd>, measure_rev: std.sync.Atomic<u64>,
 ) -> bool needs { std.sys.Fs } {
     let render = retake.song.render_info_path(retake.song.cache_dir(io.dir, take))
     let at = stamp(render)
@@ -427,6 +552,23 @@ priv fn Io.load_into(mut io: Io, slot: u64, take: u64, trim_of: u64, trim_lufs: 
         view.slot = slot.to_u32()
         if trim_lufs is .Some(want) {
             if view.lufs > -100.0 && want > -100.0 { set.trim_db = want - view.lufs }
+        }
+        if trim_of == 0 {
+            let _ = measure_rev.fetch_add(1u64, std.sync.Ordering.Release)
+            let cached = retake.mixer.LaneSet {
+                frames: set.frames,
+                lanes: set.lanes.clone(),
+                kicks: set.kicks.clone(),
+                trim_db: set.trim_db,
+            }
+            let _ = measure_jobs.try_send(.Cache {
+                slot,
+                take,
+                stamp: at,
+                set: move cached,
+                ids: view.lane_ids.clone(),
+                tempo: view.tempo,
+            })
         }
         io.slots[slot] = Slot { take, stamp: at, trim_of, gen: io.gen, used: true }
         io.views[slot] = .Some(view)
@@ -446,6 +588,7 @@ priv fn Io.load_into(mut io: Io, slot: u64, take: u64, trim_of: u64, trim_lufs: 
 /// leaves the one that plays where it is.
 priv fn Io.sync_takes(mut io: Io, marks: Vec<retake.song.Mark>,
     sets: std.sync.Channel<SetMsg>, events: std.sync.Channel<IoEvent>,
+    measure_jobs: std.sync.Channel<MeasureCmd>, measure_rev: std.sync.Atomic<u64>,
 ) needs { std.sys.Fs } {
     let cur: u64 = 0
     try { cur = retake.song.current_take(io.dir)? } catch { _ => return }
@@ -469,7 +612,7 @@ priv fn Io.sync_takes(mut io: Io, marks: Vec<retake.song.Mark>,
     }
     if cur_at is .None && cur_stamp != 0 {
         let to: u64 = if old_cur is .None { 0 } else { 1 - io.listening }
-        if io.load_into(to, cur, 0, .None, sets, events) { cur_at = .Some(to) } else { cur_at = old_cur }
+        if io.load_into(to, cur, 0, .None, sets, events, measure_jobs, measure_rev) { cur_at = .Some(to) } else { cur_at = old_cur }
     }
     let offer_at: Option<u64> = .None
     // The window still plays the slot this take needs. It moves to the new take first;
@@ -484,7 +627,7 @@ priv fn Io.sync_takes(mut io: Io, marks: Vec<retake.song.Mark>,
             later = true
         } else if offer_stamp != 0 {
             let want: Option<f32> = match io.views[c] { .Some(v) => .Some(v.lufs), .None => .None }
-            if io.load_into(other, n, io.slots[c].take, want, sets, events) { offer_at = .Some(other) }
+            if io.load_into(other, n, io.slots[c].take, want, sets, events, measure_jobs, measure_rev) { offer_at = .Some(other) }
         }
     }
     io.cur_slot = cur_at
@@ -501,30 +644,67 @@ priv fn Io.view_at(io: Io, slot: Option<u64>) -> Option<TakeView> {
 }
 
 priv fn marks_signature(dir: str) -> str needs { std.sys.Fs } {
-    let out = ""
+    let entries: Vec<str> = []
     try {
         for e in std.sys.Fs.list(retake.song.marks_dir(dir))? {
             if !e.name.ends_with(".json") { continue }
             let s = std.sys.Fs.stat(std.path.join(retake.song.marks_dir(dir), e.name))?
-            out = "${out}${e.name}:${s.modified.ns}:${s.len};"
+            entries.push("${e.name}:${s.modified.ns}:${s.len};")
         }
     } catch { _ => {} }
-    out
+    entries.sort()
+    std.text.join(entries, "")
 }
 
-priv fn Io.poll(mut io: Io, sets: std.sync.Channel<SetMsg>, events: std.sync.Channel<IoEvent>) needs { std.sys.Fs } {
+/// Checks marks directory signature and decodes mark JSON files only when changed (or after a
+/// `.Ready` mark transitions via `go_live`). Returns `true` iff mark files were decoded from disk.
+fn Io.refresh_marks(mut io: Io, events: std.sync.Channel<IoEvent>) -> bool needs { std.sys.Fs } {
     let msig = marks_signature(io.dir)
-    let takes_now = stamp(std.path.join(retake.song.takes_dir(io.dir), "current"))
-    let list = retake.song.list_marks(io.dir)
-    for m in list.marks {
-        // A take that was ready but not live yet. Without a render it waits for `retake open`.
-        if m.state == .Ready { try { retake.song.go_live(io.dir, m.id)? } catch { _ => {} } }
-    }
-    if msig != io.marks_sig {
+    let changed = msig != io.marks_sig
+    let reloaded = false
+    if changed {
+        let list = retake.song.list_marks(io.dir)
+        io.marks_cache = move list.marks
         io.marks_sig = msig
-        let _ = events.try_send(IoEvent.Marks { marks: list.marks.clone() })
+        io.marks_reads += 1
+        reloaded = true
     }
-    io.sync_takes(list.marks, sets, events)
+    let promoted = false
+    let still_ready = false
+    if changed || io.has_ready_marks {
+        for m in io.marks_cache {
+            // A take that was ready but not live yet. Without a render it waits for `retake open`.
+            if m.state == .Ready {
+                let ok = try {
+                    retake.song.go_live(io.dir, m.id)?
+                    true
+                } catch { _ => false }
+                if ok { promoted = true } else { still_ready = true }
+            }
+        }
+        io.has_ready_marks = still_ready
+    }
+    if promoted {
+        let list = retake.song.list_marks(io.dir)
+        io.marks_cache = move list.marks
+        io.marks_sig = marks_signature(io.dir)
+        io.marks_reads += 1
+        reloaded = true
+        io.has_ready_marks = false
+        for m in io.marks_cache { if m.state == .Ready { io.has_ready_marks = true } }
+        changed = true
+    }
+    if changed {
+        let _ = events.try_send(IoEvent.Marks { marks: io.marks_cache.clone() })
+    }
+    reloaded
+}
+
+priv fn Io.poll(mut io: Io, sets: std.sync.Channel<SetMsg>, events: std.sync.Channel<IoEvent>,
+    measure_jobs: std.sync.Channel<MeasureCmd>, measure_rev: std.sync.Atomic<u64>,
+) needs { std.sys.Fs } {
+    let _ = io.refresh_marks(events)
+    io.sync_takes(io.marks_cache, sets, events, measure_jobs, measure_rev)
 
     let rules_now = stamp(retake.song.rules_path(io.dir))
     if rules_now != io.rules_sig {
@@ -694,28 +874,88 @@ priv fn run_hand(dir: str, file: retake.song.HandFile) -> str needs { std.sys.Fs
     } catch { _ => "retake hand did not finish" }
 }
 
-priv fn job_cat(job: HandJob) -> u8 {
-    match job {
-        .Edit { .. } => 1u8,
-        .Clip { .. } => 2u8,
-        .Rec { .. } => 3u8,
-        .Trk { .. } => 4u8,
-        _ => 0u8,
+/// One queued hand-edit operation for ordered heterogeneous batching.
+pub enum HandItem {
+    Edit { hand: HandEdit }
+    Clip { hand: ClipHand }
+    Record { hand: RecordHand }
+    Track { hand: TrackHand }
+}
+
+priv fn lookup_snapshot(staged: Map<u64, str>, texts: Map<u64, str>, seq: u64) -> Option<str> {
+    match staged.lookup(seq) {
+        .Some(s) => .Some(s),
+        .None => texts.lookup(seq),
     }
 }
 
-priv fn lookup_snapshot(staged: Vec<(u64, str)>, texts: Map<u64, str>, seq: u64) -> Option<str> {
-    let i = staged.len()
-    while i > 0 {
-        i -= 1
-        if staged[i].0 == seq { return .Some(staged[i].1.clone()) }
+/// Builds a `HandFile` with ordered heterogeneous `ops` and stages `(seq, old_text)` snapshots
+/// in O(1) lookup via a `Map<u64, str>`. Restores resolve against same-batch staged snapshots
+/// before falling back to previously committed `texts`, leaving `texts` untouched until `run_hand` succeeds.
+pub fn prepare_hand_ops(
+    initial_text: str,
+    move items: Vec<HandItem>,
+    move keep: Vec<u64>,
+    texts: Map<u64, str>,
+) -> (retake.song.HandFile, Vec<(u64, str)>) {
+    let now = initial_text.clone()
+    let file = retake.song.HandFile { edits: [], ops: [], keep }
+    let saved: Vec<(u64, str)> = []
+    let staged: Map<u64, str> = Map.new()
+    for item in move items {
+        match move item {
+            .Edit { hand } => {
+                let HandEdit { seq, restores, edit } = move hand
+                if restores is .Some(k) { edit.restore = lookup_snapshot(staged, texts, k) }
+                try {
+                    let applied = retake.song.apply_edit(now, edit)?
+                    saved.push((seq, applied.old.clone()))
+                    staged.insert(seq, applied.old.clone())
+                    now = applied.text.clone()
+                } catch { _ => {} }
+                file.ops.push(.Edit { edit })
+            },
+            .Clip { hand } => {
+                let ClipHand { seq, restores, edit } = move hand
+                if restores is .Some(k) { edit.restore = lookup_snapshot(staged, texts, k) }
+                try {
+                    let applied = retake.song.apply_clips(now, edit)?
+                    saved.push((seq, applied.old.clone()))
+                    staged.insert(seq, applied.old.clone())
+                    now = applied.text.clone()
+                } catch { _ => {} }
+                file.ops.push(.Clip { edit })
+            },
+            .Record { hand } => {
+                let RecordHand { seq, restores, edit } = move hand
+                if restores is .Some(k) { edit.restore = lookup_snapshot(staged, texts, k) }
+                try {
+                    let applied = retake.song.apply_record(now, edit)?
+                    saved.push((seq, applied.old.clone()))
+                    staged.insert(seq, applied.old.clone())
+                    now = applied.text.clone()
+                } catch { _ => {} }
+                file.ops.push(.Record { edit })
+            },
+            .Track { hand } => {
+                let TrackHand { seq, restores, edit } = move hand
+                if restores is .Some(k) { edit.restore = lookup_snapshot(staged, texts, k) }
+                try {
+                    let applied = retake.song.apply_track(now, edit)?
+                    saved.push((seq, applied.old.clone()))
+                    staged.insert(seq, applied.old.clone())
+                    now = applied.text.clone()
+                } catch { _ => {} }
+                file.ops.push(.Track { edit })
+            },
+        }
     }
-    texts.lookup(seq)
+    (file, saved)
 }
 
-/// Builds a `HandFile` and stages `(seq, old_text)` snapshots for one batch.
-/// Restores resolve against snapshots staged earlier in the same batch before falling back to
-/// previously committed `texts`, while leaving `texts` untouched until `run_hand` succeeds.
+/// Builds a legacy-field `HandFile` and stages `(seq, old_text)` snapshots for one batch.
+/// Restores resolve against snapshots staged earlier in the same batch (O(1) map lookup) before
+/// falling back to previously committed `texts`, leaving `texts` untouched until `run_hand` succeeds.
 pub fn prepare_hand_batch(
     initial_text: str,
     move edits: Vec<HandEdit>,
@@ -728,42 +968,47 @@ pub fn prepare_hand_batch(
     let now = initial_text.clone()
     let file = retake.song.HandFile { edits: [], keep }
     let saved: Vec<(u64, str)> = []
+    let staged: Map<u64, str> = Map.new()
     for h in move edits {
         let HandEdit { seq, restores, edit } = move h
-        if restores is .Some(k) { edit.restore = lookup_snapshot(saved, texts, k) }
+        if restores is .Some(k) { edit.restore = lookup_snapshot(staged, texts, k) }
         try {
             let applied = retake.song.apply_edit(now, edit)?
             saved.push((seq, applied.old.clone()))
+            staged.insert(seq, applied.old.clone())
             now = applied.text.clone()
         } catch { _ => {} }
         file.edits.push(move edit)
     }
     for h in move clips {
         let ClipHand { seq, restores, edit } = move h
-        if restores is .Some(k) { edit.restore = lookup_snapshot(saved, texts, k) }
+        if restores is .Some(k) { edit.restore = lookup_snapshot(staged, texts, k) }
         try {
             let applied = retake.song.apply_clips(now, edit)?
             saved.push((seq, applied.old.clone()))
+            staged.insert(seq, applied.old.clone())
             now = applied.text.clone()
         } catch { _ => {} }
         file.clips.push(move edit)
     }
     for h in move recordings {
         let RecordHand { seq, restores, edit } = move h
-        if restores is .Some(k) { edit.restore = lookup_snapshot(saved, texts, k) }
+        if restores is .Some(k) { edit.restore = lookup_snapshot(staged, texts, k) }
         try {
             let applied = retake.song.apply_record(now, edit)?
             saved.push((seq, applied.old.clone()))
+            staged.insert(seq, applied.old.clone())
             now = applied.text.clone()
         } catch { _ => {} }
         file.recordings.push(move edit)
     }
     for h in move tracks {
         let TrackHand { seq, restores, edit } = move h
-        if restores is .Some(k) { edit.restore = lookup_snapshot(saved, texts, k) }
+        if restores is .Some(k) { edit.restore = lookup_snapshot(staged, texts, k) }
         try {
             let applied = retake.song.apply_track(now, edit)?
             saved.push((seq, applied.old.clone()))
+            staged.insert(seq, applied.old.clone())
             now = applied.text.clone()
         } catch { _ => {} }
         file.tracks.push(move edit)
@@ -771,28 +1016,29 @@ pub fn prepare_hand_batch(
     (file, saved)
 }
 
-priv fn flush_hand(
+priv fn flush_hand_ops(
     dir: str,
-    cat: u8,
-    move edits: Vec<HandEdit>,
-    move clips: Vec<ClipHand>,
-    move recordings: Vec<RecordHand>,
-    move tracks: Vec<TrackHand>,
+    move items: Vec<HandItem>,
     move keep: Vec<u64>,
     mut texts: Map<u64, str>,
     done: std.sync.Channel<HandResult>,
 ) needs { std.sys.Fs, std.sys.Process } {
-    if cat == 0u8 { return }
+    if items.is_empty() { return }
     let upto: u64 = 0
-    for e in edits { upto = std.num.max(upto, e.seq) }
-    for c in clips { upto = std.num.max(upto, c.seq) }
-    for r in recordings { upto = std.num.max(upto, r.seq) }
-    for tr in tracks { upto = std.num.max(upto, tr.seq) }
+    for item in items {
+        let seq: u64 = match item {
+            .Edit { hand } => hand.seq,
+            .Clip { hand } => hand.seq,
+            .Record { hand } => hand.seq,
+            .Track { hand } => hand.seq,
+        }
+        upto = std.num.max(upto, seq)
+    }
     let now = ""
     try {
         now = retake.song.read_file_text(retake.song.song_path(retake.song.take_dir(dir, retake.song.current_take(dir)?)))?
     } catch { _ => {} }
-    let (file, saved) = prepare_hand_batch(now, move edits, move clips, move recordings, move tracks, move keep, texts)
+    let (file, saved) = prepare_hand_ops(now, move items, move keep, texts)
     let error = run_hand(dir, file)
     if error.is_empty() {
         for pair in move saved { texts.insert(pair.0, pair.1) }
@@ -800,8 +1046,8 @@ priv fn flush_hand(
     let _ = done.try_send(HandResult { upto, error })
 }
 
-/// One run at a time. Only consecutive jobs of the same category are batched so submission
-/// order is strictly preserved across both `hand_runner` and `cli/hand.blood`.
+/// One run at a time. All queued jobs (even mixed note/clip/record/track operations) are
+/// batched in exact submission order into one `HandFile.ops` and rendered in a single pass.
 priv fn hand_runner(dir: str, jobs: std.sync.Channel<HandJob>, done: std.sync.Channel<HandResult>)
     needs { std.sys.Fs, std.sys.Process }
 {
@@ -812,59 +1058,34 @@ priv fn hand_runner(dir: str, jobs: std.sync.Channel<HandJob>, done: std.sync.Ch
         let first = try { jobs.recv()? } catch { _ => return }
         let batch: Vec<HandJob> = [first]
         while jobs.try_recv() is .Ok(more) { batch.push(move more) }
-        let cur_cat: u8 = 0u8
-        let edits: Vec<HandEdit> = []
-        let clips: Vec<ClipHand> = []
-        let recordings: Vec<RecordHand> = []
-        let tracks: Vec<TrackHand> = []
+        let items: Vec<HandItem> = []
         let keep: Vec<u64> = []
-        let ran_any = false
         let warm = false
         for job in move batch {
-            let c = job_cat(job)
-            if c == 0u8 {
-                match move job {
-                    .Warm => warm = true,
-                    .Stop => stop = true,
-                    _ => {},
-                }
-                continue
-            }
-            if cur_cat != 0u8 && c != cur_cat {
-                let e_out = std.mem.take(mut edits)
-                let c_out = std.mem.take(mut clips)
-                let r_out = std.mem.take(mut recordings)
-                let t_out = std.mem.take(mut tracks)
-                let k_out = std.mem.take(mut keep)
-                flush_hand(dir, cur_cat, move e_out, move c_out, move r_out, move t_out, move k_out, mut texts, done)
-                ran_any = true
-            }
-            cur_cat = c
             match move job {
                 .Edit { edits: more, keep: k } => {
-                    for one in move more { edits.push(move one) }
+                    for one in move more { items.push(.Edit { hand: one }) }
                     if k != 0 { keep.push(k) }
                 },
                 .Clip { hand, keep: k } => {
-                    clips.push(move hand)
+                    items.push(.Clip { hand })
                     if k != 0 { keep.push(k) }
                 },
                 .Rec { hand, keep: k } => {
-                    recordings.push(move hand)
+                    items.push(.Record { hand })
                     if k != 0 { keep.push(k) }
                 },
                 .Trk { hand, keep: k } => {
-                    tracks.push(move hand)
+                    items.push(.Track { hand })
                     if k != 0 { keep.push(k) }
                 },
-                _ => {},
+                .Warm => warm = true,
+                .Stop => stop = true,
             }
         }
-        if cur_cat != 0u8 {
-            flush_hand(dir, cur_cat, move edits, move clips, move recordings, move tracks, move keep, mut texts, done)
-            ran_any = true
-        }
-        if !ran_any && warm && !stop {
+        if !items.is_empty() {
+            flush_hand_ops(dir, move items, move keep, mut texts, done)
+        } else if warm && !stop {
             let _ = run_hand(dir, retake.song.HandFile { edits: [] })
         }
     }
@@ -994,10 +1215,14 @@ pub fn io_task(dir: str, cmds: std.sync.Channel<IoCmd>, events: std.sync.Channel
     let quit = false
     let jobs = std.sync.Channel<HandJob>.new(0)
     let done = std.sync.Channel<HandResult>.new(0)
+    let measure_jobs = std.sync.Channel<MeasureCmd>.new(0)
+    let measure_done = std.sync.Channel<MeasureResult>.new(0)
+    let measure_rev = std.sync.Atomic.new(0u64)
     let built_for: u64 = 0
     let sent: u64 = 0
     scope {
         let runner = fork { hand_runner(dir, jobs, done) }
+        let measurer = fork { measure_task(measure_jobs, measure_done, measure_rev) }
         while !quit {
             let busy = false
             while cmds.try_recv() is .Ok(cmd) {
@@ -1006,7 +1231,10 @@ pub fn io_task(dir: str, cmds: std.sync.Channel<IoCmd>, events: std.sync.Channel
                     quit = true
                     break
                 }
-                if cmd is .SaveMix { .. } { mix_dirty = true }
+                if cmd is .SaveMix { .. } {
+                    mix_dirty = true
+                    let _ = measure_rev.fetch_add(1u64, std.sync.Ordering.Release)
+                }
                 if cmd is .Ping { pings += 1 }
                 match move cmd {
                     .Hand { edits } => if !edits.is_empty() {
@@ -1035,39 +1263,51 @@ pub fn io_task(dir: str, cmds: std.sync.Channel<IoCmd>, events: std.sync.Channel
             // Old lane sets are freed here, never on the audio thread.
             while retired.try_recv() is .Ok(old) { let _ = old }
             if quit { break }
+            // Apply completed background waveform measurements if still current.
+            while measure_done.try_recv() is .Ok(res) {
+                if res.rev != measure_rev.load(std.sync.Ordering.Acquire) { continue }
+                if io.cur_slot is .Some(c) && io.slots[c].take == res.take && io.slots[c].stamp == res.stamp {
+                    if io.views[c] is .Some(v) {
+                        let next = v.clone()
+                        next.peaks = res.peaks.clone()
+                        next.lufs = res.lufs
+                        io.views[c] = .Some(next)
+                    }
+                    let _ = events.try_send(IoEvent.Peaks { take: res.take, peaks: res.peaks, lufs: res.lufs })
+                }
+            }
             // The new take first, then the word that the edit is in it.
             while done.try_recv() is .Ok(result) {
-                io.poll(sets, events)
+                io.poll(sets, events, measure_jobs, measure_rev)
                 // More edits on their way: their takes also play first.
                 io.quick = result.upto < sent
                 if io.unmeasured && !io.quick {
                     io.unmeasured = false
                     mix_dirty = true
+                    let _ = measure_rev.fetch_add(1u64, std.sync.Ordering.Release)
                 }
                 let _ = events.try_send(IoEvent.HandDone { upto: result.upto, error: result.error.clone() })
             }
             if ticks % 25 == 0 {
-                io.poll(sets, events)
+                io.poll(sets, events, measure_jobs, measure_rev)
                 // Each new take may bring new instruments.
                 if io.cur_slot is .Some(c) && io.slots[c].take != built_for {
                     built_for = io.slots[c].take
                     let _ = jobs.try_send(.Warm)
                 }
-                // The waveform follows the mixer, a quarter second behind at most.
+                // The waveform follows the mixer using the cached LaneSet in the background,
+                // without re-reading disk or blocking the io loop.
                 if mix_dirty && !busy {
                     mix_dirty = false
                     if io.cur_slot is .Some(c) {
-                        let take = io.slots[c].take
-                        try {
-                            let loaded = load_take(io.dir, take, io.mix)?
-                            if io.views[c] is .Some(v) {
-                                let next = v.clone()
-                                next.peaks = loaded.view.peaks.clone()
-                                next.lufs = loaded.view.lufs
-                                io.views[c] = .Some(next)
-                            }
-                            let _ = events.try_send(IoEvent.Peaks { take, peaks: loaded.view.peaks.clone(), lufs: loaded.view.lufs })
-                        } catch { _ => {} }
+                        let rev = measure_rev.load(std.sync.Ordering.Acquire)
+                        let _ = measure_jobs.try_send(.Run {
+                            slot: c,
+                            take: io.slots[c].take,
+                            stamp: io.slots[c].stamp,
+                            rev,
+                            mix: io.mix.clone(),
+                        })
                     }
                 }
             }
@@ -1085,9 +1325,14 @@ pub fn io_task(dir: str, cmds: std.sync.Channel<IoCmd>, events: std.sync.Channel
             ticks += 1
             try { std.tasks.sleep(std.time.millis(10))? } catch { _ => quit = true }
         }
+        let _ = measure_rev.fetch_add(1u64, std.sync.Ordering.Release)
+        let _ = measure_jobs.try_send(.Stop)
         let _ = jobs.try_send(.Stop)
+        std.tasks.Task.join_ok(move measurer)
         std.tasks.Task.join_ok(move runner)
     }
+    std.sync.Channel.close_drain(move measure_jobs) { move item => let _ = item }
+    std.sync.Channel.close_drain(move measure_done) { move item => let _ = item }
     std.sync.Channel.close_drain(move jobs) { move item => let _ = item }
     std.sync.Channel.close_drain(move done) { move item => let _ = item }
 }

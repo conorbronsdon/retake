@@ -208,3 +208,47 @@ test "apply_record undo and merge_record never wipe unrelated edits via restore"
     let s2 = parse_song("song.json", merge_record(edited, text, undo_edit)?)?.song
     assert s2.tempo == 135.0 && s2.pattern_index("bass rec 1").is_none()
 }
+
+test "structural equality helpers match outside lane/record without JSON re-serialization" {
+    let text = two_lanes(LINES)
+    let s0 = parse_song("song.json", text)?.song
+    let s1 = parse_song("song.json", text)?.song
+    assert same_song_outside_lane(s0, s1, "bass")
+    assert same_song_outside_record(s0, s1, "b")
+
+    // Deleting lane "bass" leaves everything outside "bass" structurally identical.
+    let del = TrackEdit { add: false, lane: Lane { id: "bass", name: "Bass", sounds: ["sub"] }, index: 1 }
+    let s_del = parse_song("song.json", apply_track(text, del)?.text)?.song
+    assert same_song_outside_lane(s0, s_del, "bass")
+    assert !same_song_outside_lane(s0, s_del, "drums")
+
+    // Changing a section, another lane's sound, another pattern's note/swing/controller, or another placement returns false.
+    let s_sec = parse_song("song.json", text.replace("\"bars\": 4", "\"bars\": 6"))?.song
+    assert !same_song_outside_lane(s0, s_sec, "bass")
+    assert !same_song_outside_record(s0, s_sec, "b")
+
+    let s_snd = parse_song("song.json", text.replace("\"kick\"", "\"kick2\""))?.song
+    assert !same_song_outside_lane(s0, s_snd, "bass")
+    assert !same_song_outside_record(s0, s_snd, "b")
+
+    let s_note = parse_song("song.json", text.replace("\"at\": \"1.1.1\", \"len\": 1", "\"at\": \"1.1.1\", \"len\": 2"))?.song
+    assert !same_song_outside_lane(s0, s_note, "bass")
+    assert !same_song_outside_record(s0, s_note, "b")
+
+    // Changing a controller point on an unrelated pattern is detected structurally.
+    let pat_ctrl = Pattern {
+        name: "bass rec 1", lane: "bass", bars: 2, swing: .None,
+        notes: [Note { at: "1.1.1", len: 2.0, sound: .None, pitch: .Some("F2"), level: .None, from: .None, vowel: .None, shift: .None }],
+        controllers: [Controller { name: "cutoff", cc: .Some(74), points: [ControlPoint { beat: 0.0, value: 0.2 }, ControlPoint { beat: 2.0, value: 0.8 }] }],
+    }
+    let rec = RecordEdit {
+        pattern: pattern_copy(pat_ctrl),
+        clips: ClipEdit { removed: [], added: [] },
+    }
+    let with_ctrl = apply_record(text, rec)?.text
+    let sc0 = parse_song("song.json", with_ctrl)?.song
+    let sc1 = parse_song("song.json", with_ctrl.replace("\"value\": 0.8", "\"value\": 0.9"))?.song
+    assert same_song_outside_record(sc0, s0, "bass rec 1")
+    assert same_song_outside_record(sc0, sc1, "bass rec 1")
+    assert !same_song_outside_record(sc0, sc1, "other_pat")
+}

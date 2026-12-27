@@ -94,15 +94,25 @@ priv fn remove_pattern_text(text: str, name: str) -> str fails { SongError } {
 }
 
 /// True when everything outside `pat_name` and `arrangement` matches between two songs.
-priv fn same_song_outside_record(a: Song, b: Song, pat_name: str) -> bool {
+fn same_song_outside_record(a: Song, b: Song, pat_name: str) -> bool {
     if a.format != b.format || a.name != b.name || a.engine_version != b.engine_version
         || a.tempo != b.tempo || a.beats_per_bar != b.beats_per_bar
-        || std.json.encode(a.sections) != std.json.encode(b.sections)
-        || std.json.encode(a.lanes) != std.json.encode(b.lanes)
+        || !same_sections(a.sections, b.sections)
+        || !same_lanes(a.lanes, b.lanes)
     { return false }
-    let ap: Vec<str> = [std.json.encode(p) for p in a.patterns if p.name != pat_name]
-    let bp: Vec<str> = [std.json.encode(p) for p in b.patterns if p.name != pat_name]
-    same_strs(ap, bp)
+    let ia: u64 = 0
+    let ib: u64 = 0
+    while true {
+        while ia < a.patterns.len() && a.patterns[ia].name == pat_name { ia += 1 }
+        while ib < b.patterns.len() && b.patterns[ib].name == pat_name { ib += 1 }
+        if ia >= a.patterns.len() || ib >= b.patterns.len() {
+            return ia >= a.patterns.len() && ib >= b.patterns.len()
+        }
+        if !same_pattern(a.patterns[ia], b.patterns[ib]) { return false }
+        ia += 1
+        ib += 1
+    }
+    true
 }
 
 /// Applies one recorded MIDI take (or its undo) to song.json text.

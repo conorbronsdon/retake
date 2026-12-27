@@ -319,29 +319,48 @@ priv fn next_rec_name(s: State, t: TakeView, lane_id: str) -> str {
 priv fn simplify_ctrl(ctrl: RecordedCtrl, origin_s: f32, beat_s: f64, total_beats: f64) -> Option<retake.song.Controller> {
     if ctrl.times.is_empty() { return .None }
     let lo_v: f64 = if ctrl.name == "pitch_bend" { -1.0 } else { 0.0 }
-    // Sort chronologically by beat, preserving arrival order on ties so loop pass 2 overwrites pass 1.
-    let pts: Vec<(f64, u64, f64)> = []
-    for i in 0..ctrl.times.len() {
-        let b = std.f64.clamp((ctrl.times[i] - origin_s).to_f64() / beat_s, 0.0, total_beats)
-        let v = std.f64.clamp(ctrl.values[i], lo_v, 1.0)
-        pts.push((b, i, v))
-    }
-    pts.sort_by { a, b =>
-        let ba = (a.0 * 1000000.0).round().to_u64()
-        let bb = (b.0 * 1000000.0).round().to_u64()
-        match ba.cmp(bb) {
-            .Equal => a.1.cmp(b.1),
-            other => other,
+    // Fast path: check in one O(P) scan whether timestamps are already non-decreasing.
+    let ordered = true
+    for i in 1..ctrl.times.len() {
+        if !(ctrl.times[i] >= ctrl.times[i - 1]) {
+            ordered = false
+            break
         }
     }
     let raw: Vec<retake.song.ControlPoint> = []
-    for p in pts {
-        let b = p.0
-        let v = p.2
-        if !raw.is_empty() && b <= raw[raw.len() - 1].beat + 0.0005 {
-            raw[raw.len() - 1].value = round3(v)
-        } else {
-            raw.push(retake.song.ControlPoint { beat: round3(b), value: round3(v) })
+    if ordered {
+        for i in 0..ctrl.times.len() {
+            let b = std.f64.clamp((ctrl.times[i] - origin_s).to_f64() / beat_s, 0.0, total_beats)
+            let v = std.f64.clamp(ctrl.values[i], lo_v, 1.0)
+            if !raw.is_empty() && b <= raw[raw.len() - 1].beat + 0.0005 {
+                raw[raw.len() - 1].value = round3(v)
+            } else {
+                raw.push(retake.song.ControlPoint { beat: round3(b), value: round3(v) })
+            }
+        }
+    } else {
+        // Loop wrap / out-of-order: precompute integer microbeat key once per element, breaking ties by arrival index.
+        let pts: Vec<(u64, u64, f64, f64)> = Vec.with_capacity(ctrl.times.len())
+        for i in 0..ctrl.times.len() {
+            let b = std.f64.clamp((ctrl.times[i] - origin_s).to_f64() / beat_s, 0.0, total_beats)
+            let v = std.f64.clamp(ctrl.values[i], lo_v, 1.0)
+            let key = (b * 1000000.0).round().to_u64()
+            pts.push((key, i, b, v))
+        }
+        pts.sort_by { a, b =>
+            match a.0.cmp(b.0) {
+                .Equal => a.1.cmp(b.1),
+                other => other,
+            }
+        }
+        for p in pts {
+            let b = p.2
+            let v = p.3
+            if !raw.is_empty() && b <= raw[raw.len() - 1].beat + 0.0005 {
+                raw[raw.len() - 1].value = round3(v)
+            } else {
+                raw.push(retake.song.ControlPoint { beat: round3(b), value: round3(v) })
+            }
         }
     }
     if raw.is_empty() { return .None }

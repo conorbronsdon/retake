@@ -210,3 +210,50 @@ pub fn sample_controller(c: Controller, beat: f64) -> Option<f64> {
     let f = (beat - a.beat) / dt
     .Some(a.value + (b.value - a.value) * f)
 }
+
+// ---- structural equality (zero JSON re-serialization) ----
+
+pub fn same_section(a: Section, b: Section) -> bool {
+    a.name == b.name && a.bars == b.bars
+}
+
+pub fn same_sections(a: Vec<Section>, b: Vec<Section>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if !same_section(a[i], b[i]) { return false } }
+    true
+}
+
+pub fn same_lane(a: Lane, b: Lane) -> bool {
+    if a.id != b.id || a.name != b.name || a.sounds.len() != b.sounds.len() { return false }
+    for i in 0..a.sounds.len() { if a.sounds[i] != b.sounds[i] { return false } }
+    true
+}
+
+pub fn same_lanes(a: Vec<Lane>, b: Vec<Lane>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if !same_lane(a[i], b[i]) { return false } }
+    true
+}
+
+pub fn same_control_point(a: ControlPoint, b: ControlPoint) -> bool {
+    a.beat == b.beat && a.value == b.value
+}
+
+pub fn same_controller(a: Controller, b: Controller) -> bool {
+    if a.name != b.name || a.cc != b.cc || a.points.len() != b.points.len() { return false }
+    for i in 0..a.points.len() { if !same_control_point(a.points[i], b.points[i]) { return false } }
+    true
+}
+
+pub fn same_pattern(a: Pattern, b: Pattern) -> bool {
+    if a.name != b.name || a.lane != b.lane || a.bars != b.bars || a.swing != b.swing
+        || a.notes.len() != b.notes.len() || a.controllers.len() != b.controllers.len()
+    { return false }
+    for i in 0..a.notes.len() { if !same_note(a.notes[i], b.notes[i]) { return false } }
+    for i in 0..a.controllers.len() { if !same_controller(a.controllers[i], b.controllers[i]) { return false } }
+    true
+}
+
+pub fn same_placement(a: Placement, b: Placement) -> bool {
+    a.pattern == b.pattern && a.bar == b.bar && a.times == b.times && a.skip == b.skip && a.bars == b.bars
+}

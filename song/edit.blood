@@ -13,11 +13,21 @@ pub struct NoteEdit {
     pub restore: Option<str> = .None,
 }
 
+/// One ordered hand edit operation inside a `HandFile`.
+@derive(std.Json)
+pub enum HandOp {
+    Edit { edit: NoteEdit }
+    Clip { edit: ClipEdit }
+    Record { edit: RecordEdit }
+    Track { edit: TrackEdit }
+}
+
 /// What `retake hand` reads. No edits: only build the render program, so the next edit is
 /// quick. `keep`: takes whose render the window still uses.
 @derive(std.Json)
 pub struct HandFile {
-    pub edits: Vec<NoteEdit>,
+    @std.Json(omit_empty)
+    pub edits: Vec<NoteEdit> = [],
     /// Moved and trimmed clips. They touch no note, so their order with `edits` is free.
     @std.Json(omit_empty)
     pub clips: Vec<ClipEdit> = [],
@@ -27,6 +37,9 @@ pub struct HandFile {
     /// Added or deleted tracks.
     @std.Json(omit_empty)
     pub tracks: Vec<TrackEdit> = [],
+    /// Ordered heterogeneous operations. When non-empty, applied in exact submission order.
+    @std.Json(omit_empty)
+    pub ops: Vec<HandOp> = [],
     @std.Json(omit_empty)
     pub keep: Vec<u64> = [],
 }
@@ -482,6 +495,132 @@ pub fn take_of_files(dir: str, files: Vec<(str, str)>) -> Option<u64> needs { st
 /// A new take that holds these files. It does not become current.
 pub fn hand_take(dir: str, files: Vec<(str, str)>, note: str) -> TakeInfo needs { std.sys.Fs } fails { SongError } {
     write_take(dir, files, note, .None, .Some(true))?
+}
+
+pub fn note_edit_copy(e: NoteEdit) -> NoteEdit {
+    NoteEdit {
+        pattern: e.pattern.clone(),
+        before: note_copy(e.before),
+        after: note_copy(e.after),
+        restore: e.restore.clone(),
+    }
+}
+
+pub fn hand_op_copy(op: HandOp) -> HandOp {
+    match op {
+        .Edit { edit } => .Edit { edit: note_edit_copy(edit) },
+        .Clip { edit } => .Clip {
+            edit: ClipEdit {
+                removed: [clip_copy(c) for c in edit.removed],
+                added: [clip_copy(c) for c in edit.added],
+                restore: edit.restore.clone(),
+            },
+        },
+        .Record { edit } => .Record { edit: record_edit_copy(edit) },
+        .Track { edit } => .Track { edit: track_edit_copy(edit) },
+    }
+}
+
+/// Returns the ordered operations of a `HandFile`: `file.ops` when populated, otherwise
+/// the legacy `edits -> clips -> recordings -> tracks` sequence.
+pub fn ordered_hand_ops(file: HandFile) -> Vec<HandOp> {
+    if !file.ops.is_empty() {
+        return [hand_op_copy(op) for op in file.ops]
+    }
+    let out: Vec<HandOp> = []
+    for e in file.edits { out.push(.Edit { edit: note_edit_copy(e) }) }
+    for c in file.clips {
+        out.push(.Clip {
+            edit: ClipEdit {
+                removed: [clip_copy(x) for x in c.removed],
+                added: [clip_copy(x) for x in c.added],
+                restore: c.restore.clone(),
+            },
+        })
+    }
+    for r in file.recordings { out.push(.Record { edit: record_edit_copy(r) }) }
+    for tr in file.tracks { out.push(.Track { edit: track_edit_copy(tr) }) }
+    out
+}
+
+/// Applies one ordered `HandOp` to song.json text.
+pub fn apply_hand_op(text: str, op: HandOp) -> Applied fails { SongError } {
+    match op {
+        .Edit { edit } => apply_edit(text, edit)?,
+        .Clip { edit } => apply_clips(text, edit)?,
+        .Record { edit } => apply_record(text, edit)?,
+        .Track { edit } => apply_track(text, edit)?,
+    }
+}
+
+/// Applies all ordered `ops` sequentially to `text` without retaining per-step full-text copies.
+pub fn apply_hand_ops(text: str, ops: Vec<HandOp>) -> str fails { SongError } {
+    let cur = text.clone()
+    for op in ops {
+        cur = apply_hand_op(cur, op)?.text
+    }
+    cur
+}
+
+/// Merges `ops` into `working` (which an agent may have modified while rendering).
+/// Uses O(S) memory: returns `rendered_text` directly when `working == initial_text`, and
+/// otherwise advances at most one running replay cursor on demand when a fallback merge needs it.
+pub fn merge_hand_ops(working: str, initial_text: str, rendered_text: str, ops: Vec<HandOp>) -> str fails { SongError } {
+    if working == initial_text { return rendered_text.clone() }
+    let merged = working.clone()
+    let replay_idx: u64 = 0
+    let replay_text = initial_text.clone()
+    for i in 0..ops.len() {
+        match ops[i] {
+            .Edit { edit } => {
+                let ok = true
+                try { merged = apply_edit(merged, edit)?.text } catch { _ => ok = false }
+                if !ok {
+                    while replay_idx < i {
+                        replay_text = apply_hand_op(replay_text, ops[replay_idx])?.text
+                        replay_idx += 1
+                    }
+                    merged = merge_edit(merged, replay_text, edit)?
+                }
+            },
+            .Clip { edit } => {
+                let ok = true
+                try { merged = apply_clips(merged, edit)?.text } catch { _ => ok = false }
+                if !ok {
+                    while replay_idx <= i {
+                        replay_text = apply_hand_op(replay_text, ops[replay_idx])?.text
+                        replay_idx += 1
+                    }
+                    merged = merge_clips(merged, replay_text, edit)?
+                }
+            },
+            .Record { edit } => {
+                let plain = record_edit_copy(edit)
+                plain.restore = .None
+                let ok = true
+                try { merged = apply_record(merged, plain)?.text } catch { _ => ok = false }
+                if !ok {
+                    while replay_idx <= i {
+                        replay_text = apply_hand_op(replay_text, ops[replay_idx])?.text
+                        replay_idx += 1
+                    }
+                    merged = merge_record(merged, replay_text, edit)?
+                }
+            },
+            .Track { edit } => {
+                let ok = true
+                try { merged = apply_track_with(merged, edit, false, .None)?.text } catch { _ => ok = false }
+                if !ok && edit.add {
+                    while replay_idx <= i {
+                        replay_text = apply_hand_op(replay_text, ops[replay_idx])?.text
+                        replay_idx += 1
+                    }
+                    merged = merge_track_from(merged, replay_text, edit)?
+                }
+            },
+        }
+    }
+    merged
 }
 
 /// Which renders of hand takes go away, so that at most `most` stay. Protected takes and
