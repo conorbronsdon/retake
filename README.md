@@ -1,8 +1,8 @@
 # Retake
 
-[![Point at what bothers you](docs/img/og.png)](https://nodetool.ai/retake/)
+[![Your agent writes music in code](docs/img/og.png)](https://nodetool.ai/retake/)
 
-A music studio that you direct by listening, for macOS and Linux (Windows is experimental). Mark a moment, let your coding agent change the code behind it, and hear the change while the song plays. `B` plays the version from before, `X` takes the change back.
+A DAW where every song is a program, for macOS and Linux (Windows is experimental). The notes, the instruments and even the singing voice are code, with no samples. You listen and mark a moment, your coding agent changes the code behind it, and you hear the change while the song plays. `B` plays the version from before, `X` takes the change back.
 
 [Hear a real mark, before and after](https://nodetool.ai/retake/#hear)
 
