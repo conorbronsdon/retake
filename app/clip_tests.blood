@@ -303,3 +303,65 @@ test "select_clip clamps negative range start to zero" {
     select_clip(mut s, t, d, -2)
     assert s.select is .Some(sel) && sel.start == 0.0 && sel.end >= 0.0
 }
+
+priv fn naive_laid_out(t: TakeView, lane: u64, clips: Vec<ClipView>) -> Vec<Block> {
+    let out: Vec<Block> = []
+    let bpb = t.beats_per_bar
+    let six = t.beat_s() / 4.0
+    let first: Map<u64, u64> = Map.new()
+    for i in 0..t.blocks[lane].len() {
+        let note = t.blocks[lane][i].note
+        if note == NO_NOTE { out.push(block_copy(t.blocks[lane][i])) }
+        else if first.lookup(note) is .Some(k) { if t.blocks[lane][i].len > t.blocks[lane][k].len + 0.0001 { first.insert(note, i) } }
+        else { first.insert(note, i) }
+    }
+    for n in 0..t.notes.len() {
+        let .Some(i) = first.lookup(n) else { continue }
+        let was = block_step(t.blocks[lane][i], bpb)
+        let local = step_of(t.notes[n].value, bpb).to_f64() / 4.0
+        for c in clips {
+            if c.pattern != t.notes[n].pattern || c.bars == 0 { continue }
+            let place = place_of(c)
+            for repeat in 0..retake.song.clip_repeats(place, c.loop_bars) {
+                let .Some(beat) = retake.song.clip_beat(place, c.loop_bars, repeat, local, bpb) else { continue }
+                let b = block_copy(t.blocks[lane][i])
+                let now = beat.to_f32() * 4.0
+                b.start = std.f32.max(b.start + (now - was) * six, 0.0)
+                b.len = std.f32.min(b.len, std.f32.max(c.end - b.start, 0.01))
+                b.at = position(now, bpb)
+                out.push(b)
+            }
+        }
+    }
+    sort_blocks(mut out)
+    out
+}
+
+test "laid_out pattern-indexed output matches naive O(N x C) scan across patterns, skips, zero-bar clips and NO_NOTE" {
+    let s = with_clips()
+    let .Some(t0) = s.cur else { assert false; return }
+    let t = t0.clone()
+    // Add a trimmed duplicate sounding (shorter len), an unplaced pattern note, and a NO_NOTE block.
+    let trimmed = hit_block(1, "bass", 0)
+    trimmed.len = 0.2
+    let extra_no_note = Block { start: 0.25, len: 0.1, sound: "fx", source: "", at: "1.1.3", note: NO_NOTE }
+    t.blocks[0].push(trimmed)
+    t.blocks[0].push(extra_no_note)
+    t.notes.push(note_info("unused", "bass", "1.1.1", 16.0))
+    t.blocks[0].push(hit_block(7, "bass", 4))
+    let clips: Vec<ClipView> = [
+        ClipView { start: 0.0, end: 2.0, pattern: "p", bar: 1, bars: 1, skip: 1, loop_bars: 2 },
+        ClipView { start: 2.0, end: 2.0, pattern: "p", bar: 2, bars: 0, skip: 0, loop_bars: 2 },
+        ClipView { start: 4.0, end: 10.0, pattern: "q", bar: 3, bars: 3, skip: 0, loop_bars: 2 },
+        ClipView { start: 10.0, end: 14.0, pattern: "p", bar: 6, bars: 2, skip: 0, loop_bars: 2 },
+    ]
+    let fast = laid_out(t, 0, clips)
+    let ref_out = naive_laid_out(t, 0, clips)
+    assert fast.len() == ref_out.len() && !fast.is_empty()
+    for i in 0..fast.len() {
+        assert fast[i].note == ref_out[i].note
+        assert fast[i].at == ref_out[i].at
+        assert (fast[i].start - ref_out[i].start).abs() < 0.0001
+        assert (fast[i].len - ref_out[i].len).abs() < 0.0001
+    }
+}

@@ -473,15 +473,23 @@ pub fn channel(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
 
 /// The curve rows of an open lane, as automation lanes: name, unit and range at the left, the
 /// curve under its notes. Pointing shows the value, a click the source line, a drag selects.
-priv fn curve_list(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, lane: u64, rows: u64, wide: f32) {
+priv fn curve_list(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, lane: u64, rows: u64, wide: f32, over: Option<Vec<Block>>) {
     let .Some(t) = s.cur else { return }
     if rows == 0 || lane >= t.info.len() { return }
+    // Borrow `t.blocks[lane]` directly when unedited; reuse precomputed `over` when editing.
+    match over {
+        .Some(list) => curve_list_blocks(mut v, s, p, lay, t, lane, rows, wide, list),
+        .None => curve_list_blocks(mut v, s, p, lay, t, lane, rows, wide, t.blocks[lane]),
+    }
+}
+
+priv fn curve_list_blocks(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, t: TakeView, lane: u64, rows: u64, wide: f32, blocks: Vec<Block>) {
     let params = t.info[lane].params.len()
     let pages = (params + rows - 1) / rows
     let first = s.page % pages * rows
     let span = shown_span(s)
-    // The curves go with a clip or a note that the person moves.
-    let blocks: Vec<Block> = shown_blocks(s, t, lane) ?? [block_copy(b) for b in t.blocks[lane]]
+    // Cull to the visible viewport once for all curve rows, marks, and selection highlights.
+    let (vis_lo, vis_hi) = visible(blocks, span)
     let pad = v.style(ui.Style { bg: .Some(p.panel), pad: ui.Insets { left: 22.0, top: 0.0, right: 4.0, bottom: 0.0 } })
     let plot_w = std.f32.min(std.f32.max(wide - 201.0, 1.0), lay.time_w)
     for r in 0..rows {
@@ -510,13 +518,13 @@ priv fn curve_list(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, lane:
                 grid_lines(mut tris, t, span, lay.time_w, 0.0, 44.0, ui.Color.scale_alpha(p.text, if p.dark { 0.02 } else { 0.05 }), ui.Color.scale_alpha(p.text, if p.dark { 0.055 } else { 0.12 }), s.join)
                 quad(mut tris, 0.0, 43.0, 44.0, lay.time_w, 43.0, 44.0, p.line)
                 if k < params {
-                    for x in curve_row(blocks, t.info[lane].params[k], span, lay.time_w, lane_hue(p, lane), .None, s.join) { tris.push(x) }
-                    for range in curve_marks(s, lane, k) { for x in curve_row(blocks, t.info[lane].params[k], span, lay.time_w, p.accent, .Some(range), s.join) { tris.push(x) } }
+                    for x in curve_row_range(blocks, vis_lo, vis_hi, t.info[lane].params[k], span, lay.time_w, lane_hue(p, lane), .None, s.join) { tris.push(x) }
+                    for range in curve_marks(s, lane, k) { for x in curve_row_range(blocks, vis_lo, vis_hi, t.info[lane].params[k], span, lay.time_w, p.accent, .Some(range), s.join) { tris.push(x) } }
                     if shown_select(s) is .Some((sel, marked)) && sel.lane == .Some(lane) {
                         chosen_box(mut tris, sel, marked, t.info[lane].params[k], k, span, lay.time_w, p)
                         // The chosen part of the curve itself, on top of the box.
                         if sel.param is .Some(r) && r.param == k {
-                            for x in curve_row(blocks, t.info[lane].params[k], span, lay.time_w, if marked { p.accent } else { p.text }, .Some((sel.start, sel.end)), s.join) { tris.push(x) }
+                            for x in curve_row_range(blocks, vis_lo, vis_hi, t.info[lane].params[k], span, lay.time_w, if marked { p.accent } else { p.text }, .Some((sel.start, sel.end)), s.join) { tris.push(x) }
                         }
                     }
                 }
@@ -585,20 +593,29 @@ pub fn upper(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
     v.stack("upper", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         // No motion here: the curves, the selection and the pointer use the final places at once.
         let gaps = strip_heights(s)
+        // Compute per-lane block overrides once and share between timeline tracks and open curve rows.
+        let shown: Vec<Option<Vec<Block>>> = match s.cur {
+            .Some(t) => [shown_blocks(s, t, lane) for lane in 0..t.blocks.len()],
+            .None => [],
+        }
         v.row("cols", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             mixer(mut v, s, p, lay, gaps)
             vline(mut v, "split", p)
-            timeline(mut v, s, p, lay, gaps)
+            timeline_with_shown(mut v, s, p, lay, gaps, shown)
         }
         for lane in 0..lane_count(s) {
             if !s.open[lane] { continue }
-            let top = lane_top(lay, strip_heights(s), lane) + lay.row_h
+            let top = lane_top(lay, gaps, lane) + lay.row_h
             let at = v.style(ui.Style { pad: ui.Insets { left: 0.0, top, right: 0.0, bottom: 0.0 } })
             v.col_ix(lane, ui.Box { w: .Fixed { pt: lay.main_w }, style: at }) { mut v =>
                 let rows = curve_rows(s, lane)
                 let wide = strip_width(lay, s.drawer)
                 v.col("strip", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: rows.to_f32() * 44.0 } }) { mut v =>
-                    curve_list(mut v, s, p, lay, lane, rows, wide)
+                    if lane < shown.len() {
+                        curve_list(mut v, s, p, lay, lane, rows, wide, shown[lane])
+                    } else {
+                        curve_list(mut v, s, p, lay, lane, rows, wide, .None)
+                    }
                 }
             }
         }
@@ -616,7 +633,7 @@ pub fn upper(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
             let at = v.style(ui.Style { pad: ui.Insets { left: 201.0, top: 0.0, right: 0.0, bottom: 0.0 } })
             v.col("playhead", ui.Box { w: .Fixed { pt: lay.main_w }, style: at }) { mut v =>
                 v.decorative()
-                v.row("head", ui.Box { w: .Fixed { pt: lay.time_w }, h: .Fixed { pt: lane_top(lay, strip_heights(s), t.blocks.len()) }, style: fill_st(mut v, p.text) }) { mut v =>
+                v.row("head", ui.Box { w: .Fixed { pt: lay.time_w }, h: .Fixed { pt: lane_top(lay, gaps, t.blocks.len()) }, style: fill_st(mut v, p.text) }) { mut v =>
                     let _ = v.live_box(0u32)
                 }
             }

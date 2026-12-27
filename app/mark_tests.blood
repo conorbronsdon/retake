@@ -357,3 +357,85 @@ test "curve_list wheel normalizes by time_w when drawer is open" {
     let expected = pan_by(Span { t0: 0.0, dur: 4.0 }, -dx / lay.time_w * 4.0, 4.0)
     assert (s.span.t0 - expected.t0).abs() < 0.05
 }
+
+priv fn naive_peak_in(c: CurveLine, a: f32, b: f32) -> f32 {
+    let best = std.num.max(value_at(c, a), value_at(c, b))
+    for i in 0..c.t.len() {
+        if c.t[i] > b { break }
+        if c.t[i] >= a { best = std.num.max(best, c.v[i]) }
+    }
+    best
+}
+
+test "monotonic PeakCursor and binary-search peak_in match naive scan exactly" {
+    // Curve with sharp spikes, flat segments, and duplicate timestamps.
+    let c = CurveLine {
+        name: "level", source: "",
+        t: [0.0, 0.005, 0.02, 0.02, 0.02, 0.1, 0.15, 0.2, 0.5, 0.5, 1.0],
+        v: [0.0, 0.95, 0.2, 0.88, 0.3, 0.4, 1.0, 0.1, 0.6, 0.75, 0.0],
+    }
+    let cur = PeakCursor {}
+    let vcur = ValueCursor {}
+    // Monotonic ribbon-like sliding windows from before start to past end.
+    let reach: f32 = 0.015
+    for k in 0..120u64 {
+        let t = -0.05 + k.to_f32() * 0.01
+        let a = t - reach
+        let b = t + reach
+        let expected = naive_peak_in(c, a, b)
+        let got_bs = peak_in(c, a, b)
+        let got_cur = peak_in_cursor(mut cur, c, a, b)
+        assert got_bs == expected
+        assert got_cur == expected
+        assert value_at_cursor(mut vcur, c, t) == value_at(c, t)
+    }
+    // Stationary repeat, exact duplicate timestamp window, rewind, and inverted interval.
+    assert peak_in_cursor(mut cur, c, 0.02, 0.02) == naive_peak_in(c, 0.02, 0.02)
+    assert peak_in_cursor(mut cur, c, 0.02, 0.02) == 0.88
+    assert peak_in_cursor(mut cur, c, 0.02, 0.16) == naive_peak_in(c, 0.02, 0.16)
+    assert peak_in_cursor(mut cur, c, 0.6, 0.4) == naive_peak_in(c, 0.6, 0.4)
+    assert peak_in(c, 0.6, 0.4) == naive_peak_in(c, 0.6, 0.4)
+    // Empty curve edge case.
+    let empty = CurveLine { name: "level", source: "", t: [], v: [] }
+    let ecur = PeakCursor {}
+    assert peak_in(empty, 0.0, 1.0) == 0.0 && peak_in_cursor(mut ecur, empty, 0.0, 1.0) == 0.0
+}
+
+test "viewport-culled curve_row preserves overlapping long release tails and chord ribbons" {
+    let tail_level = CurveLine { name: "level", source: "", t: [0.0, 0.5, 4.0], v: [0.2, 1.0, 0.1] }
+    let tail_cut = CurveLine { name: "cutoff", source: "", t: [0.0, 2.0, 4.0], v: [200.0, 1200.0, 400.0] }
+    let chord_p1 = CurveLine { name: "pitch", source: "", t: [0.0, 4.0], v: [220.0, 220.0] }
+    let chord_p2 = CurveLine { name: "pitch", source: "", t: [0.0, 4.0], v: [330.0, 330.0] }
+    let chord_p3 = CurveLine { name: "pitch", source: "", t: [0.0, 4.0], v: [440.0, 440.0] }
+    let blocks: Vec<Block> = [
+        // Nominal len = 0.5s, but level/cutoff tail lasts 4.0s (0.5..4.5s).
+        Block { start: 0.5, len: 0.5, sound: "pad", source: "", at: "1.2.1", note: 0, lines: [tail_level.clone(), tail_cut.clone(), chord_p1, chord_p2, chord_p3] },
+        Block { start: 1.0, len: 0.2, sound: "pad", source: "", at: "1.3.1", note: 1, lines: [CurveLine { name: "level", source: "", t: [0.0, 0.2], v: [1.0, 0.0] }, CurveLine { name: "cutoff", source: "", t: [0.0, 0.2], v: [300.0, 500.0] }] },
+        Block { start: 5.0, len: 0.5, sound: "pad", source: "", at: "3.3.1", note: 2, lines: [CurveLine { name: "level", source: "", t: [0.0, 0.5], v: [1.0, 0.0] }, CurveLine { name: "cutoff", source: "", t: [0.0, 0.5], v: [500.0, 900.0] }] },
+    ]
+    sort_blocks(mut blocks)
+    // Zoom into 3.0..3.8s: only block 0's release tail (0.5..4.5s) is visible!
+    let span = Span { t0: 3.0, dur: 0.8 }
+    let (lo, hi) = visible(blocks, span)
+    assert lo == 0 && hi == 2
+    let param = Param { name: "cutoff", unit: "Hz", lo: 100.0, hi: 2000.0 }
+    let ink = palette(true).accent
+    let culled = curve_row(blocks, param, span, 400.0, ink)
+    let full = curve_row_range(blocks, 0, blocks.len(), param, span, 400.0, ink)
+    assert !culled.is_empty() && culled.len() == full.len()
+    // Within sub-range matches full scan too.
+    let sub_culled = curve_row(blocks, param, span, 400.0, ink, .Some((3.2, 3.5)))
+    let sub_full = curve_row_range(blocks, 0, blocks.len(), param, span, 400.0, ink, .Some((3.2, 3.5)))
+    assert !sub_culled.is_empty() && sub_culled.len() == sub_full.len() && sub_culled.len() < culled.len()
+    // Multi-voice chord ribbons render all 3 voices and filtered set matches copied subset.
+    let units: Map<str, str> = Map.new()
+    let info = lane_info(blocks, units)
+    let chord_tris = ribbons(blocks, info, span, 400.0, 68.0, ink, ink, ink, .Some((0.0, 4.0)), ink, true, [0, 2])
+    assert !chord_tris.is_empty()
+    let keep: Set<u64> = Set.new()
+    let _ = keep.insert(0)
+    let filt = ribbons_filtered(blocks, info, span, 400.0, 68.0, ink, ink, ink, .None, ui.Color.clear(), true, [], [], 0.0, 0.0, .Some(keep))
+    let only_zero: Vec<Block> = [block_copy(blocks[0])]
+    let direct = ribbons(only_zero, info, span, 400.0, 68.0, ink, ink, ink, .None, ui.Color.clear(), true, [], [], 0.0, 0.0)
+    assert filt.len() == direct.len() && !filt.is_empty()
+}

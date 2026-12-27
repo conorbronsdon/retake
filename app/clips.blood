@@ -130,22 +130,47 @@ pub fn laid_out(t: TakeView, lane: u64, clips: Vec<ClipView>) -> Vec<Block> {
     let out: Vec<Block> = []
     let bpb = t.beats_per_bar
     let six = t.beat_s() / 4.0
+    let pat_ids: Map<str, u64> = Map.new()
+    let pat_clips: Vec<Vec<u64>> = []
+    let clip_places: Vec<retake.song.ClipPlace> = Vec.with_capacity(clips.len())
+    let clip_reps: Vec<u64> = Vec.with_capacity(clips.len())
+    for ci in 0..clips.len() {
+        let place = place_of(clips[ci])
+        let reps: u64 = if clips[ci].bars == 0 { 0 } else { retake.song.clip_repeats(place, clips[ci].loop_bars) }
+        clip_places.push(place)
+        clip_reps.push(reps)
+        if clips[ci].bars == 0 { continue }
+        match pat_ids.lookup(clips[ci].pattern) {
+            .Some(pid) => pat_clips[pid].push(ci),
+            .None => {
+                pat_ids.insert(clips[ci].pattern.clone(), pat_clips.len())
+                pat_clips.push([ci])
+            },
+        }
+    }
     let first: Map<u64, u64> = Map.new()
+    let seen_notes: Vec<u64> = []
     for i in 0..t.blocks[lane].len() {
         let note = t.blocks[lane][i].note
         if note == NO_NOTE { out.push(block_copy(t.blocks[lane][i])) }
         // The longest sounding is the one that no trim cut.
         else if first.lookup(note) is .Some(k) { if t.blocks[lane][i].len > t.blocks[lane][k].len + 0.0001 { first.insert(note, i) } }
-        else { first.insert(note, i) }
+        else {
+            first.insert(note, i)
+            seen_notes.push(note)
+        }
     }
-    for n in 0..t.notes.len() {
+    seen_notes.sort()
+    for n in seen_notes {
+        if n >= t.notes.len() { continue }
+        let .Some(pid) = pat_ids.lookup(t.notes[n].pattern) else { continue }
         let .Some(i) = first.lookup(n) else { continue }
         let was = block_step(t.blocks[lane][i], bpb)
         let local = step_of(t.notes[n].value, bpb).to_f64() / 4.0
-        for c in clips {
-            if c.pattern != t.notes[n].pattern || c.bars == 0 { continue }
-            let place = place_of(c)
-            for repeat in 0..retake.song.clip_repeats(place, c.loop_bars) {
+        for ci in pat_clips[pid] {
+            let c = clips[ci]
+            let place = clip_places[ci]
+            for repeat in 0..clip_reps[ci] {
                 let .Some(beat) = retake.song.clip_beat(place, c.loop_bars, repeat, local, bpb) else { continue }
                 let b = block_copy(t.blocks[lane][i])
                 let now = beat.to_f32() * 4.0

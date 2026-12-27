@@ -246,7 +246,13 @@ pub fn value_of(s: State, t: TakeView, note: u64) -> retake.song.Note {
 }
 
 pub fn locked(s: State, t: TakeView, note: u64) -> bool {
-    note < t.notes.len() && value_of(s, t, note).hand == .Some(true)
+    if note >= t.notes.len() { return false }
+    let i = s.pending.len()
+    while i > 0 {
+        i -= 1
+        if s.pending[i].note == note { return s.pending[i].after.hand == .Some(true) }
+    }
+    t.notes[note].value.hand == .Some(true)
 }
 
 /// The newest value of every note.
@@ -334,14 +340,8 @@ priv fn overrides(s: State, t: TakeView, lane: u64) -> Vec<(u64, retake.song.Not
     out
 }
 
-/// The blocks of a lane with every edit that is not in the take yet: all soundings of an
-/// edited note move together. `.None` when the take already shows everything.
-pub fn shown_blocks(s: State, t: TakeView, lane: u64) -> Option<Vec<Block>> {
-    let over = overrides(s, t, lane)
-    let placed: Option<Vec<Block>> = if shown_clips(s, t, lane) is .Some(clips) { .Some(laid_out(t, lane, clips)) } else { .None }
-    if over.is_empty() { return move placed }
-    let base: Vec<Block> = placed ?? [block_copy(b) for b in t.blocks[lane]]
-    let out: Vec<Block> = []
+priv fn apply_overrides(t: TakeView, base: Vec<Block>, over: Vec<(u64, retake.song.Note)>) -> Vec<Block> {
+    let out: Vec<Block> = Vec.with_capacity(base.len())
     let index: Map<u64, u64> = Map.new()
     for i in 0..over.len() { index.insert(over[i].0, i) }
     for b in base {
@@ -351,7 +351,19 @@ pub fn shown_blocks(s: State, t: TakeView, lane: u64) -> Option<Vec<Block>> {
         }
     }
     sort_blocks(mut out)
-    .Some(out)
+    out
+}
+
+/// The blocks of a lane with every edit that is not in the take yet: all soundings of an
+/// edited note move together. `.None` when the take already shows everything.
+pub fn shown_blocks(s: State, t: TakeView, lane: u64) -> Option<Vec<Block>> {
+    let over = overrides(s, t, lane)
+    let placed: Option<Vec<Block>> = if shown_clips(s, t, lane) is .Some(clips) { .Some(laid_out(t, lane, clips)) } else { .None }
+    if over.is_empty() { return move placed }
+    match placed {
+        .Some(list) => .Some(apply_overrides(t, list, over)),
+        .None => .Some(apply_overrides(t, t.blocks[lane], over)),
+    }
 }
 
 /// The lane's ranges, widened so that an edited note is not cut at the old edge.
@@ -627,6 +639,8 @@ priv fn range_with(s: State, lane: u64, f: Found) -> Option<Select> {
 priv fn members(s: State, t: TakeView, sel: Select, pressed: u64) -> Vec<Member> {
     let out: Vec<Member> = []
     let only = only_notes(s)
+    let only_set: Set<u64> = Set.new()
+    if only.len() > 1 { for id in only { let _ = only_set.insert(id) } }
     let now = values_of(s, t)
     let seen: Set<u64> = Set.new()
     let _ = seen.insert(pressed)
@@ -634,9 +648,9 @@ priv fn members(s: State, t: TakeView, sel: Select, pressed: u64) -> Vec<Member>
         if sel.lane is .Some(l) && l != lane { continue }
         let over = shown_blocks(s, t, lane)
         let found: Vec<u64> = if over is .Some(list) {
-            [b.note for b in list if in_range(sel, only, lane, b.note, b.start, b.len)]
+            [b.note for b in list if touches(b.start, b.len, sel.start, sel.end) && (only.is_empty() || (only.len() == 1 && b.note == only[0]) || (only.len() > 1 && only_set.contains(b.note)))]
         } else {
-            [b.note for b in t.blocks[lane] if in_range(sel, only, lane, b.note, b.start, b.len)]
+            [b.note for b in t.blocks[lane] if touches(b.start, b.len, sel.start, sel.end) && (only.is_empty() || (only.len() == 1 && b.note == only[0]) || (only.len() > 1 && only_set.contains(b.note)))]
         }
         for note in found {
             if note >= t.notes.len() || !seen.insert(note) { continue }

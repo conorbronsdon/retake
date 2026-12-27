@@ -486,3 +486,83 @@ test "reshaped clamps block length to positive minimum" {
     let out = reshaped(t, b, short)
     assert out.len >= 0.01
 }
+
+priv fn naive_lock_dots(s: State, p: Palette, t: TakeView, list: Vec<Block>, info: LaneInfo, span: Span, w: f32, h: f32) -> Vec<ui.engine.TriInst> {
+    let tris: Vec<ui.engine.TriInst> = []
+    for i in 0..list.len() {
+        let b = list[i]
+        if b.note == NO_NOTE || b.start >= span.t0 + span.dur || b.start + note_dur(b) <= span.t0 { continue }
+        if !(b.note < t.notes.len() && value_of(s, t, b.note).hand == .Some(true)) { continue }
+        let r = note_rect(list, i, info, span, w, h)
+        if r.x1 - r.x0 < EDIT_MIN_W || r.x0 < 0.0 || r.x0 > w - 6.0 { continue }
+        let ring: [(f32, f32); 9] = [(1.0, 0.0), (0.707, 0.707), (0.0, 1.0), (-0.707, 0.707), (-1.0, 0.0), (-0.707, -0.707), (0.0, -1.0), (0.707, -0.707), (1.0, 0.0)]
+        let x = r.x0 + 3.0
+        let y = std.f32.max(r.top - 3.0, 3.0)
+        for k in 0..8u64 {
+            let a = ring[k]
+            let c = ring[k + 1]
+            tris.push(ui.engine.tri_solid(x, y, x + a.0 * 2.5, y + a.1 * 2.5, x + c.0 * 2.5, y + c.1 * 2.5, p.accent, 1.0, std.u32.MAX, ui.engine.TRI_SHARP_CA | ui.engine.TRI_SHARP_AB))
+        }
+    }
+    tris
+}
+
+test "lock_dots matches naive locked() scan for empty pending and multi-pending overrides" {
+    let s = with_many()
+    let p = palette(true)
+    // Mark note 0 locked in take; note 1 unlocked; note 2 locked in take.
+    if s.cur is .Some(t0) {
+        let t = t0.clone()
+        t.notes[0].value.hand = .Some(true)
+        t.notes[2].value.hand = .Some(true)
+        sort_blocks(mut t.blocks[0])
+        s.cur = .Some(t)
+    }
+    let .Some(t) = s.cur else { assert false; return }
+    let span = Span { t0: 0.0, dur: 4.0 }
+    // Fast path: empty s.pending.
+    let fast0 = lock_dots(s, p, t, t.blocks[0], t.info[0], span, 1000.0, 68.0)
+    let ref0 = naive_lock_dots(s, p, t, t.blocks[0], t.info[0], span, 1000.0, 68.0)
+    assert fast0.len() == ref0.len() && fast0.len() == 4 * 8
+    // Pending overrides: unlock note 0, lock note 1, then lock and re-unlock note 2 (latest wins).
+    let n0_unlock = retake.song.note_copy(t.notes[0].value)
+    n0_unlock.hand = .None
+    let n1_lock = retake.song.note_copy(t.notes[1].value)
+    n1_lock.hand = .Some(true)
+    let n2_unlock = retake.song.note_copy(t.notes[2].value)
+    n2_unlock.hand = .None
+    let n2_relock = retake.song.note_copy(t.notes[2].value)
+    n2_relock.hand = .Some(true)
+    s.pending = [
+        Pending { seq: 1, note: 0, after: n0_unlock },
+        Pending { seq: 2, note: 1, after: n1_lock },
+        Pending { seq: 3, note: 2, after: n2_unlock },
+        Pending { seq: 4, note: 2, after: n2_relock },
+    ]
+    assert !locked(s, t, 0) && locked(s, t, 1) && locked(s, t, 2)
+    let fast1 = lock_dots(s, p, t, t.blocks[0], t.info[0], span, 1000.0, 68.0)
+    let ref1 = naive_lock_dots(s, p, t, t.blocks[0], t.info[0], span, 1000.0, 68.0)
+    assert fast1.len() == ref1.len() && fast1.len() == 4 * 8
+    // Zoomed viewport only emits dots for visible repeats.
+    let zoomed = Span { t0: 0.9, dur: 0.6 }
+    let fast_z = lock_dots(s, p, t, t.blocks[0], t.info[0], zoomed, 1000.0, 68.0)
+    let ref_z = naive_lock_dots(s, p, t, t.blocks[0], t.info[0], zoomed, 1000.0, 68.0)
+    assert fast_z.len() == ref_z.len() && fast_z.len() == 2 * 8
+}
+
+test "open automation lane renders cleanly during group note drag without double work" {
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    let s = with_many()
+    s.open = [true, false]
+    s.select = .Some(Select { start: 0.95, end: 1.3, lane: .Some(0) })
+    step(mut w, mut sh, s)
+    let from = middle(at_note(s, 0, 0))
+    press(mut s, from.0, from.1)
+    move_to(mut s, from.0 + wide(s, 0.125), from.1)
+    assert s.note_drag is .Some(d) && d.others.len() == 2
+    step(mut w, mut sh, s)
+    release(mut s, from.0 + wide(s, 0.125))
+    step(mut w, mut sh, s)
+}

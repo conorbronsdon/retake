@@ -44,6 +44,17 @@ pub fn LaneInfo.param(i: LaneInfo, name: str) -> Option<u64> {
     .None
 }
 
+priv fn value_at_idx(c: CurveLine, t: f32, hi_idx: u64) -> f32 {
+    let n = c.t.len()
+    if n == 0 { return 0.0 }
+    if hi_idx == 0 { return c.v[0] }
+    if hi_idx == n { return c.v[n - 1] }
+    let a = c.t[hi_idx - 1]
+    let b = c.t[hi_idx]
+    if b <= a { return c.v[hi_idx] }
+    c.v[hi_idx - 1] + (c.v[hi_idx] - c.v[hi_idx - 1]) * ((t - a) / (b - a))
+}
+
 /// The value at `t`, linear between points. Held flat outside.
 pub fn value_at(c: CurveLine, t: f32) -> f32 {
     let n = c.t.len()
@@ -54,20 +65,114 @@ pub fn value_at(c: CurveLine, t: f32) -> f32 {
         let mid = (lo + hi) / 2
         if c.t[mid] <= t { lo = mid + 1 } else { hi = mid }
     }
-    if lo == 0 { return c.v[0] }
-    if lo == n { return c.v[n - 1] }
-    let a = c.t[lo - 1]
-    let b = c.t[lo]
-    if b <= a { return c.v[lo] }
-    c.v[lo - 1] + (c.v[lo] - c.v[lo - 1]) * ((t - a) / (b - a))
+    value_at_idx(c, t, lo)
+}
+
+/// Monotonic cursor for sequential `value_at` queries along a curve.
+pub struct ValueCursor {
+    pub hi: u64 = 0
+    pub init: bool = false
+    pub last_t: f32 = 0.0
+}
+
+/// Sequential `value_at` advancing monotonically along `c`. Falls back to binary search on rewind.
+pub fn value_at_cursor(mut cur: ValueCursor, c: CurveLine, t: f32) -> f32 {
+    let n = c.t.len()
+    if n == 0 { return 0.0 }
+    if !cur.init || t < cur.last_t {
+        let lo: u64 = 0
+        let hi = n
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if c.t[mid] <= t { lo = mid + 1 } else { hi = mid }
+        }
+        cur.hi = lo
+        cur.init = true
+    } else {
+        let hi = cur.hi
+        while hi < n && c.t[hi] <= t { hi += 1 }
+        cur.hi = hi
+    }
+    cur.last_t = t
+    value_at_idx(c, t, cur.hi)
+}
+
+/// Monotonic cursor for sequential `peak_in` window queries `[a, b]` along a curve.
+pub struct PeakCursor {
+    pub lo_a: u64 = 0
+    pub va: u64 = 0
+    pub vb: u64 = 0
+    pub init: bool = false
+    pub last_a: f32 = 0.0
+    pub last_b: f32 = 0.0
+    pub last_v: f32 = 0.0
+}
+
+/// Sequential `peak_in` advancing monotonically across `[a, b]` windows, exact against `peak_in`.
+pub fn peak_in_cursor(mut cur: PeakCursor, c: CurveLine, a: f32, b: f32) -> f32 {
+    let n = c.t.len()
+    if n == 0 { return 0.0 }
+    if cur.init && a == cur.last_a && b == cur.last_b { return cur.last_v }
+    if !cur.init || a < cur.last_a || b < cur.last_b {
+        let lo: u64 = 0
+        let hi = n
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if c.t[mid] < a { lo = mid + 1 } else { hi = mid }
+        }
+        cur.lo_a = lo
+        let va_lo = lo
+        let va_hi = n
+        while va_lo < va_hi {
+            let mid = (va_lo + va_hi) / 2
+            if c.t[mid] <= a { va_lo = mid + 1 } else { va_hi = mid }
+        }
+        cur.va = va_lo
+        let vb_lo: u64 = if b >= a { va_lo } else { 0 }
+        let vb_hi = n
+        while vb_lo < vb_hi {
+            let mid = (vb_lo + vb_hi) / 2
+            if c.t[mid] <= b { vb_lo = mid + 1 } else { vb_hi = mid }
+        }
+        cur.vb = vb_lo
+        cur.init = true
+    } else {
+        let lo_a = cur.lo_a
+        while lo_a < n && c.t[lo_a] < a { lo_a += 1 }
+        cur.lo_a = lo_a
+        let va = std.num.max(cur.va, lo_a)
+        while va < n && c.t[va] <= a { va += 1 }
+        cur.va = va
+        let vb = if b >= a { std.num.max(cur.vb, va) } else { cur.vb }
+        while vb < n && c.t[vb] <= b { vb += 1 }
+        cur.vb = vb
+    }
+    let best = std.num.max(value_at_idx(c, a, cur.va), value_at_idx(c, b, cur.vb))
+    if a <= b {
+        for i in cur.lo_a..cur.vb {
+            best = std.num.max(best, c.v[i])
+        }
+    }
+    cur.last_a = a
+    cur.last_b = b
+    cur.last_v = best
+    best
 }
 
 /// The highest value between `a` and `b`. A short attack must not fall between two steps.
 pub fn peak_in(c: CurveLine, a: f32, b: f32) -> f32 {
+    let n = c.t.len()
     let best = std.num.max(value_at(c, a), value_at(c, b))
-    for i in 0..c.t.len() {
+    if n == 0 || a > b { return best }
+    let lo: u64 = 0
+    let hi = n
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if c.t[mid] < a { lo = mid + 1 } else { hi = mid }
+    }
+    for i in lo..n {
         if c.t[i] > b { break }
-        if c.t[i] >= a { best = std.num.max(best, c.v[i]) }
+        best = std.num.max(best, c.v[i])
     }
     best
 }
@@ -167,6 +272,15 @@ pub fn ribbons(blocks: Vec<Block>, info: LaneInfo, span: Span, w: f32, h: f32,
     // the light is left out.
     join: f32 = 0.0,
 ) -> Vec<ui.engine.TriInst> {
+    ribbons_filtered(blocks, info, span, w, h, weak, strong, chosen, picked, outline, keep_hue, only, flagged, glow, join, .None)
+}
+
+/// Like `ribbons`, optionally restricting drawn blocks to notes in `include_only` without copying.
+pub fn ribbons_filtered(blocks: Vec<Block>, info: LaneInfo, span: Span, w: f32, h: f32,
+    weak: ui.Color, strong: ui.Color, chosen: ui.Color, picked: Option<(f32, f32)>,
+    outline: ui.Color, keep_hue: bool, only: Vec<u64>, flagged: Vec<(f32, f32)>,
+    glow: f32, join: f32, include_only: Option<Set<u64>>,
+) -> Vec<ui.engine.TriInst> {
     let tris: Vec<ui.engine.TriInst> = Vec.with_capacity(2048)
     let thick = thickness(h)
     let pad = thick * 0.5 + 2.0
@@ -174,8 +288,14 @@ pub fn ribbons(blocks: Vec<Block>, info: LaneInfo, span: Span, w: f32, h: f32,
     let level = info.param("level")
     let pitch = info.param("pitch")
     let shade = info.param(info.shade)
-    for index in 0..blocks.len() {
+    let only_set: Set<u64> = Set.new()
+    if picked.is_some() && only.len() > 1 {
+        for id in only { let _ = only_set.insert(id) }
+    }
+    let (lo, hi) = visible(blocks, span)
+    for index in lo..hi {
         let b = blocks[index]
+        if include_only is .Some(keep) && !keep.contains(b.note) { continue }
         let dur = note_dur(b)
         if b.start + dur <= span.t0 || b.start >= span.t0 + span.dur { continue }
         let nx0 = span.x(b.start, w)
@@ -198,7 +318,14 @@ pub fn ribbons(blocks: Vec<Block>, info: LaneInfo, span: Span, w: f32, h: f32,
         let dx = (x1 - x0) / steps.to_f32()
         let level_line = line_named(b, "level")
         let shade_line = if info.shade.is_empty() { Option<u64>.None } else { line_named(b, info.shade) }
-        let hit = match picked { .Some((from, to)) => touches(b.start, b.len, from, to) && (only.is_empty() || only.contains(b.note)), .None => false }
+        let hit = match picked {
+            .Some((from, to)) => touches(b.start, b.len, from, to) && (
+                only.is_empty()
+                || (only.len() == 1 && b.note == only[0])
+                || (only.len() > 1 && only_set.contains(b.note))
+            ),
+            .None => false,
+        }
         let flag = !hit && touches_any(b.start, b.len, flagged)
         let voices: Vec<Option<u64>> = []
         if !unpitched {
@@ -224,16 +351,33 @@ pub fn ribbons(blocks: Vec<Block>, info: LaneInfo, span: Span, w: f32, h: f32,
         } else {
             .None
         }
-        for voice in voices {
-            // Unpitched: a fixed height for each sound of the lane.
-            let fixed = match info.sounds.len() {
-                0 => h * 0.5,
-                n => {
-                    let at: u64 = 0
-                    for i in 0..n { if info.sounds[i] == b.sound { at = i } }
-                    pad + room * (at.to_f32() + 0.5) / n.to_f32()
-                },
+        // Unpitched: a fixed height for each sound of the lane.
+        let fixed = match info.sounds.len() {
+            0 => h * 0.5,
+            n => {
+                let at: u64 = 0
+                for i in 0..n { if info.sounds[i] == b.sound { at = i } }
+                pad + room * (at.to_f32() + 0.5) / n.to_f32()
+            },
+        }
+        let reach = dx / w * span.dur * 0.5
+        // A lane with several drum sounds: thickness by the cube, so loud hits stand out
+        // from quiet ones. One sound alone (the kick): thickness is the level.
+        let alone = unpitched && info.sounds.len() <= 1
+        let most = if voices.len() > 1 { wide } else if alone { std.num.min(thick * 1.6, h - 4.0) } else { thick * 1.25 }
+        // Multi-voice chords share one level envelope across all pitch voices.
+        let shared_louds: Vec<f32> = []
+        if voices.len() > 1 && level_line is .Some(li) && level is .Some(lp) {
+            let lv_cur = PeakCursor {}
+            let hi_lv = std.num.max(info.params[lp].hi, 0.001)
+            shared_louds = Vec.with_capacity(steps + 1)
+            for k in 0..(steps + 1) {
+                let x = x0 + k.to_f32() * dx
+                let t = std.num.clamp(span.time(x, w) - b.start, 0.0, dur)
+                shared_louds.push(std.num.clamp(peak_in_cursor(mut lv_cur, b.lines[li], t - reach, t + reach) / hi_lv, 0.0, 1.0))
             }
+        }
+        for voice in voices {
             // The edges of a selected note, for its outline.
             let xs: Vec<f32> = []
             let top: Vec<f32> = []
@@ -247,25 +391,25 @@ pub fn ribbons(blocks: Vec<Block>, info: LaneInfo, span: Span, w: f32, h: f32,
             let pe: f32 = 0.3
             let inks: Vec<ui.Color> = []
             let shades: Vec<f32> = []
+            let lv_cur = PeakCursor {}
+            let pt_cur = ValueCursor {}
+            let sh_cur = ValueCursor {}
             for k in 0..(steps + 1) {
                 let x = x0 + k.to_f32() * dx
                 let t = std.num.clamp(span.time(x, w) - b.start, 0.0, dur)
-                let loud = if level_line is .Some(i) && level is .Some(p) {
-                    let reach = dx / w * span.dur * 0.5
-                    std.num.clamp(peak_in(b.lines[i], t - reach, t + reach) / std.num.max(info.params[p].hi, 0.001), 0.0, 1.0)
+                let loud = if !shared_louds.is_empty() {
+                    shared_louds[k]
+                } else if level_line is .Some(i) && level is .Some(p) {
+                    std.num.clamp(peak_in_cursor(mut lv_cur, b.lines[i], t - reach, t + reach) / std.num.max(info.params[p].hi, 0.001), 0.0, 1.0)
                 } else {
                     0.7
                 }
                 let y = if voice is .Some(i) && pitch is .Some(p) {
-                    h - pad - scaled(info.params[p], value_at(b.lines[i], std.num.max(t, skip))) * room
+                    h - pad - scaled(info.params[p], value_at_cursor(mut pt_cur, b.lines[i], std.num.max(t, skip))) * room
                 } else {
                     fixed
                 }
-                // A lane with several drum sounds: thickness by the cube, so loud hits stand out
-                // from quiet ones. One sound alone (the kick): thickness is the level.
-                let alone = unpitched && info.sounds.len() <= 1
                 let weight = if alone { loud * 1.6 } else if unpitched { loud * loud * loud * 1.25 } else { loud }
-                let most = if voices.len() > 1 { wide } else if alone { std.num.min(thick * 1.6, h - 4.0) } else { thick * 1.25 }
                 let half = std.num.max(std.num.min(weight * thick, most) * 0.5, 0.5)
                 if k > 0 {
                     let part: f32 = 0.35
@@ -275,7 +419,7 @@ pub fn ribbons(blocks: Vec<Block>, info: LaneInfo, span: Span, w: f32, h: f32,
                         part = 0.3 + 0.7 * std.num.min(weight, 1.0)
                         ui.Color.mix_srgb(weak, strong, part)
                     } else if shade_line is .Some(i) && shade is .Some(p) {
-                        let m = flat ?? scaled(info.params[p], value_at(b.lines[i], std.num.clamp(span.time(x - dx * 0.5, w) - b.start, 0.0, dur)))
+                        let m = flat ?? scaled(info.params[p], value_at_cursor(mut sh_cur, b.lines[i], std.num.clamp(span.time(x - dx * 0.5, w) - b.start, 0.0, dur)))
                         part = m
                         ui.Color.mix_srgb(weak, strong, m)
                     } else {
@@ -447,8 +591,17 @@ priv fn unit(x: f32, y: f32) -> (f32, f32) {
 
 /// One curve row of an open lane: a smooth line per note, 44 pt high. `within`: only these times.
 pub fn curve_row(blocks: Vec<Block>, param: Param, span: Span, w: f32, ink: ui.Color, within: Option<(f32, f32)> = .None, join: f32 = 0.0) -> Vec<ui.engine.TriInst> {
+    let (lo, hi) = visible(blocks, span)
+    curve_row_range(blocks, lo, hi, param, span, w, ink, within, join)
+}
+
+/// Like `curve_row`, using a precomputed viewport-culled `[lo, hi)` block range.
+pub fn curve_row_range(blocks: Vec<Block>, lo: u64, hi: u64, param: Param, span: Span, w: f32, ink: ui.Color, within: Option<(f32, f32)> = .None, join: f32 = 0.0) -> Vec<ui.engine.TriInst> {
     let tris: Vec<ui.engine.TriInst> = Vec.with_capacity(1024)
-    for b in blocks {
+    let limit = std.num.min(hi, blocks.len())
+    for idx in lo..limit {
+        let b = blocks[idx]
+        if within is .Some((_, to)) && b.start >= to { break }
         if b.start + note_dur(b) <= span.t0 || b.start >= span.t0 + span.dur { continue }
         for c in b.lines {
             if c.name != param.name || c.t.is_empty() { continue }
@@ -462,19 +615,26 @@ pub fn curve_row(blocks: Vec<Block>, param: Param, span: Span, w: f32, ink: ui.C
             if x1 <= x0 { continue }
             // Too fast to draw as a line: a quiet band from its lowest to its highest value.
             if cycle_of(c, param) * w / span.dur < 6.0 {
-                let lo: f32 = 1.0
-                let hi: f32 = 0.0
+                let lo_v: f32 = 1.0
+                let hi_v: f32 = 0.0
                 for v in c.v {
-                    lo = std.num.min(lo, scaled(param, v))
-                    hi = std.num.max(hi, scaled(param, v))
+                    lo_v = std.num.min(lo_v, scaled(param, v))
+                    hi_v = std.num.max(hi_v, scaled(param, v))
                 }
-                quad(mut tris, x0, curve_y(hi), curve_y(lo), x1, curve_y(hi), curve_y(lo), ui.Color.scale_alpha(ink, 0.25))
+                quad(mut tris, x0, curve_y(hi_v), curve_y(lo_v), x1, curve_y(hi_v), curve_y(lo_v), ui.Color.scale_alpha(ink, 0.25))
                 continue
             }
             let steps = std.num.clamp(std.f32.ceil(x1 - x0).to_u64(), 1, 4096)
             let dx = (x1 - x0) / steps.to_f32()
-            let xs: Vec<f32> = [x0 + k.to_f32() * dx for k in 0..(steps + 1)]
-            let ys: Vec<f32> = [curve_y(scaled(param, value_at(c, std.num.clamp(span.time(x, w) - b.start, 0.0, end)))) for x in xs]
+            let xs: Vec<f32> = Vec.with_capacity(steps + 1)
+            let ys: Vec<f32> = Vec.with_capacity(steps + 1)
+            let cur = ValueCursor {}
+            for k in 0..(steps + 1) {
+                let x = x0 + k.to_f32() * dx
+                let t = std.num.clamp(span.time(x, w) - b.start, 0.0, end)
+                xs.push(x)
+                ys.push(curve_y(scaled(param, value_at_cursor(mut cur, c, t))))
+            }
             if join > 0.0 {
                 let kept = joined(xs, ys, ys, ys, join)
                 xs = [xs[i] for i in kept]

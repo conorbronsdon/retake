@@ -152,7 +152,7 @@ pub fn column_peak(peaks: Vec<f32>, t: f32, dur: f32) -> f32 {
 pub fn head_h(row_h: f32) -> f32 { if row_h >= 44.0 { 15.0 } else { 0.0 } }
 
 /// One track: grid, clips with a name bar, and the notes in them.
-priv fn track(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, t: TakeView, span: Span, lane: u64, look: Option<u64>) {
+priv fn track(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, t: TakeView, span: Span, lane: u64, look: Option<u64>, over: Option<Vec<Block>>) {
     let w = lay.time_w
     let h = lay.row_h
     let flagged = noted(s, look, lane)
@@ -170,8 +170,7 @@ priv fn track(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, t: TakeVie
             v.tris(tris.view_of())
         }
         let below = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: head, right: 0.0, bottom: 0.0 } })
-        // Edits that the take does not hold yet, the drag in progress included.
-        let over = shown_blocks(s, t, lane)
+        let over_info: Option<LaneInfo> = if over is .Some(list) && lane < t.info.len() { .Some(shown_info(t.info[lane], list)) } else { .None }
         v.col("notes", ui.Box { w: .Fill, h: .Fill, style: below }) { mut v =>
             if lane < t.info.len() && !t.info[lane].params.is_empty() {
                 let picked: Option<(f32, f32)> = if shown_select(s) is .Some((sel, _)) && !on_curve(s, sel) && (sel.lane is .None || sel.lane == .Some(lane)) {
@@ -182,8 +181,7 @@ priv fn track(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, t: TakeVie
                 let marked = if shown_select(s) is .Some((_, m)) { m } else { false }
                 let only = only_notes(s)
                 let (weak, strong) = lane_shades(p, lane)
-                let tris = if over is .Some(list) {
-                    let info = shown_info(t.info[lane], list)
+                let tris = if over is .Some(list) && over_info is .Some(info) {
                     let pale = old_place(s, p, t, span, lane, info, w, h - head - 2.0)
                     for x in ribbons(list, info, span, w, h - head - 2.0, weak, strong, p.accent, picked, p.text, !marked, only, flagged, note_glow(p), s.join) { pale.push(x) }
                     pale
@@ -202,8 +200,8 @@ priv fn track(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, t: TakeVie
             }
         }
         if lane < t.info.len() {
-            let dots = if over is .Some(list) {
-                lock_dots(s, p, t, list, shown_info(t.info[lane], list), span, w, h)
+            let dots = if over is .Some(list) && over_info is .Some(info) {
+                lock_dots(s, p, t, list, info, span, w, h)
             } else {
                 lock_dots(s, p, t, t.blocks[lane], t.info[lane], span, w, h)
             }
@@ -222,28 +220,37 @@ priv fn old_place(s: State, p: Palette, t: TakeView, span: Span, lane: u64, info
     let none: Vec<ui.engine.TriInst> = []
     let .Some(d) = s.note_drag else { return none }
     if d.kind == .Undecided { return none }
-    let notes: Vec<u64> = [o.note for o in d.others if o.lane == lane]
-    if d.lane == lane { notes.push(d.note) }
+    let notes: Set<u64> = Set.new()
+    for o in d.others { if o.lane == lane { let _ = notes.insert(o.note) } }
+    if d.lane == lane { let _ = notes.insert(d.note) }
     if notes.is_empty() { return none }
-    let was: Vec<Block> = []
-    for b in t.blocks[lane] {
-        if !notes.contains(b.note) { continue }
-        was.push(Block {
-            start: b.start, len: b.len, sound: b.sound.clone(), source: "", at: b.at.clone(), note: b.note,
-            lines: [CurveLine { name: c.name.clone(), source: "", t: [x for x in c.t], v: [x for x in c.v] } for c in b.lines],
-        })
-    }
     let ink = ui.Color.scale_alpha(lane_hue(p, lane), 0.3)
-    ribbons(was, info, span, w, h, ink, ink, ink, .None, ui.Color.clear(), true, [], [], 0.0, s.join)
+    ribbons_filtered(t.blocks[lane], info, span, w, h, ink, ink, ink, .None, ui.Color.clear(), true, [], [], 0.0, s.join, .Some(notes))
 }
 
 /// The orange dot of a locked note, above its left end. A note too narrow for it has none.
-priv fn lock_dots(s: State, p: Palette, t: TakeView, list: Vec<Block>, info: LaneInfo, span: Span, w: f32, h: f32) -> Vec<ui.engine.TriInst> {
+pub fn lock_dots(s: State, p: Palette, t: TakeView, list: Vec<Block>, info: LaneInfo, span: Span, w: f32, h: f32) -> Vec<ui.engine.TriInst> {
     let tris: Vec<ui.engine.TriInst> = []
-    for i in 0..list.len() {
+    let (lo, hi) = visible(list, span)
+    if lo >= hi { return tris }
+    let has_pending = !s.pending.is_empty()
+    let pending_hand: Map<u64, bool> = Map.new()
+    if has_pending {
+        for pe in s.pending { pending_hand.insert(pe.note, pe.after.hand == .Some(true)) }
+    }
+    let notes_len = t.notes.len()
+    for i in lo..hi {
         let b = list[i]
-        if b.note == NO_NOTE || b.start >= span.t0 + span.dur || b.start + note_dur(b) <= span.t0 { continue }
-        if !locked(s, t, b.note) { continue }
+        if b.note == NO_NOTE || b.note >= notes_len || b.start >= span.t0 + span.dur || b.start + note_dur(b) <= span.t0 { continue }
+        let is_locked = if has_pending {
+            match pending_hand.lookup(b.note) {
+                .Some(flag) => flag,
+                .None => t.notes[b.note].value.hand == .Some(true),
+            }
+        } else {
+            t.notes[b.note].value.hand == .Some(true)
+        }
+        if !is_locked { continue }
         let r = note_rect(list, i, info, span, w, h)
         if r.x1 - r.x0 < EDIT_MIN_W || r.x0 < 0.0 || r.x0 > w - 6.0 { continue }
         dot(mut tris, r.x0 + 3.0, std.f32.max(r.top - 3.0, 3.0), 2.5, p.accent)
@@ -329,10 +336,20 @@ priv fn blocks(mut v: ui.View<Msg>, s: State, p: Palette, list: Vec<Block>, span
     v.row("blocks", ui.Box { h: .Fixed { pt: h }, align: .Center }) { mut v =>
         let (lo, hi) = visible(list, span)
         let plain = v.style(ui.Style { bg: .Some(lane_hue(p, lane)), radius: 3.0 })
-        let marked = if shown_select(s) is .Some((_, m)) { m } else { false }
+        let sel_info = shown_select(s)
+        let marked = if sel_info is .Some((_, m)) { m } else { false }
         let chosen = v.style(ui.Style { bg: .Some(if marked { p.accent } else { lane_hue(p, lane) }), border: .Some(p.text), border_w: 1.5, radius: 3.0 })
         let outlined = v.style(ui.Style { bg: .Some(lane_hue(p, lane)), border: .Some(p.accent), border_w: 1.5, radius: 3.0 })
+        let picked_span: Option<(f32, f32)> = if sel_info is .Some((sel, _)) && !on_curve(s, sel) && (sel.lane is .None || sel.lane == .Some(lane)) {
+            .Some((sel.start, sel.end))
+        } else {
+            .None
+        }
         let only = only_notes(s)
+        let only_set: Set<u64> = Set.new()
+        if picked_span.is_some() && only.len() > 1 {
+            for id in only { let _ = only_set.insert(id) }
+        }
         let at: f32 = 0.0
         for i in lo..hi {
             let end = list[i].start + list[i].len
@@ -341,11 +358,13 @@ priv fn blocks(mut v: ui.View<Msg>, s: State, p: Palette, list: Vec<Block>, span
             let x1 = std.num.min(std.num.max(span.x(end, w) - 1.0, x0 + MIN_BLOCK_W), w)
             if x1 <= x0 { continue }
             space(mut v, i * 2, x0 - at)
-            let picked = if shown_select(s) is .Some((sel, _)) {
-                !on_curve(s, sel) && (sel.lane is .None || sel.lane == .Some(lane)) && touches(list[i].start, list[i].len, sel.start, sel.end)
-                    && (only.is_empty() || only.contains(list[i].note))
-            } else {
-                false
+            let picked = match picked_span {
+                .Some((from, to)) => touches(list[i].start, list[i].len, from, to) && (
+                    only.is_empty()
+                    || (only.len() == 1 && list[i].note == only[0])
+                    || (only.len() > 1 && only_set.contains(list[i].note))
+                ),
+                .None => false,
             }
             let g = v.open_col_ix(i * 2 + 1, ui.Box { w: .Fixed { pt: x1 - x0 }, h: .Fixed { pt: std.num.min(BLOCK_H, h - 4.0) }, style: if picked { chosen } else if touches_any(list[i].start, list[i].len, flagged) { outlined } else { plain } })
             v.end(move g)
@@ -384,6 +403,14 @@ priv fn timeline_msg(p: Pointer, mods: ui.Mods) -> Msg {
 }
 
 pub fn timeline(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, gaps: Vec<f32>) {
+    let shown: Vec<Option<Vec<Block>>> = match s.cur {
+        .Some(t) => [shown_blocks(s, t, lane) for lane in 0..t.blocks.len()],
+        .None => [],
+    }
+    timeline_with_shown(mut v, s, p, lay, gaps, shown)
+}
+
+pub fn timeline_with_shown(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, gaps: Vec<f32>, shown: Vec<Option<Vec<Block>>>) {
     let w = lay.time_w
     let .Some(t) = s.cur else {
         v.col("empty", ui.Box { w: .Fixed { pt: w }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
@@ -405,15 +432,18 @@ pub fn timeline(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, gaps: Ve
             waveform(mut v, p, t, span, w, s.join)
             v.col("lanes", ui.Box { h: .Hug }) { mut v =>
                 for lane in 0..t.blocks.len() {
-                    track(mut v, s, p, lay, t, span, lane, look)
+                    if lane < shown.len() {
+                        track(mut v, s, p, lay, t, span, lane, look, shown[lane])
+                    } else {
+                        track(mut v, s, p, lay, t, span, lane, look, .None)
+                    }
                     v.col_ix(100 + lane, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: gaps[lane] } }) { mut v => }
                 }
             }
         }
         if shown_select(s) is .Some((sel, marked)) && sel.param is .None {
-            let heights = strip_heights(s)
-            let y: f32 = match sel.lane { .Some(l) => lane_top(lay, heights, l), .None => 76.0 }
-            let h: f32 = match sel.lane { .Some(_) => lay.row_h, .None => lane_top(lay, heights, t.blocks.len()) - 76.0 }
+            let y: f32 = match sel.lane { .Some(l) => lane_top(lay, gaps, l), .None => 76.0 }
+            let h: f32 = match sel.lane { .Some(_) => lay.row_h, .None => lane_top(lay, gaps, t.blocks.len()) - 76.0 }
             if marked {
                 stretch(mut v, "marking", span, w, sel.start, sel.end, y, h, ui.Color.scale_alpha(p.accent, 0.16))
                 stretch(mut v, "marking2", span, w, sel.start, sel.end, y, 3.0, p.accent)
@@ -424,7 +454,7 @@ pub fn timeline(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, gaps: Ve
         drag_label(mut v, s, p, lay, t, span)
         // Active MIDI recording region and live note preview on the armed lane.
         if s.recording is .Some(rec) && rec.lane < t.blocks.len() {
-            let y = lane_top(lay, strip_heights(s), rec.lane)
+            let y = lane_top(lay, gaps, rec.lane)
             let from = rec.start
             let to = std.f32.max(std.f32.max(s.pos, rec.end), from + 0.05)
             stretch(mut v, "rec_bg", span, w, from, to, y, lay.row_h, ui.Color.scale_alpha(p.red, 0.16))

@@ -120,11 +120,16 @@ pub fn pan_by(s: Span, seconds: f32, song_s: f32) -> Span {
     Span { t0: std.num.clamp(s.t0 + seconds, 0.0, std.num.max(song_s - s.dur, 0.0)), dur: s.dur }
 }
 
-/// Precomputes monotonic prefix maximum end times (`start + len`) on a start-sorted block list.
+/// Effective end time of a block: covers both its nominal length and its level curve tail.
+priv fn block_end(b: Block) -> f32 {
+    b.start + std.f32.max(b.len, note_dur(b))
+}
+
+/// Precomputes monotonic prefix maximum end times on a start-sorted block list.
 pub fn index_blocks(mut blocks: Vec<Block>) {
     let best: f32 = 0.0
     for i in 0..blocks.len() {
-        best = std.f32.max(best, blocks[i].start + blocks[i].len)
+        best = std.f32.max(best, block_end(blocks[i]))
         blocks[i].max_end = best
     }
 }
@@ -162,7 +167,7 @@ pub fn visible(blocks: Vec<Block>, s: Span) -> (u64, u64) {
     let i = end
     while i > 0 {
         i -= 1
-        if blocks[i].start + blocks[i].len > s.t0 { lo = i }
+        if block_end(blocks[i]) > s.t0 { lo = i }
     }
     (lo, end)
 }
