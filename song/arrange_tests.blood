@@ -98,3 +98,11 @@ test "deleting all clips and pasting into an empty arrangement produce valid JSO
     let cut = ClipEdit { removed: [clip("d", 1, 0, 4)], added: [clip("d", 1, 0, 2), clip("d", 3, 0, 2)] }
     assert clip_words(cut) == "split clip d at bar 3"
 }
+
+test "clip_repeats and clip_place do not underflow or overflow on edge values" {
+    assert clip_repeats(clip("b", 1, 0, 0), 0) == 0
+    assert clip_repeats(clip("b", 1, 0, 3), 0) == 3
+    let huge = Placement { pattern: "b", bar: 1, times: 10000000000000000000 }
+    let placed = clip_place(huge, 4)
+    assert placed.bars == 18446744073709551615
+}

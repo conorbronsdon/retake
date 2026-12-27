@@ -25,7 +25,8 @@ pub fn same_clip(a: ClipPlace, b: ClipPlace) -> bool {
 /// The clip of a line. `loop_bars` is the length of its pattern.
 pub fn clip_place(p: Placement, loop_bars: u64) -> ClipPlace {
     let skip = p.skip ?? 0
-    let full = loop_bars * p.times
+    let max_u64: u64 = 18446744073709551615
+    let full = if loop_bars == 0 || p.times <= max_u64 / loop_bars { loop_bars * p.times } else { max_u64 }
     ClipPlace { pattern: p.pattern.clone(), bar: p.bar, skip, bars: p.bars ?? if full > skip { full - skip } else { 0 } }
 }
 
@@ -50,7 +51,10 @@ priv fn placement_text(c: ClipPlace, loop_bars: u64) -> str {
 }
 
 /// How many times the pattern starts, with the parts that are cut.
-pub fn clip_repeats(c: ClipPlace, loop_bars: u64) -> u64 { (c.skip + c.bars + loop_bars - 1) / std.num.max(loop_bars, 1) }
+pub fn clip_repeats(c: ClipPlace, loop_bars: u64) -> u64 {
+    let lb = std.num.max(loop_bars, 1)
+    (c.skip + c.bars + lb - 1) / lb
+}
 
 /// The song beat of a note that starts `local` beats into the pattern, in one repeat of it,
 /// or `.None` if the clip does not reach there.

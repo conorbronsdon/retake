@@ -105,9 +105,21 @@ priv fn apply_hand(root: str, song: str, file: retake.song.HandFile)
         steps.push(text.clone())
         text = retake.song.apply_edit(text, e)?.text
     }
-    for e in file.clips { text = retake.song.apply_clips(text, e)?.text }
-    for e in file.recordings { text = retake.song.apply_record(text, e)?.text }
-    for e in file.tracks { text = retake.song.apply_track(text, e)?.text }
+    let clip_after: Vec<str> = []
+    for e in file.clips {
+        text = retake.song.apply_clips(text, e)?.text
+        clip_after.push(text.clone())
+    }
+    let rec_after: Vec<str> = []
+    for e in file.recordings {
+        text = retake.song.apply_record(text, e)?.text
+        rec_after.push(text.clone())
+    }
+    let track_after: Vec<str> = []
+    for e in file.tracks {
+        text = retake.song.apply_track(text, e)?.text
+        track_after.push(text.clone())
+    }
     let _ = retake.song.parse_song("song.json", text)?
     let files = retake.song.take_with(song, take, text)?
     let made: u64 = 0
@@ -121,9 +133,9 @@ priv fn apply_hand(root: str, song: str, file: retake.song.HandFile)
     let working = retake.song.read_file_text(retake.song.song_path(song))?
     let merged = working.clone()
     for i in 0..steps.len() { merged = retake.song.merge_edit(merged, steps[i], file.edits[i])? }
-    for e in file.clips { merged = retake.song.merge_clips(merged, text, e)? }
-    for e in file.recordings { merged = retake.song.merge_record(merged, text, e)? }
-    for e in file.tracks { merged = retake.song.merge_track(merged, e)? }
+    for i in 0..file.clips.len() { merged = retake.song.merge_clips(merged, clip_after[i], file.clips[i])? }
+    for i in 0..file.recordings.len() { merged = retake.song.merge_record(merged, rec_after[i], file.recordings[i])? }
+    for i in 0..file.tracks.len() { merged = retake.song.merge_track_from(merged, track_after[i], file.tracks[i])? }
     if merged != working { retake.song.atomic_write_text(retake.song.song_path(song), merged)? }
     // An agent in work now compares with the take that holds the person's edit.
     if load_claim(song)? is .Some(claim) {

@@ -201,7 +201,7 @@ priv fn hand_out(song: str, id: u64) needs { std.sys.Fs, std.sys.Process, std.sy
     let lanes = load_lanes(cache)?
     try {
         let events = retake.song.load_events(cache)?
-        let loaded = retake.song.load_song(song)?
+        let loaded = retake.song.load_song(retake.song.take_dir(song, take))?
         let mark = retake.song.load_mark(song, id)?
         if mark.state != .Working { fail stop("mark ${id} changed just now; run retake next again") }
         // Events and source lines come from the take as it is now.

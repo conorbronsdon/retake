@@ -55,3 +55,71 @@ test "the Retake folder is found from the program on each system" {
     assert root_of("D:\\a\\retake\\build\\retake.exe", .Windows) == "D:\\a\\retake"
     assert root_of("D:\\a\\retake\\build/retake.exe", .Windows) == "D:\\a\\retake"
 }
+
+test "strip_snapshot_suffix only removes trailing .snapshot" {
+    assert strip_snapshot_suffix("kick.blood.snapshot") == "kick.blood"
+    assert strip_snapshot_suffix("my.snapshot.blood.snapshot") == "my.snapshot.blood"
+    assert strip_snapshot_suffix("kick.blood") == "kick.blood"
+}
+
+test "parse_proposal_value rejects on/off for invalid controls and validates ranges" {
+    let comp = retake.mixer.Control.CompOn.spec()
+    assert parse_proposal_value(comp, "on")? == 1.0
+    assert parse_proposal_value(comp, "off")? == 0.0
+
+    let level = retake.mixer.Control.Level.spec()
+    assert parse_proposal_value(level, "off")? == retake.mixer.OFF_DB
+    let on_level = try { let _ = parse_proposal_value(level, "on")?; false } catch { Stop { .. } => true }
+    assert on_level
+
+    let thresh = retake.mixer.Control.Threshold.spec()
+    let on_thresh = try { let _ = parse_proposal_value(thresh, "on")?; false } catch { Stop { .. } => true }
+    let off_thresh = try { let _ = parse_proposal_value(thresh, "off")?; false } catch { Stop { .. } => true }
+    let oor_thresh = try { let _ = parse_proposal_value(thresh, "50")?; false } catch { Stop { .. } => true }
+    let nan_thresh = try { let _ = parse_proposal_value(thresh, "NaN")?; false } catch { Stop { .. } => true }
+    assert on_thresh && off_thresh && oor_thresh && nan_thresh
+}
+
+priv fn test_claim(mark: u64) -> Claim {
+    Claim {
+        mark, take: 1,
+        mixer: retake.mixer.MixerState { master: Map.new(), lanes: Map.new() },
+        frozen: Map.new(),
+    }
+}
+
+priv fn test_mark(id: u64, state: retake.song.MarkState, claimed: bool) -> retake.song.Mark {
+    retake.song.Mark {
+        id, state, claimed, take: 1,
+        range: retake.song.MarkRange { from: "1.1.1", to: "2.1.1", seconds: [retake.song.Seconds { s: 0.0 }, retake.song.Seconds { s: 2.0 }] },
+        measured: Map.new(), question: .None, reply: .None, summary: .None,
+    }
+}
+
+test "offer, ask, and stuck respect active claim ownership" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        retake.song.atomic_write_text("s/song.json", "{\"format\":1}")?
+        retake.song.save_mark("s", test_mark(1, .Kept, false))?
+        retake.song.save_mark("s", test_mark(2, .Working, true))?
+        retake.song.save_mark("s", test_mark(3, .Working, false))?
+        retake.song.write_json(claim_path("s"), test_claim(2))?
+
+        // offer on already-kept mark 1 must NOT drop mark 2's active claim.
+        offer_command("s", 1, "done")?
+        assert load_claim("s")? is .Some(c) && c.mark == 2
+
+        // ask and stuck must refuse unclaimed mark 3 and leave mark 2's claim intact.
+        let ask_unclaimed = try { ask_command("s", 3, "q?", [])?; false } catch { Stop { .. } => true }
+        let stuck_unclaimed = try { stuck_command("s", 3, "blocked")?; false } catch { Stop { .. } => true }
+        assert ask_unclaimed && stuck_unclaimed
+        assert load_claim("s")? is .Some(c) && c.mark == 2
+
+        // ask and stuck must refuse a claimed mark whose claim belongs to another mark.
+        retake.song.save_mark("s", test_mark(4, .Working, true))?
+        let ask_wrong = try { ask_command("s", 4, "q?", [])?; false } catch { Stop { .. } => true }
+        let stuck_wrong = try { stuck_command("s", 4, "blocked")?; false } catch { Stop { .. } => true }
+        assert ask_wrong && stuck_wrong
+        assert retake.song.load_mark("s", 4)?.state == .Working
+        assert load_claim("s")? is .Some(c) && c.mark == 2
+    }
+}

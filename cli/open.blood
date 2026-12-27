@@ -37,7 +37,9 @@ fn open_command(song: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.En
         adopt_edits(root, song)?
         // B plays the take from before the last change.
         let marks = retake.song.list_marks(song).marks
-        if retake.song.last_live(marks, take) is .Some(i) { ensure_cache(root, song, marks[i].take)? }
+        if retake.song.last_live(marks, take) is .Some(i) && retake.song.change_base(marks[i], take) is .Some(base) {
+            ensure_cache(root, song, base)?
+        }
     } else {
         let take = try { retake.song.current_take(song)? } catch { e => { fail stop(one_line(e)) } }
         if !retake.song.file_exists(retake.song.render_info_path(retake.song.cache_dir(song, take))) {

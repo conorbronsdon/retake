@@ -52,19 +52,27 @@ priv fn is_link(path: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.stat(path)?.kind == .Symlink } catch { _ => false }
 }
 
+priv fn refuse_links_in(dir: str, rel: str) needs { std.sys.Fs } fails { Stop } {
+    try {
+        for e in std.sys.Fs.list(dir)? {
+            let child_rel = "${rel}/${line(e.name)}"
+            if e.kind == .Symlink {
+                fail stop("${child_rel} is a link; a song folder must hold real files")
+            }
+            if e.kind == .Dir {
+                refuse_links_in(std.path.join(dir, e.name), child_rel)?
+            }
+        }
+    } catch { std.sys.IoError { .. } => {}, _ => ? }
+}
+
 /// Refuses links inside a song folder, so no read or write leaves it.
 pub fn refuse_links(song: str) needs { std.sys.Fs } fails { Stop } {
     for name in ["song.json", "rules.json", "mixer.json", "proposals.json", "instruments", "marks", "takes", "cache", ".retake"] {
         let path = std.path.join(song, name)
         if is_link(path) { fail stop("${name} is a link; a song folder must hold real files") }
         if name == "instruments" || name == "marks" || name == "takes" || name == "cache" || name == ".retake" {
-            try {
-                for e in std.sys.Fs.list(path)? {
-                    if e.kind == .Symlink {
-                        fail stop("${name}/${line(e.name)} is a link; a song folder must hold real files")
-                    }
-                }
-            } catch { std.sys.IoError { .. } => {}, _ => ? }
+            refuse_links_in(path, name)?
         }
     }
 }

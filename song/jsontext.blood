@@ -19,7 +19,7 @@ priv fn string_end(b: [u8], i: u64) -> u64 {
 priv fn scalar_end(b: [u8], i: u64) -> u64 {
     if b[i] == '"' { return string_end(b, i) }
     let j = i
-    while j < b.len() && b[j] != ',' && b[j] != '}' && b[j] != ']' && b[j] != ' ' && b[j] != '\n' && b[j] != '\r' { j += 1 }
+    while j < b.len() && b[j] != ',' && b[j] != '}' && b[j] != ']' && b[j] != ' ' && b[j] != '\n' && b[j] != '\r' && b[j] != '\t' { j += 1 }
     j
 }
 
@@ -110,6 +110,7 @@ priv fn measure(b: [u8], i: u64) -> (u64, bool) {
 priv fn pretty_value(text: str, mut i: u64, indent: u64, mut out: std.bytes.Bytes) {
     let b: [u8] = text
     skip_space(b, mut i)
+    if i >= b.len() { return }
     if b[i] != '{' && b[i] != '[' {
         let end = scalar_end(b, i)
         out.push_bytes(b[i..end])

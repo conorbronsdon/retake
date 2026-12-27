@@ -93,6 +93,18 @@ priv fn remove_pattern_text(text: str, name: str) -> str fails { SongError } {
     splice(text, (open, close), "[${lead}${std.text.join(lines, between)}${tail}]")
 }
 
+/// True when everything outside `pat_name` and `arrangement` matches between two songs.
+priv fn same_song_outside_record(a: Song, b: Song, pat_name: str) -> bool {
+    if a.format != b.format || a.name != b.name || a.engine_version != b.engine_version
+        || a.tempo != b.tempo || a.beats_per_bar != b.beats_per_bar
+        || std.json.encode(a.sections) != std.json.encode(b.sections)
+        || std.json.encode(a.lanes) != std.json.encode(b.lanes)
+    { return false }
+    let ap: Vec<str> = [std.json.encode(p) for p in a.patterns if p.name != pat_name]
+    let bp: Vec<str> = [std.json.encode(p) for p in b.patterns if p.name != pat_name]
+    same_strs(ap, bp)
+}
+
 /// Applies one recorded MIDI take (or its undo) to song.json text.
 pub fn apply_record(text: str, e: RecordEdit) -> Applied fails { SongError } {
     let old = text.clone()
@@ -102,7 +114,10 @@ pub fn apply_record(text: str, e: RecordEdit) -> Applied fails { SongError } {
             try {
                 let want_clips = rearrange(clips_of(song), e.clips)
                 let restored = decode_json<Song>("song.json", kept)?
-                if want_clips is .Some(wc) && same_clips(clips_of(restored), wc) && restored.pattern_index(e.pattern.name) is .None {
+                if want_clips is .Some(wc) && same_clips(clips_of(restored), wc)
+                    && restored.pattern_index(e.pattern.name) is .None
+                    && same_song_outside_record(song, restored, e.pattern.name)
+                {
                     return Applied { text: kept.clone(), old }
                 }
             } catch { _ => {} }
@@ -121,18 +136,20 @@ pub fn apply_record(text: str, e: RecordEdit) -> Applied fails { SongError } {
 
 /// Merges a recording into a working song.json that an agent may have touched concurrently.
 pub fn merge_record(working: str, after: str, e: RecordEdit) -> str fails { SongError } {
-    try { return apply_record(working, e)?.text } catch { _ => {} }
+    let plain = record_edit_copy(e)
+    plain.restore = .None
+    try { return apply_record(working, plain)?.text } catch { _ => {} }
     let song = decode_json<Song>("song.json", working)?
-    if e.undo {
-        let merged = merge_clips(working, after, e.clips)?
-        return remove_pattern_text(merged, e.pattern.name)?
+    if plain.undo {
+        let merged = merge_clips(working, after, plain.clips)?
+        return remove_pattern_text(merged, plain.pattern.name)?
     }
-    let with_pat = if song.pattern_index(e.pattern.name) is .Some(_) {
+    let with_pat = if song.pattern_index(plain.pattern.name) is .Some(_) {
         working.clone()
     } else {
-        add_pattern_text(working, e.pattern)?
+        add_pattern_text(working, plain.pattern)?
     }
-    merge_clips(with_pat, after, e.clips)?
+    merge_clips(with_pat, after, plain.clips)?
 }
 
 /// Human-readable take note for a MIDI recording.

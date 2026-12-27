@@ -273,3 +273,29 @@ test "an extended change counts as live until the extension is, part by part" {
     back_to_earlier(mut marks[0])
     assert marks[0].take == 1 && marks[0].offered_take == .Some(3) && marks[0].earlier.is_empty()
 }
+
+test "parse_position and validate_song guard against u64 overflow and canonicalize duplicate note positions" {
+    let t = Timing { tempo: 120.0, beats_per_bar: 4 }
+    let overflow_pos = try {
+        let _ = t.parse_position("9999999999999999999.1.1")?
+        false
+    } catch { SongError { .. } => true }
+    assert overflow_pos
+
+    let huge_times = with("\"times\": 4", "\"times\": 10000000000000000000")
+    assert first_message(huge_times).contains("times")
+
+    let huge_bar = with("\"bar\": 2", "\"bar\": 18446744073709551615")
+    assert first_message(huge_bar).contains("bar")
+
+    let dup_canon = with("\"at\": \"1.3.1\"", "\"at\": \"1\"")
+    assert first_message(dup_canon).contains("two \"kick\" notes start")
+    let dup_canon2 = with("\"at\": \"1.3.1\"", "\"at\": \"1.1\"")
+    assert first_message(dup_canon2).contains("two \"kick\" notes start")
+}
+
+test "jsontext handles tabs after scalars and blank input" {
+    let lines = json_lines("{\"a\": 1\t, \"b\": 2}")
+    assert lines.lookup("a") == .Some(1) && lines.lookup("b") == .Some(1)
+    assert pretty_json("   \n\t ") == "\n"
+}

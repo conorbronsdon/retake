@@ -118,3 +118,93 @@ test "apply_track adds and deletes tracks with patterns and clips, refuses delet
     let undo_del = TrackEdit { add: true, lane: lane_copy(del.lane), index: 1, restore: .Some(deleted.old.clone()) }
     assert apply_track(deleted.text, undo_del)?.text == text
 }
+
+test "track undo and merge preserve concurrent edits and never write dangling clip references" {
+    let text = two_lanes(LINES)
+    let del = TrackEdit {
+        add: false,
+        lane: Lane { id: "bass", name: "Bass", sounds: ["sub"] },
+        index: 1,
+    }
+    let deleted = apply_track(text, del)?
+    // Concurrent edit changes tempo and drums clip in the working file.
+    let edited = deleted.text.replace("\"tempo\": 120", "\"tempo\": 128")
+    let undo_del = TrackEdit {
+        add: true,
+        lane: lane_copy(del.lane),
+        index: 1,
+        clips: [ClipPlace { pattern: "b", bar: 1, skip: 0, bars: 2 }, ClipPlace { pattern: "b", bar: 3, skip: 0, bars: 2 }],
+        restore: .Some(deleted.old.clone()),
+    }
+    // apply_track must NOT return verbatim restore when tempo changed; it must extract pattern "b" and keep tempo 128.
+    let applied_text = apply_track(edited, undo_del)?.text
+    let s1 = parse_song("song.json", applied_text)?.song
+    assert s1.tempo == 128.0 && s1.lane_index("bass").is_some() && s1.pattern_index("b").is_some() && s1.arrangement.len() == 3
+
+    // merge_track with restore also keeps tempo 128 and restores pattern "b".
+    let merged_text = merge_track(edited, undo_del)?
+    let s2 = parse_song("song.json", merged_text)?.song
+    assert s2.tempo == 128.0 && s2.lane_index("bass").is_some() && s2.pattern_index("b").is_some() && s2.arrangement.len() == 3
+
+    // merge_track_from extracts missing patterns from `after` when restore is absent.
+    let no_restore = TrackEdit {
+        add: true,
+        lane: lane_copy(del.lane),
+        index: 1,
+        clips: [ClipPlace { pattern: "b", bar: 1, skip: 0, bars: 2 }],
+        restore: .None,
+    }
+    let from_after = merge_track_from(edited, applied_text, no_restore)?
+    let s3 = parse_song("song.json", from_after)?.song
+    assert s3.tempo == 128.0 && s3.pattern_index("b").is_some() && s3.arrangement.len() == 2
+
+    // Without patterns, restore, or after, merge_track refuses to corrupt working song.json.
+    let dangling = merge_track(edited, no_restore)?
+    assert dangling == edited
+
+    // Undo add with restore also preserves unrelated edits on other lanes/tempo.
+    let add = TrackEdit {
+        add: true,
+        lane: Lane { id: "synth_bass", name: "Synth Bass", sounds: ["rt_moog_bass"] },
+        index: 2,
+    }
+    let added = apply_track(text, add)?
+    let added_edited = added.text.replace("\"tempo\": 120", "\"tempo\": 132")
+    let undo_add = TrackEdit { add: false, lane: lane_copy(add.lane), index: 2, restore: .Some(added.old.clone()) }
+    let s4 = parse_song("song.json", apply_track(added_edited, undo_add)?.text)?.song
+    assert s4.tempo == 132.0 && s4.lane_index("synth_bass").is_none()
+}
+
+test "apply_record undo and merge_record never wipe unrelated edits via restore" {
+    let text = two_lanes(LINES)
+    let pat = Pattern {
+        name: "bass rec 1",
+        lane: "bass",
+        bars: 2,
+        swing: .None,
+        notes: [Note { at: "1.1.1", len: 4.0, sound: .None, pitch: .Some("F2"), level: .None, from: .None, vowel: .None, shift: .None }],
+        controllers: [],
+    }
+    let rec = RecordEdit {
+        pattern: pattern_copy(pat),
+        clips: ClipEdit {
+            removed: [ClipPlace { pattern: "b", bar: 3, skip: 0, bars: 2 }],
+            added: [ClipPlace { pattern: "bass rec 1", bar: 3, skip: 0, bars: 2 }],
+        },
+    }
+    let applied = apply_record(text, rec)?
+    let edited = applied.text.replace("\"tempo\": 120", "\"tempo\": 135")
+    let undo_edit = RecordEdit {
+        pattern: pat,
+        clips: ClipEdit {
+            removed: [ClipPlace { pattern: "bass rec 1", bar: 3, skip: 0, bars: 2 }],
+            added: [ClipPlace { pattern: "b", bar: 3, skip: 0, bars: 2 }],
+        },
+        undo: true,
+        restore: .Some(applied.old.clone()),
+    }
+    let s1 = parse_song("song.json", apply_record(edited, undo_edit)?.text)?.song
+    assert s1.tempo == 135.0 && s1.pattern_index("bass rec 1").is_none()
+    let s2 = parse_song("song.json", merge_record(edited, text, undo_edit)?)?.song
+    assert s2.tempo == 135.0 && s2.pattern_index("bass rec 1").is_none()
+}

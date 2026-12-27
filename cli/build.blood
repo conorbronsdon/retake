@@ -181,6 +181,10 @@ pub fn run_render(built: Built, song: str, out: str) needs { std.sys.Fs, std.sys
     }
 }
 
+pub fn strip_snapshot_suffix(name: str) -> str {
+    if name.ends_with(".snapshot") { name[0..name.len() - 9].clone() } else { name.clone() }
+}
+
 /// Makes cache/<n> from what take n holds, if it is not there.
 pub fn ensure_cache(root: str, song: str, n: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { Stop } {
     let cache = retake.song.cache_dir(song, n)
@@ -198,7 +202,7 @@ pub fn ensure_cache(root: str, song: str, n: u64) needs { std.sys.Fs, std.sys.Pr
         }
     } catch { e => { fail stop("take ${n} has no instruments (${e.kind})") } }
     for name in kept {
-        write(std.path.join(copy, "instruments/${name.replace(".snapshot", "")}"), read(std.path.join(folder, name))?)?
+        write(std.path.join(copy, "instruments/${strip_snapshot_suffix(name)}"), read(std.path.join(folder, name))?)?
     }
     run_render(build_song(root, copy)?, copy, cache)?
 }

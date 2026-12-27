@@ -23,6 +23,10 @@ pub fn Timing.parse_position(t: Timing, text: str) -> Beats fails { SongError } 
         fail problem("position", "", "there is no beat ${n[1]} in a bar of ${t.beats_per_bar} beats (\"${text}\")")
     }
     if n[2] > 4 { fail problem("position", "", "a beat has 4 sixteenths, not ${n[2]} (\"${text}\")") }
+    let max_u64: u64 = 18446744073709551615
+    if n[0] - 1 > (max_u64 - (n[1] - 1)) / t.beats_per_bar {
+        fail problem("position", "", "position is too large (\"${text}\")")
+    }
     Beats { beats: ((n[0] - 1) * t.beats_per_bar + n[1] - 1).to_f64() + (n[2] - 1).to_f64() / 4.0 }
 }
 
