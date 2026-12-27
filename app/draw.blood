@@ -363,15 +363,16 @@ priv fn curve_list(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, lane:
                 v.tris(tris.view_of())
             }
             if k < params {
+                // The handler belongs to the plot, so x = 0 is its left edge, not that of the names.
                 v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
                     match e.kind {
                         // A drag keeps going when the pointer leaves the row.
-                        .Move => .Send(Msg.CurveMove { lane, param: k, x: std.f32.max(e.x - 201.0, 0.0), y: e.y }),
+                        .Move => .Send(Msg.CurveMove { lane, param: k, x: std.f32.max(e.x, 0.0), y: e.y }),
                         .Leave => .Send(Msg.CurveLeave),
-                        .Down { button: _, clicks: _ } => if e.x >= 201.0 { .Send(Msg.CurveDown { lane, param: k, x: e.x - 201.0, y: e.y }) } else { .Pass },
-                        .Up { button: _ } | .Cancel => .Send(Msg.CurveUp { x: e.x - 201.0 }),
+                        .Down { button: _, clicks: _ } => .Send(Msg.CurveDown { lane, param: k, x: e.x, y: e.y }),
+                        .Up { button: _ } | .Cancel => .Send(Msg.CurveUp { x: e.x }),
                         .Wheel { dx, dy, precise: _ } => if e.mods.ctrl || e.mods.opt || e.mods.cmd {
-                            .Send(Msg.Zoom { factor: std.f32.exp(dy * 0.01), frac: (e.x - 201.0) / plot_w })
+                            .Send(Msg.Zoom { factor: std.f32.exp(dy * 0.01), frac: e.x / plot_w })
                         } else {
                             .Send(Msg.Pan { frac: dx / plot_w })
                         },

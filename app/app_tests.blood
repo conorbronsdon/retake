@@ -1226,3 +1226,29 @@ test "tracks, selection and curves agree in the first frame after a lane opens" 
         update(mut s, Msg.OpenLane { lane: 0 })
     }
 }
+
+test "a drag on a curve selects exactly what is under the pointer" {
+    let s = curved()
+    s.win_w = 1440.0
+    s.win_h = 900.0
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    update(mut s, Msg.OpenLane { lane: 0 })
+    step(mut w, mut sh, s)
+    let lay = layout_of(s)
+    let .Some(row) = curve_top(s, 0, 0) else { assert false; return }
+    // On the screen: below the top bar, and right of the names.
+    let y = 48.0 + row
+    let span = shown_span(s)
+    for (from, to) in [(40.0f32, 120.0f32), (300.0f32, 420.0f32)] {
+        w.input_with(mut s, ui.Input.Down { x: lay.time_x + from, y: y + 10.0 }, draw, on)
+        w.input_with(mut s, ui.Input.Move { x: lay.time_x + to, y: y + 30.0 }, draw, on)
+        w.input_with(mut s, ui.Input.Up { x: lay.time_x + to, y: y + 30.0 }, draw, on)
+        let .Some(sel) = s.select else { assert false; return }
+        assert (span.x(sel.start, lay.time_w) - from).abs() < 0.5 && (span.x(sel.end, lay.time_w) - to).abs() < 0.5
+        assert sel.param.is_some()
+        s.select = .None
+        step(mut w, mut sh, s)
+    }
+}
