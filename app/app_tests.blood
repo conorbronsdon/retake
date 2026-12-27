@@ -1252,3 +1252,39 @@ test "a drag on a curve selects exactly what is under the pointer" {
         step(mut w, mut sh, s)
     }
 }
+
+test "a box on a curve becomes a mark of that parameter, with M and with the Mark button" {
+    for button in [false, true] {
+        let s = curved()
+        s.win_w = 1440.0
+        s.win_h = 900.0
+        let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+        w.prefer(ui.MotionPref.Instant)
+        let sh = ui.FakeShell {}
+        update(mut s, Msg.OpenLane { lane: 0 })
+        step(mut w, mut sh, s)
+        let lay = layout_of(s)
+        let .Some(row) = curve_top(s, 0, 1) else { assert false; return }
+        let y = 48.0 + row
+        w.input_with(mut s, ui.Input.Down { x: lay.time_x + 100.0, y: y + 10.0 }, draw, on)
+        w.input_with(mut s, ui.Input.Move { x: lay.time_x + 260.0, y: y + 30.0 }, draw, on)
+        w.input_with(mut s, ui.Input.Up { x: lay.time_x + 260.0, y: y + 30.0 }, draw, on)
+        step(mut w, mut sh, s)
+        if button {
+            let .Some(r) = w.rect_of(mark_button_id()) else { assert false; return }
+            w.input_with(mut s, ui.Input.Down { x: r.x + 20.0, y: r.y + 12.0 }, draw, on)
+            w.input_with(mut s, ui.Input.Up { x: r.x + 20.0, y: r.y + 12.0 }, draw, on)
+        } else {
+            update(mut s, Msg.MarkDown)
+            update(mut s, Msg.MarkUp { held_ns: 80000000 })
+        }
+        let .Some(f) = s.field else { assert false; return }
+        let .Some(r) = f.sel.param else { assert false; return }
+        assert r.param == 1 && f.sel.lane == .Some(0)
+        let sent = false
+        for a in s.out {
+            if a is .Io { cmd } && cmd is .NewMark { ticket: _, start: _, end: _, lanes: _, param } && param is .Some(q) { sent = q.name == "level" }
+        }
+        assert sent
+    }
+}
