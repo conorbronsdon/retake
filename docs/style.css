@@ -40,7 +40,7 @@ nav a:hover { text-decoration: underline; }
 
 /* ---- hero: the page is the mark ---- */
 .hero { padding: clamp(2rem, 5vw, 4.5rem) var(--pad) 0; background: linear-gradient(var(--orange) calc(100% - 14vw), var(--ink) calc(100% - 14vw)); }
-h1 { font-size: clamp(2.1rem, 7.6vw, 8rem); }
+h1 { font-size: clamp(2.1rem, 6.4vw, 7rem); }
 #heromark { margin-top: .13em; }
 #heromark > .badge { font-size: clamp(1.1rem, 2.7vw, 2.5rem); }
 #heromark::before { content: ""; position: absolute; inset: -.055em auto auto 0; height: .055em; width: 30%; background: var(--orange); opacity: 0; }
