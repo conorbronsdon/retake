@@ -46,7 +46,7 @@ h1 { font-size: clamp(2.1rem, 6.4vw, 7rem); }
 #heromark::before { content: ""; position: absolute; inset: -.055em auto auto 0; height: .055em; width: 30%; background: var(--orange); opacity: 0; }
 #heromark.working::before { opacity: 1; animation: run 1.8s linear infinite; }
 @keyframes run { from { transform: translateX(0); } to { transform: translateX(233%); } }
-.pitch { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: clamp(1.5rem, 5vw, 5rem); align-items: start; margin: clamp(2rem, 4.5vw, 4rem) 0 clamp(2.5rem, 5vw, 4.5rem); }
+.pitch { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: clamp(1.5rem, 4vw, 4rem); align-items: start; margin: clamp(1.6rem, 3vw, 2.8rem) 0 clamp(2.5rem, 5vw, 4.5rem); }
 .pitch > p { font-size: clamp(1.2rem, 1.75vw, 1.6rem); line-height: 1.38; max-width: 34ch; text-wrap: pretty; }
 .ways { display: inline-flex; gap: 2px; padding: 3px; border-radius: 10px; background: color-mix(in srgb, var(--ink) 14%, transparent); }
 .ways button { white-space: nowrap; padding: .4rem .9rem; border-radius: 8px; font-weight: 600; font-size: 1rem; }
@@ -83,6 +83,15 @@ figcaption code { color: var(--text); font-size: .9em; }
 .hint em { font-style: normal; }
 
 /* ---- hear ---- */
+/* ---- the instruments ---- */
+.rack { background: var(--ink); color: var(--text); padding: clamp(5rem, 11vw, 10rem) var(--pad) 0; }
+.rack ul { list-style: none; padding: 0; border-bottom: 1px solid var(--line); }
+.rack li { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 5fr) minmax(0, 3fr); gap: .3rem clamp(1.2rem, 3vw, 3rem); align-items: baseline; padding: 1.05rem 0; border-top: 1px solid var(--line); }
+.rack h3 { font: 400 clamp(1.3rem, 2.1vw, 1.9rem)/1.1 "Special Gothic Expanded", "Arial Black", sans-serif; letter-spacing: -.02em; }
+.rack h3 a { text-decoration: none; } .rack h3 a:hover { color: var(--orange); }
+.rack li p { color: var(--muted); } .rack .presets { font-size: .85rem; color: var(--text); overflow-wrap: anywhere; }
+.rack .presets code { margin-right: .8em; }
+
 .hear { background: var(--ink); color: var(--text); padding: clamp(5rem, 11vw, 10rem) var(--pad) clamp(4rem, 8vw, 7rem); }
 .story { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 4fr); gap: 1.5rem clamp(2rem, 6vw, 6rem); align-items: end; margin-bottom: clamp(2rem, 4vw, 3.5rem); }
 .story p { max-width: 42ch; color: var(--muted); line-height: 1.55; }
@@ -218,7 +227,7 @@ dd { max-width: 44ch; } dd code { font-size: .88em; }
 footer { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 1rem; padding: 2rem var(--pad) 2.5rem; }
 
 @media (max-width: 860px) {
-  .pitch, .story, .both, dl { grid-template-columns: minmax(0, 1fr); }
+  .pitch, .story, .both, dl, .rack li { grid-template-columns: minmax(0, 1fr); }
   .steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .yours ul { gap: 5px; }
   .yours .voice, .yours .snare { grid-column: 1 / 12; } .yours .chords, .yours .bass { grid-column: 2 / 13; } .yours .kick { grid-column: 1 / 11; }
@@ -228,11 +237,11 @@ footer { display: flex; flex-wrap: wrap; justify-content: space-between; align-i
   .source { grid-template-columns: minmax(0, 1fr); } .source pre { font-size: .76rem; height: auto; } .source .list { height: 11rem; }
   .hero { overflow: hidden; background: linear-gradient(var(--orange) calc(100% - 38vw), var(--ink) calc(100% - 38vw)); }
 }
-@media (max-width: 520px) { .watch { font-size: .95rem; padding: .55rem 1rem .55rem .75rem; right: .8rem; bottom: .8rem; } .daw { --names: 4.2rem; } .lname { padding: 0 .3rem 0 .6rem; font-size: .85rem; } .lname u, .lname em, .top .export { display: none; } .lanes { height: 22rem; } .zoom .voice .notes i { padding-left: .3em; } .ask { left: 4%; width: 92%; } .steps span { display: none; } .steps li { padding-left: 2.05rem; } .steps li::before { top: 0; } .steps b { font-size: min(.93rem, 3.7vw); line-height: 1.7rem; white-space: nowrap; letter-spacing: -.01em; } .listen { gap: .6rem; } .listen button { padding: .55rem .9rem; } .steps { grid-template-columns: auto auto; justify-content: space-between; gap: .6rem .5rem; } .nb { white-space: normal; } .line { flex-direction: column; } .copy { padding: .8rem; } nav a[href="#hear"] { display: none; } }
+@media (max-width: 520px) { .pitch .ways button { padding: .4rem .7rem; font-size: .95rem; } .watch { font-size: .95rem; padding: .55rem 1rem .55rem .75rem; right: .8rem; bottom: .8rem; } .daw { --names: 4.2rem; } .lname { padding: 0 .3rem 0 .6rem; font-size: .85rem; } .lname u, .lname em, .top .export { display: none; } .lanes { height: 22rem; } .zoom .voice .notes i { padding-left: .3em; } .ask { left: 4%; width: 92%; } .steps span { display: none; } .steps li { padding-left: 2.05rem; } .steps li::before { top: 0; } .steps b { font-size: min(.93rem, 3.7vw); line-height: 1.7rem; white-space: nowrap; letter-spacing: -.01em; } .listen { gap: .6rem; } .listen button { padding: .55rem .9rem; } .steps { grid-template-columns: auto auto; justify-content: space-between; gap: .6rem .5rem; } .nb { white-space: normal; } .line { flex-direction: column; } .copy { padding: .8rem; } nav a[href="#hear"], nav a[href="#instruments"] { display: none; } }
 
 @media (prefers-reduced-motion: no-preference) {
   h1, .pitch > *, .film { animation: rise .9s var(--ease) backwards; }
-  .pitch > p { animation-delay: .08s; } .pitch > .get { animation-delay: .14s; } .film { animation-delay: .22s; }
+  .pitch > .get { animation-delay: .08s; } .pitch > p { animation-delay: .14s; } .film { animation-delay: .22s; }
   @keyframes rise { from { opacity: 0; transform: translateY(28px); } }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } *, *::before { animation: none !important; transition: none !important; } }

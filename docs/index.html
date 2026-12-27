@@ -22,6 +22,7 @@
   <a class="logo" href="#top" aria-label="Retake">re<span class="mark"><b class="badge">✓</b>take</span></a>
   <nav>
     <a href="#code">The code</a>
+    <a href="#instruments">Instruments</a>
     <a href="#hear">Hear it</a>
     <a href="#install">Install</a>
     <a href="https://github.com/nodetool-ai/retake">GitHub</a>
@@ -32,16 +33,16 @@
 <section class="hero">
   <h1>Code-first music studio written <span class="mark" id="heromark"><b class="badge" aria-hidden="true">✓</b>in&nbsp;Blood.</span></h1>
   <div class="pitch">
-    <p>Your agent writes every song as a program. The notes, the instruments, even the singing voice: all code, no samples. You listen and mark what to change. The agent rewrites the code, and the new take plays while the song runs.</p>
     <div class="get" data-copybox>
       <div class="ways" role="group" aria-label="How to install">
-        <button type="button" aria-pressed="true" data-way="agent">Tell your agent</button>
-        <button type="button" aria-pressed="false" data-way="shell">Terminal</button>
+        <button type="button" aria-pressed="true" data-way="shell">Terminal</button>
+        <button type="button" aria-pressed="false" data-way="agent">Tell your agent</button>
         <button type="button" aria-pressed="false" data-way="power">PowerShell</button>
       </div>
-      <div class="line"><code>Install Retake from <span class="nb">https://github.com/nodetool-ai/retake</span> and open it.</code><button type="button" class="copy">Copy</button></div>
-      <p class="fine">For macOS and Linux. Windows is experimental.</p>
+      <div class="line"><code>curl -fsSL <span class="nb">https://nodetool-ai.github.io/retake/install.sh</span> | sh</code><button type="button" class="copy">Copy</button></div>
+      <p class="fine">For macOS and Linux. Windows is experimental. After the install, say “open Retake” to your agent.</p>
     </div>
+    <p>Your agent writes every song as a program. The notes, the instruments, even the singing voice: all code, no samples. You listen and mark what to change. The agent rewrites the code, and the new take plays while the song runs.</p>
   </div>
   <div class="film" id="film">
     <a href="video/launch.mp4" aria-label="Play the launch video, 35 seconds, with sound and fast cuts">
@@ -114,6 +115,24 @@ pub fn clear(t: Trigger) -&gt; Sound {
     </div>
   </div>
   <p class="status" id="codestatus" role="status"></p>
+</section>
+
+<section class="rack" id="instruments">
+  <div class="story">
+    <h2>Nine instruments. All&nbsp;source.</h2>
+    <p>They come with Retake, with more than 80 presets. <em>Your agent can play them, read them and change them.</em> Or it writes a new one for your song.</p>
+  </div>
+  <ul>
+    <li><h3><a href="https://github.com/nodetool-ai/retake/blob/main/instruments/moogx.blood">MOOGX D</a></h3><p>After the Minimoog Model D: three oscillators into a transistor ladder filter.</p><p class="presets"><code>lucky_man_lead</code> <code>acid_ladder</code></p></li>
+    <li><h3><a href="https://github.com/nodetool-ai/retake/blob/main/instruments/prophetx.blood">PROPHET-X 5</a></h3><p>After the Prophet-5: hard sync, poly-mod and both filter revisions.</p><p class="presets"><code>prophet_brass_78</code> <code>sync_lead</code></p></li>
+    <li><h3><a href="https://github.com/nodetool-ai/retake/blob/main/instruments/junox.blood">JUNO-X 60</a></h3><p>After the Juno-60: one oscillator per voice and the wide stereo chorus.</p><p class="presets"><code>warm_strings</code> <code>synthwave_pluck</code></p></li>
+    <li><h3><a href="https://github.com/nodetool-ai/retake/blob/main/instruments/dxxx.blood">DXXX</a></h3><p>After the DX7: six FM operators and all 32 algorithms.</p><p class="presets"><code>epiano1</code> <code>tubular_bells</code></p></li>
+    <li><h3><a href="https://github.com/nodetool-ai/retake/blob/main/instruments/hammondx.blood">HammondX B-3</a></h3><p>After the Hammond B-3: 91 tonewheels, nine drawbars and a rotary speaker.</p><p class="presets"><code>gospel_shout</code> <code>green_onions</code></p></li>
+    <li><h3><a href="https://github.com/nodetool-ai/retake/blob/main/instruments/fablesynth.blood">FableSynth WT-1</a></h3><p>Two morphing wavetable oscillators with ten warp modes.</p><p class="presets"><code>reese_bass</code> <code>hyper_saw</code></p></li>
+    <li><h3><a href="https://github.com/nodetool-ai/retake/blob/main/instruments/choirx.blood">CHOIRX</a></h3><p>A solo singer or a full choir, from a model of the throat and mouth.</p><p class="presets"><code>cathedral_satb_aah</code> <code>gregorian_basses</code></p></li>
+    <li><h3><a href="https://github.com/nodetool-ai/retake/blob/main/instruments/grainy.blood">STRATA</a></h3><p>Clouds of tiny grains, cut from textures that the code computes.</p><p class="presets"><code>nordic_horizon</code> <code>felt_nocturne</code></p></li>
+    <li><h3><a href="https://github.com/nodetool-ai/retake/blob/main/instruments/drumx.blood">DRUMX</a></h3><p>Kick, snare, clap, toms, hats and cymbals, modeled as skins and metal plates.</p><p class="presets"><code>kick_punchy_808</code> <code>snare_maple</code></p></li>
+  </ul>
 </section>
 
 <section class="hear" id="hear">

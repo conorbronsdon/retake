@@ -2,6 +2,10 @@
 
 [![Watch the launch video: this song compiles](docs/img/launch-play.jpg)](https://nodetool.ai/retake/#film)
 
+```sh
+curl -fsSL https://nodetool-ai.github.io/retake/install.sh | sh
+```
+
 Code-first music studio written in [Blood](https://blood-lang.org), for macOS and Linux (Windows is experimental). Your agent writes every song as a program. The notes, the instruments and even the singing voice are code, with no samples. You listen and mark a moment, your coding agent changes the code behind it, and you hear the change while the song plays. `B` plays the version from before, `X` takes the change back.
 
 [Watch the launch video (35 s)](https://nodetool.ai/retake/#film) · [Hear a real mark, before and after](https://nodetool.ai/retake/#hear)
@@ -41,6 +45,22 @@ build/retake open songs/how-low-60s
 ```
 
 On Linux and Windows, use `Ctrl` where this page says `Cmd`. To zoom, hold `Ctrl` and turn the wheel, or pinch.
+
+## Instruments
+
+Nine instruments come with Retake, with more than 80 presets. All of them are Blood source: no plugins and no recordings. Your agent can play them, read them and change them, or write a new one for your song.
+
+| Instrument | Sound |
+|---|---|
+| [MOOGX D](instruments/moogx.blood) | After the Minimoog Model D: three oscillators into a transistor ladder filter. |
+| [PROPHET-X 5](instruments/prophetx.blood) | After the Prophet-5: hard sync, poly-mod and both filter revisions. |
+| [JUNO-X 60](instruments/junox.blood) | After the Juno-60: one oscillator per voice and the wide stereo chorus. |
+| [DXXX](instruments/dxxx.blood) | After the DX7: six FM operators and all 32 algorithms. |
+| [HammondX B-3](instruments/hammondx.blood) | After the Hammond B-3: 91 tonewheels, nine drawbars and a rotary speaker. |
+| [FableSynth WT-1](instruments/fablesynth.blood) | Two morphing wavetable oscillators with ten warp modes. |
+| [CHOIRX](instruments/choirx.blood) | A solo singer or a full choir, from a model of the throat and mouth. |
+| [STRATA](instruments/grainy.blood) | Clouds of tiny grains, cut from textures that the code computes. |
+| [DRUMX](instruments/drumx.blood) | Kick, snare, clap, toms, hats and cymbals, modeled as skins and metal plates. |
 
 ## Mark a moment
 
