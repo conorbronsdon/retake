@@ -6,7 +6,7 @@ window, and playback in real time.
 
 The window stays in the background, and the sound goes to nothing on Linux and Windows.
 """
-import os, shutil, subprocess, sys, time
+import os, shutil, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXE = ".exe" if os.name == "nt" else ""
@@ -22,12 +22,19 @@ def check(cond, what):
 
 
 def run(command, env, seconds):
-    """Like subprocess.run, but a program that hangs still shows what it printed."""
-    try:
-        return subprocess.run(command, env=env, capture_output=True, text=True, timeout=seconds)
-    except subprocess.TimeoutExpired as e:
-        words = [x.decode(errors="replace") if isinstance(x, bytes) else x or "" for x in (e.stdout, e.stderr)]
-        sys.exit(f"FAIL no end after {seconds} s: {os.path.basename(command[0])}\n" + "\n".join(words)[-4000:])
+    """Runs a program to its end. The output goes to a file: a helper process that lives longer
+    than the program would keep a pipe open. A program that hangs still shows what it printed."""
+    with tempfile.TemporaryFile("w+", errors="replace") as log:
+        p = subprocess.Popen(command, env=env, stdout=log, stderr=log)
+        try:
+            p.wait(seconds)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+            log.seek(0)
+            sys.exit(f"FAIL no end after {seconds} s: {os.path.basename(command[0])}\n" + log.read()[-4000:])
+        log.seek(0)
+        return p.returncode, log.read()
 
 
 def main():
@@ -56,20 +63,19 @@ def main():
 
     shots = os.path.join(out, "shots")
     os.makedirs(shots, exist_ok=True)
-    done = run([APP, SONG, "--size", "1440x900", "--shot", shots], env, 240)
-    print(done.stdout[-600:], done.stderr[-2000:])
-    check(done.returncode == 0 and "shot false" not in done.stdout + done.stderr, "every picture was made")
+    code, text = run([APP, SONG, "--size", "1440x900", "--shot", shots], env, 240)
+    print(text[-2000:])
+    check(code == 0 and "shot false" not in text, "every picture was made")
     if os.name == "nt":
         # The UI library loses every triangle over this number.
-        most = max(int(x.split()[1]) for x in done.stdout.splitlines() if x.startswith("triangles "))
+        most = max(int(x.split()[1]) for x in text.splitlines() if x.startswith("triangles "))
         check(most <= 4096, f"no picture needs more than 4096 triangles ({most})")
     size = os.path.getsize(os.path.join(shots, "default.png"))
     check(size > 60000, f"the picture has content ({size} bytes)")
 
-    done = run([APP, SONG, "--probe", "6", "--trace", "--probe-shot", os.path.join(out, "playing.png")], env, 60)
-    text = done.stdout + done.stderr
+    code, text = run([APP, SONG, "--probe", "6", "--trace", "--probe-shot", os.path.join(out, "playing.png")], env, 60)
     print(text)
-    check(done.returncode == 0, "the probe ended")
+    check(code == 0, "the probe ended")
     if "no sound device" in text:
         check(sys.platform == "darwin", "a Mac without a sound device still opens")
     else:
