@@ -9,7 +9,7 @@ priv fn io_error(path: str, e: std.sys.IoError) -> SongError {
 /// Parent folders are made as needed.
 pub fn atomic_write(path: str, bytes: [u8]) needs { std.sys.Fs } fails { SongError } {
     try {
-        let dir = std.path.parent(path) ?? ""
+        let dir = parent_folder(path, std.path.host_flavor())
         if !dir.is_empty() { std.sys.Fs.make_dir_all(dir)? }
         std.sys.Fs.write(path, bytes.to_vec())?
     } catch { e => { fail io_error(path, e) } }
@@ -17,6 +17,11 @@ pub fn atomic_write(path: str, bytes: [u8]) needs { std.sys.Fs } fails { SongErr
 
 pub fn atomic_write_text(path: str, text: str) needs { std.sys.Fs } fails { SongError } {
     atomic_write(path, std.bytes.of_str(text))?
+}
+
+/// The folder that holds `path`, or "" for a bare name.
+pub fn parent_folder(path: str, flavor: std.path.PathFlavor) -> str {
+    if std.path.parent_view_in(flavor, path) is .Some(dir) { dir.to_owned() } else { "" }
 }
 
 /// The file name of a program: Windows needs `.exe`.

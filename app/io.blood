@@ -639,7 +639,7 @@ priv struct HandResult { upto: u64, error: str }
 /// The `retake` program that stands next to this one.
 priv fn retake_program() -> str needs { std.sys.Fs, std.sys.Process } {
     let me = try { std.sys.Process.self_path()? } catch { _ => "" }
-    std.path.join(std.path.parent(me) ?? "", retake.song.program_name("retake"))
+    std.path.join(retake.song.parent_folder(me, std.path.host_flavor()), retake.song.program_name("retake"))
 }
 
 priv fn run_hand(dir: str, file: retake.song.HandFile) -> str needs { std.sys.Fs, std.sys.Process } {

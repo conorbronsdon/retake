@@ -1,10 +1,16 @@
 namespace retake.cli
 
+/// <root>/build/retake -> <root>
+pub fn root_of(program: str, flavor: std.path.PathFlavor) -> str {
+    retake.song.parent_folder(retake.song.parent_folder(program, flavor), flavor)
+}
+
 /// The Retake folder: the binary is <root>/build/retake.
 pub fn tool_root() -> str needs { std.sys.Fs, std.sys.Process } fails { Stop } {
     let me = ""
     try { me = std.sys.Process.self_path()? } catch { _ => { fail stop("cannot find where retake is installed") } }
-    let root = std.path.parent(std.path.parent(me) ?? "") ?? ""
+    let root = root_of(me, std.path.host_flavor())
+    if root.is_empty() { fail stop("cannot find where retake is installed: ${line(me)}") }
     if !retake.song.file_exists(std.path.join(root, "engine/render.blood")) {
         fail stop("run retake from <retake folder>/build/retake (see SKILL.md, Build)")
     }

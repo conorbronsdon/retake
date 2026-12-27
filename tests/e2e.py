@@ -807,6 +807,8 @@ def main():
                 return name, None, time.time() - began, c.times
             except Exception:
                 return name, traceback.format_exc(), time.time() - began, c.times
+            finally:
+                shutil.rmtree(c.root, ignore_errors=True)  # a render is large
 
         with concurrent.futures.ThreadPoolExecutor(min(len(names), 2 * (os.cpu_count() or 2))) as pool:
             for name, error, took, times in pool.map(run, names):

@@ -49,3 +49,9 @@ test "a mark on a curve keeps only the notes whose curve goes through the box" {
     song.param = .Some(retake.song.MarkParam { name: "cutoff" })
     assert on_curve(song, events, curves).len() == 2
 }
+
+test "the Retake folder is found from the program on each system" {
+    assert root_of("/opt/retake/build/retake", .Posix) == "/opt/retake"
+    assert root_of("D:\\a\\retake\\build\\retake.exe", .Windows) == "D:\\a\\retake"
+    assert root_of("D:\\a\\retake\\build/retake.exe", .Windows) == "D:\\a\\retake"
+}
