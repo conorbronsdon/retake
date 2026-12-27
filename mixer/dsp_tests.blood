@@ -523,3 +523,72 @@ test "process_with_live routes live audio through lane fader, mute and master ch
     for i in 1500..2048u64 { tail_mute = std.f32.max(tail_mute, out_mute[i * 2].abs()) }
     assert tail_mute < 0.001
 }
+
+test "auto-pause triggers when looping with loop_end past end or pos past loop_end" {
+    let c = Controls.new()
+    c.apply(default_state(lane_ids().view_of()), lane_ids().view_of())
+    let m = Mixer.new(one_lane(sine(2048, 440.0, 0.2)))
+    // Case 1: loop_end > end (unreachable loop boundary).
+    c.set_loop(0, 4096)
+    c.play()
+    m.start_at(c, 1900)
+    let out: Vec<f32> = Vec.filled(512 * 2, 0.0f32)
+    process(mut m, c, mut out.items.slice_mut(0, out.len()))
+    assert !c.is_playing()
+
+    // Case 2: position sought past loop_end + crossfade window.
+    let c2 = Controls.new()
+    c2.apply(default_state(lane_ids().view_of()), lane_ids().view_of())
+    let m2 = Mixer.new(one_lane(sine(8192, 440.0, 0.2)))
+    c2.set_loop(0, 2000)
+    c2.play()
+    m2.start_at(c2, 8000)
+    process(mut m2, c2, mut out.items.slice_mut(0, out.len()))
+    assert !c2.is_playing()
+}
+
+test "process_with_live renders live audio when live_lane >= lanes and zeroes shrunk key slots" {
+    let ids: Vec<str> = ["pad", "key"]
+    let c = Controls.new()
+    c.apply(default_state(ids.view_of()), ids.view_of())
+    // Empty rendered LaneSet (lanes == 0), yet live_lane == 1 must still sound.
+    let m = Mixer.new(LaneSet.empty())
+    let live = sine(1024, 440.0, 0.25)
+    let out: Vec<f32> = Vec.filled(1024 * 2, 0.0f32)
+    process_with_live(mut m, c, .Some(1u64), live.view_of(), mut out.items.slice_mut(0, out.len()))
+    let pk: f32 = 0.0
+    for x in out { pk = std.f32.max(pk, x.abs()) }
+    assert pk > 0.1
+
+    // Shrinking lane count zeroes stale key slots so sidechain compressor stops ducking.
+    let c2 = Controls.new()
+    let s = default_state(ids.view_of())
+    s.set_by_hand("key", .Mute, 1.0)
+    s.set_by_hand("pad", .CompOn, 1.0)
+    s.set_by_hand("pad", .Threshold, -30.0)
+    s.set_by_hand("pad", .Ratio, 10.0)
+    s.set_by_hand("pad", .Attack, 0.5)
+    s.set_by_hand("pad", .Release, 50.0)
+    s.set_by_hand("pad", .Key, 2.0)
+    c2.apply(s, ids.view_of())
+    let two = LaneSet { frames: 16384, lanes: [sine(16384, 440.0, 0.25), sine(16384, 220.0, 0.9)], kicks: [], trim_db: 0.0 }
+    let m2 = Mixer.new(two)
+    c2.play()
+    m2.start_at(c2, 0)
+    let buf: Vec<f32> = Vec.filled(4096 * 2, 0.0f32)
+    process(mut m2, c2, mut buf.items.slice_mut(0, buf.len()))
+    let ducked_pk: f32 = 0.0
+    for i in 2048..4096u64 { ducked_pk = std.f32.max(ducked_pk, buf[i * 2].abs()) }
+    assert ducked_pk < 0.08
+    // Replace active slot 0 with a 1-lane set (lane 1 disappears).
+    let one = LaneSet { frames: 16384, lanes: [sine(16384, 440.0, 0.25)], kicks: [], trim_db: 0.0 }
+    let _old = m2.put_set(0u32, one)
+    // Check directly that slot 2 key buffer is cleared on the very next chunk.
+    let buf2: Vec<f32> = Vec.filled(8192 * 2, 0.0f32)
+    process(mut m2, c2, mut buf2.items.slice_mut(0, buf2.len()))
+    let key_base = 2 * CHUNK * 2
+    for i in 0..CHUNK * 2 { assert m2.keys[key_base + i] == 0.0 }
+    let recovered_pk: f32 = 0.0
+    for i in 6144..8192u64 { recovered_pk = std.f32.max(recovered_pk, buf2[i * 2].abs()) }
+    assert recovered_pk > 0.15
+}

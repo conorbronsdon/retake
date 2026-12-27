@@ -671,3 +671,143 @@ test "dsp manual: fablesynth wt1 non-integer high-register aliasing sweep with n
         assert spur < -48.0
     }
 }
+
+test "regression: grainy gaussian window edges, reverse wrap, drumx ride/snap, choirx preset vowel" {
+    // Grainy: Gaussian window + 100% reverse grains must stay finite, healthy, and smooth.
+    let gp = retake.instruments.grainy.Patch {
+        window_type: 1,
+        reverse_prob: 1.0,
+        position: 0.0,
+        pos_spray: 0.0,
+        scan_speed: 0.0,
+        grain_size_ms: 80.0,
+        density: 24.0,
+        harmonic_halo: 0.0,
+        sub_level: 0.0,
+        env_attack: 0.005,
+        env_release: 0.05,
+    }
+    let gs = retake.instruments.grainy.play(trig("g_rev", [261.63], 0.25, 1401), gp)
+    assert_healthy(gs, 0.003)
+
+    // Drumx: ride is distinct from crash (no 65 ms bloom swell) and snap drives attack transient.
+    let dt = trig("cym", [], 0.20, 1402)
+    let rp_lo = retake.instruments.drumx.VoicePatch { snap: 0.0, ..retake.instruments.drumx.ride_ping() }
+    let rp_hi = retake.instruments.drumx.VoicePatch { snap: 1.0, ..retake.instruments.drumx.ride_ping() }
+    let r_lo = retake.instruments.drumx.ride(dt, rp_lo)
+    let r_hi = retake.instruments.drumx.ride(dt, rp_hi)
+    let c_ref = retake.instruments.drumx.crash(dt, retake.instruments.drumx.ride_ping())
+    assert_healthy(r_lo, 0.001)
+    assert_healthy(r_hi, 0.002)
+    let atk_lo: f64 = 0.0
+    let atk_hi: f64 = 0.0
+    let diff_rc: f64 = 0.0
+    for i in 0..960u64 {
+        atk_lo += r_lo.samples[i * 2].to_f64() * r_lo.samples[i * 2].to_f64()
+        atk_hi += r_hi.samples[i * 2].to_f64() * r_hi.samples[i * 2].to_f64()
+        let d = r_hi.samples[i * 2].to_f64() - c_ref.samples[i * 2].to_f64()
+        diff_rc += d * d
+    }
+    assert atk_hi > atk_lo * 2.0
+    assert diff_rc > 0.01
+    // Also verify snare & clap stereo output stays healthy with independent filter states.
+    assert_healthy(retake.instruments.drumx.snare(dt, retake.instruments.drumx.snare_maple()), 0.005)
+    assert_healthy(retake.instruments.drumx.clap(dt, retake.instruments.drumx.clap_studio()), 0.003)
+
+    // Choirx: empty vowel preserves preset vowel (nordic_ooh != explicit "a").
+    let t_empty = retake.engine.Trigger {
+        sound: "choir", gate: 0.25, hz: [392.0], from_hz: 0.0, gain: 0.9, vowel: "", seed: 1403, beat: 0.5,
+    }
+    let t_ah = retake.engine.Trigger {
+        sound: "choir", gate: 0.25, hz: [392.0], from_hz: 0.0, gain: 0.9, vowel: "a", seed: 1403, beat: 0.5,
+    }
+    let c_empty = retake.instruments.choirx.play(t_empty, retake.instruments.choirx.nordic_ooh())
+    let c_ah = retake.instruments.choirx.play(t_ah, retake.instruments.choirx.nordic_ooh())
+    assert_healthy(c_empty, 0.003)
+    assert_healthy(c_ah, 0.003)
+    let vdiff: f64 = 0.0
+    for i in 0..c_empty.samples.len() {
+        let d = c_empty.samples[i].to_f64() - c_ah.samples[i].to_f64()
+        vdiff += d * d
+    }
+    assert vdiff > 0.5
+}
+
+test "regression: fablesynth gain silence/boost, DST_PITCH mip match, drive clamp/tone, wrap_phase, select_mip" {
+    let bank = retake.instruments.fablesynth.Bank.new()
+    // wrap_phase must stay strictly < 1.0 even for tiny negative values that round up.
+    let wp = wrap_phase(-1.0e-17)
+    assert wp >= 0.0 && wp < 1.0
+    assert wrap_phase(0.0) == 0.0
+
+    // select_mip guards against underflow when max_mips <= 1 or mip == 0.
+    let sm1 = retake.instruments.fablesynth.select_mip(0.1, 1)
+    assert sm1.0 == 0 && sm1.1 == 0 && sm1.2 == 0.0
+    let sm0 = retake.instruments.fablesynth.select_mip(0.0001, 11)
+    assert sm0.0 == 0 && sm0.1 == 0 && sm0.2 == 0.0
+
+    // t.gain == 0.0 renders exact silence; t.gain == 1.5 boosts above 1.0.
+    let p_quiet = retake.instruments.fablesynth.Patch {
+        osc_a: retake.instruments.fablesynth.OscPatch { table: 0, pos: 0.66, unison: 1, level: 0.6 },
+        filter1: retake.instruments.fablesynth.FilterPatch { on: false },
+        env1: retake.instruments.fablesynth.EnvPatch { a: 0.002, d: 0.05, s: 1.0, r: 0.05 },
+        output_gain: 0.25,
+    }
+    let t0 = retake.engine.Trigger { sound: "fs", gate: 0.08, hz: [220.0], from_hz: 0.0, gain: 0.0, vowel: "", seed: 1501, beat: 0.5 }
+    let t1 = retake.engine.Trigger { sound: "fs", gate: 0.08, hz: [220.0], from_hz: 0.0, gain: 1.0, vowel: "", seed: 1501, beat: 0.5 }
+    let t15 = retake.engine.Trigger { sound: "fs", gate: 0.08, hz: [220.0], from_hz: 0.0, gain: 1.5, vowel: "", seed: 1501, beat: 0.5 }
+    let s0 = retake.instruments.fablesynth.play_bank(t0, p_quiet, bank)
+    let s1 = retake.instruments.fablesynth.play_bank(t1, p_quiet, bank)
+    let s15 = retake.instruments.fablesynth.play_bank(t15, p_quiet, bank)
+    for x in s0.samples { assert x == 0.0 }
+    let pk1: f64 = 0.0
+    let pk15: f64 = 0.0
+    for x in s1.samples { pk1 = std.f64.max(pk1, x.to_f64().abs()) }
+    for x in s15.samples { pk15 = std.f64.max(pk15, x.to_f64().abs()) }
+    assert pk15 > pk1 * 1.4
+
+    // Downward DST_PITCH modulation: play() matches play_bank() bit-identically (no missing lower mip).
+    let p_pitch = retake.instruments.fablesynth.Patch {
+        osc_a: retake.instruments.fablesynth.OscPatch { table: 0, pos: 0.66, unison: 1, level: 0.7 },
+        filter1: retake.instruments.fablesynth.FilterPatch { on: false },
+        env1: retake.instruments.fablesynth.EnvPatch { a: 0.002, d: 0.1, s: 1.0, r: 0.05 },
+        env2: retake.instruments.fablesynth.EnvPatch { a: 0.001, d: 0.05, s: 1.0, r: 0.05 },
+        mod1: retake.instruments.fablesynth.ModRoute {
+            src: retake.instruments.fablesynth.SRC_MOD_ENV,
+            dst: retake.instruments.fablesynth.DST_PITCH,
+            amt: -2.0,
+        },
+        sub_on: true, sub_shape: 1, sub_level: 0.3,
+    }
+    let tp = trig("fs_pitch", [1760.0], 0.10, 1502)
+    assert_bit_identical(
+        retake.instruments.fablesynth.play(tp, p_pitch),
+        retake.instruments.fablesynth.play_bank(tp, p_pitch, bank),
+    )
+
+    // Negative fx_drive_amt stays finite; positive fx_drive_tone brightens output.
+    let p_neg = retake.instruments.fablesynth.Patch {
+        fx_drive_on: true, fx_drive_amt: -1.0, fx_drive_mix: 1.0, fx_drive_tone: 0.0,
+        ..p_quiet
+    }
+    assert_healthy(retake.instruments.fablesynth.play_bank(t1, p_neg, bank), 0.005)
+    let p_flat = retake.instruments.fablesynth.Patch {
+        fx_drive_on: true, fx_drive_amt: 0.5, fx_drive_mix: 1.0, fx_drive_tone: 0.0,
+        ..p_quiet
+    }
+    let p_bright = retake.instruments.fablesynth.Patch {
+        fx_drive_on: true, fx_drive_amt: 0.5, fx_drive_mix: 1.0, fx_drive_tone: 1.0,
+        ..p_quiet
+    }
+    let sf = retake.instruments.fablesynth.play_bank(t1, p_flat, bank)
+    let sb = retake.instruments.fablesynth.play_bank(t1, p_bright, bank)
+    let diff_f: f64 = 0.0
+    let diff_b: f64 = 0.0
+    for i in 1..sf.frames() {
+        let df = sf.samples[i * 2].to_f64() - sf.samples[(i - 1) * 2].to_f64()
+        let db = sb.samples[i * 2].to_f64() - sb.samples[(i - 1) * 2].to_f64()
+        diff_f += df * df
+        diff_b += db * db
+    }
+    assert diff_b > diff_f * 1.1
+}

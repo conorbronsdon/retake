@@ -375,7 +375,8 @@ priv fn FormantBank.tick(mut b: FormantBank, x: f64) -> f64 {
     (yn + b.chest_lp * 0.12) * 1.45
 }
 
-/// Maps Retake's `t.vowel` ("a", "e", "i", "o", "u", "m") onto the Sundberg 2D vowel plane.
+/// Maps Retake's `t.vowel` ("a", "e", "i", "o", "u", "m") onto the Sundberg 2D vowel plane,
+/// leaving empty/unknown vowels at the patch default `(default_x, default_y)`.
 priv fn vowel_coords(vowel: str, default_x: f64, default_y: f64) -> (f64, f64) {
     if vowel == "a" { (0.50, 1.0) }
     else if vowel == "e" { (1.0, 1.0) }

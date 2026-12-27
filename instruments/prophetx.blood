@@ -474,7 +474,7 @@ priv fn ProphetFilter.tick(mut f: ProphetFilter, x_in: f64, cutoff_hz: f64, res0
     for os in 0..4u64 {
         let alpha = (os + 1).to_f64() * 0.25
         let x = f.prev_in + alpha * (in_now - f.prev_in)
-        let cap_s = g3 * f.s1 + g2 * f.s2 + big_g * f.s3 + f.s4
+        let cap_s = (1.0 - big_g) * (g3 * f.s1 + g2 * f.s2 + big_g * f.s3 + f.s4)
         let u = (x * (1.0 + bass_c) - k * cap_s) / (1.0 + k * g4)
         let u_asym = u + asym * (u * u) / (1.0 + u.abs())
         let u_sat = retake.instruments.fast_tanh(u_asym * fb_sc) / fb_sc

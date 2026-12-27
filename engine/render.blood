@@ -77,14 +77,18 @@ priv fn apply_controls(mut sound: Sound, controls: Vec<ControlLane>, n: u64) {
                 let rt = std.f64.clamp(controls[rk].at(t_s), 0.0, 1.0)
                 res_cur += alpha * (rt - res_cur)
             }
-            if cut_cur < 0.995 || res_cur > 0.02 {
-                let hz = 80.0 * std.f64.pow(225.0, cut_cur)
-                let q = 0.707 + res_cur * 5.0
-                fl.set(hz, q)
-                fr.set(hz, q)
-                l = fl.run(l).low
-                r = fr.run(r).low
-            }
+            let hz = 80.0 * std.f64.pow(225.0, cut_cur)
+            let q = 0.707 + res_cur * 5.0
+            fl.set(hz, q)
+            fr.set(hz, q)
+            let wl = fl.run(l).low
+            let wr = fr.run(r).low
+            // Crossfade smoothly to dry near fully open cutoff with zero resonance to avoid bypass pops.
+            let wet_c = std.f64.clamp((0.995 - cut_cur) / 0.035, 0.0, 1.0)
+            let wet_r = std.f64.clamp(res_cur / 0.02, 0.0, 1.0)
+            let wet = std.f64.max(wet_c, wet_r)
+            l = l + wet * (wl - l)
+            r = r + wet * (wr - r)
         }
 
         if pan_i is .Some(k) {

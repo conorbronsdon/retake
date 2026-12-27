@@ -148,3 +148,67 @@ test "adversarial: rapid EQ automation during ongoing crossfade has no discontin
     // 200 Hz at +14 dB (~1.75 peak clamped by limiter) max natural step ~0.04; click was previously 0.383.
     assert max_step(out.view_of(), 0) < 0.06
 }
+
+test "self-mode compressor applies KeyHP above 20 Hz" {
+    let ids: Vec<str> = ["bass"]
+    let set = LaneSet { frames: 24000, lanes: [sine(24000, 40.0, 0.8)], kicks: [], trim_db: 0.0 }
+    let s_off = default_state(ids.view_of())
+    s_off.set_by_hand("bass", .CompOn, 1.0)
+    s_off.set_by_hand("bass", .Threshold, -25.0)
+    s_off.set_by_hand("bass", .Key, 0.0)
+    s_off.set_by_hand("bass", .KeyHP, 20.0)
+    let c_off = Controls.new()
+    c_off.apply(s_off, ids.view_of())
+    let fx_off = Inserts {}
+    fx_off.tune(c_off, 0, true, 1)
+
+    let s_hp = default_state(ids.view_of())
+    s_hp.set_by_hand("bass", .CompOn, 1.0)
+    s_hp.set_by_hand("bass", .Threshold, -25.0)
+    s_hp.set_by_hand("bass", .Key, 0.0)
+    s_hp.set_by_hand("bass", .KeyHP, 500.0)
+    let c_hp = Controls.new()
+    c_hp.apply(s_hp, ids.view_of())
+    let fx_hp = Inserts {}
+    fx_hp.tune(c_hp, 0, true, 1)
+
+    let inp = set.lanes[0]
+    let min_gr_off: f32 = 1.0
+    let min_gr_hp: f32 = 1.0
+    for i in 0..24000u64 {
+        let x = inp[i * 2]
+        let _ = fx_off.comp.step(x, x, 0.0, 0.0, 0.0, 0.0)
+        let _ = fx_hp.comp.step(x, x, 0.0, 0.0, 0.0, 0.0)
+        if i >= 12000 {
+            if fx_off.comp.gr < min_gr_off { min_gr_off = fx_off.comp.gr }
+            if fx_hp.comp.gr < min_gr_hp { min_gr_hp = fx_hp.comp.gr }
+        }
+    }
+    // High-passed 40 Hz self-sidechain triggers dramatically less gain reduction.
+    assert min_gr_hp > min_gr_off * 2.0
+}
+
+test "OTT does not reset mid-fade when toggled off and back on" {
+    let c = Controls.new()
+    c.set(0, .OttOn, 1.0)
+    c.set(0, .Depth, 80.0)
+    let fx = Inserts {}
+    fx.tune(c, 0, true, 1)
+    for _ in 0..200u64 {
+        let _ = fx.ott.step(0.25, 0.25)
+    }
+    assert fx.ott.depth.cur > 0.7
+    // Toggle OTT off and step partially through its fade-out.
+    c.set(0, .OttOn, 0.0)
+    fx.tune(c, 0, false, 1)
+    for _ in 0..100u64 {
+        let _ = fx.ott.step(0.25, 0.25)
+    }
+    let cur_before = fx.ott.depth.cur
+    assert cur_before > 0.0 && fx.ott.depth.target == 0.0
+    // Re-enable OTT mid-fade: depth and internal state must NOT reset to zero.
+    c.set(0, .OttOn, 1.0)
+    fx.tune(c, 0, false, 1)
+    assert (fx.ott.depth.cur - cur_before).abs() < 0.001
+    assert fx.ott.bands[0].det.env > 0.0
+}

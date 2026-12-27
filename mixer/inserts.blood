@@ -40,12 +40,12 @@ struct Compressor {
     gr: f32 = 1.0
     det: Detector = Detector {}, makeup: MatchEnergy = MatchEnergy {},
     key: u64 = 0, old_key: u64 = 0, want_key: u64 = 0, key_fade: u64 = 0,
-    hp: f32 = 0.0, lp_l: f32 = 0.0, lp_r: f32 = 0.0, old_lp_l: f32 = 0.0, old_lp_r: f32 = 0.0,
+    hp: f32 = 0.0, hp_on: bool = false, lp_l: f32 = 0.0, lp_r: f32 = 0.0, old_lp_l: f32 = 0.0, old_lp_r: f32 = 0.0,
     makeup_mix: Ramp = Ramp.at(1.0),
     wet: Ramp = Ramp.at(0.0), threshold: Ramp = Ramp.at(-16.0), ratio: Ramp = Ramp.at(4.0)
 }
 
-fn Compressor.step(mut d: Compressor, l: f32, r: f32, kl: f32, kr: f32, okl: f32, okr: f32) -> (f32, f32) {
+fn Compressor.prepare_key(mut d: Compressor) {
     if d.key_fade == 0 && d.want_key != d.key {
         d.old_key = d.key
         d.old_lp_l = d.lp_l
@@ -55,6 +55,10 @@ fn Compressor.step(mut d: Compressor, l: f32, r: f32, kl: f32, kr: f32, okl: f32
         d.lp_r = 0.0
         d.key_fade = SMOOTH_FRAMES
     }
+}
+
+fn Compressor.step(mut d: Compressor, l: f32, r: f32, kl: f32, kr: f32, okl: f32, okr: f32) -> (f32, f32) {
+    d.prepare_key()
     let wet = d.wet.next()
     let threshold = d.threshold.next()
     let ratio = d.ratio.next()
@@ -66,22 +70,33 @@ fn Compressor.step(mut d: Compressor, l: f32, r: f32, kl: f32, kr: f32, okl: f32
     }
     let nx = l
     let ny = r
-    if d.key != 0 {
-        d.lp_l = flush(d.lp_l + d.hp * (kl - d.lp_l))
-        d.lp_r = flush(d.lp_r + d.hp * (kr - d.lp_r))
-        nx = kl - d.lp_l
-        ny = kr - d.lp_r
+    let use_hp = d.key != 0 || d.hp_on
+    if use_hp {
+        let sx = if d.key != 0 { kl } else { l }
+        let sy = if d.key != 0 { kr } else { r }
+        d.lp_l = flush(d.lp_l + d.hp * (sx - d.lp_l))
+        d.lp_r = flush(d.lp_r + d.hp * (sy - d.lp_r))
+        nx = sx - d.lp_l
+        ny = sy - d.lp_r
+    } else {
+        d.lp_l = 0.0
+        d.lp_r = 0.0
     }
     let x = nx
     let y = ny
     if d.key_fade > 0 {
         let ox = l
         let oy = r
-        if d.old_key != 0 {
-            d.old_lp_l = flush(d.old_lp_l + d.hp * (okl - d.old_lp_l))
-            d.old_lp_r = flush(d.old_lp_r + d.hp * (okr - d.old_lp_r))
-            ox = okl - d.old_lp_l
-            oy = okr - d.old_lp_r
+        if d.old_key != 0 || d.hp_on {
+            let osx = if d.old_key != 0 { okl } else { l }
+            let osy = if d.old_key != 0 { okr } else { r }
+            d.old_lp_l = flush(d.old_lp_l + d.hp * (osx - d.old_lp_l))
+            d.old_lp_r = flush(d.old_lp_r + d.hp * (osy - d.old_lp_r))
+            ox = osx - d.old_lp_l
+            oy = osy - d.old_lp_r
+        } else {
+            d.old_lp_l = 0.0
+            d.old_lp_r = 0.0
         }
         let w = d.key_fade.to_f32() / SMOOTH_FRAMES.to_f32()
         x = nx + w * (ox - nx)
@@ -265,7 +280,7 @@ fn Inserts.tune(mut fx: Inserts, c: Controls, lane: u64, first: bool, count: u64
         }
     }
     let depth = if setting(c, lane, .OttOn) > 0.5 { setting(c, lane, .Depth) * 0.01 } else { 0.0 }
-    if depth > 0.0 && fx.ott.depth.target == 0.0 { fx.ott = Ott {} }
+    if depth > 0.0 && fx.ott.depth.cur == 0.0 && fx.ott.depth.target == 0.0 { fx.ott = Ott {} }
     fx.ott.depth.aim(depth, 720)
     if depth > 0.0 {
         let time = setting(c, lane, .OttTime)
@@ -294,7 +309,9 @@ fn Inserts.tune(mut fx: Inserts, c: Controls, lane: u64, first: bool, count: u64
             }
         }
         fx.comp.makeup_mix.aim(if key == 0 { 1.0 } else { 0.0 }, 960)
-        fx.comp.hp = cutoff_coef(setting(c, lane, .KeyHP))
+        let hp_hz = setting(c, lane, .KeyHP)
+        fx.comp.hp = cutoff_coef(hp_hz)
+        fx.comp.hp_on = hp_hz > 20.0
         fx.comp.det.tune(setting(c, lane, .Attack), setting(c, lane, .Release))
         fx.comp.threshold.aim(setting(c, lane, .Threshold), 960)
         fx.comp.ratio.aim(setting(c, lane, .Ratio), 960)

@@ -308,3 +308,104 @@ test "probe_sound detects pitched/gated vs one-shot drum sounds and middle_out_k
     assert !pm.pitched && pm.drum_sounds.len() == 2
     assert pm.release_s >= 0.025 && pm.release_s <= 2.5
 }
+
+test "unset vowel stays empty while explicit vowel is preserved" {
+    let song_json = text().replace(
+        "{ \"at\": \"1.3.1\", \"len\": 2, \"pitch\": \"A1\" }",
+        "{ \"at\": \"1.3.1\", \"len\": 2, \"pitch\": \"A1\", \"vowel\": \"o\" }"
+    )
+    let loaded = retake.song.parse_song("song.json", song_json)?
+    let hits = plan(loaded, Kit.sounds(Probe {}), ["", "", ""])?
+    let saw_empty = false
+    let saw_o = false
+    for h in hits {
+        if h.event.lane == "bass" && h.event.at == "1.1.1" {
+            assert h.trigger.vowel == ""
+            saw_empty = true
+        }
+        if h.event.lane == "bass" && h.event.at == "1.3.1" {
+            assert h.trigger.vowel == "o"
+            saw_o = true
+        }
+    }
+    assert saw_empty && saw_o
+}
+
+test "note_controls interpolates at clip_end_beat and includes negative-shift previous repeat breakpoints" {
+    // 1) Controller ramp extends past clip_end_beat (beat 6 > clip end 4): note at beat 2 must end at 4/6.
+    let ramp_json = r#"{
+  "format": 1, "name": "t", "engine_version": "0.1.0", "tempo": 120, "beats_per_bar": 4,
+  "sections": [ { "name": "one", "bars": 1 } ],
+  "lanes": [ { "id": "bass", "name": "Bass", "sounds": ["sub"] } ],
+  "patterns": [
+    { "name": "b", "lane": "bass", "bars": 2, "notes": [
+      { "at": "1.3.1", "len": 8, "pitch": "A1" }
+    ], "controllers": [
+      { "name": "expression", "cc": 11, "points": [ { "beat": 0, "value": 0.0 }, { "beat": 6, "value": 1.0 } ] }
+    ] }
+  ],
+  "arrangement": [ { "pattern": "b", "bar": 1, "bars": 1 } ]
+}
+"#
+    let loaded = retake.song.parse_song("song.json", ramp_json)?
+    let hits = plan(loaded, Kit.sounds(Probe {}), ["", "", ""])?
+    assert hits.len() == 1
+    let v_start = hits[0].trigger.cc(11, 0.0) ?? -1.0
+    let v_end = hits[0].trigger.cc(11, 1.0) ?? -1.0
+    assert (v_start - (2.0 / 6.0)).abs() < 0.001
+    assert (v_end - (4.0 / 6.0)).abs() < 0.001
+
+    // 2) Negative shift crossing from repeat 1 back into repeat 0 includes breakpoint at beat 3.95.
+    let shift_json = r#"{
+  "format": 1, "name": "t", "engine_version": "0.1.0", "tempo": 120, "beats_per_bar": 4,
+  "sections": [ { "name": "one", "bars": 2 } ],
+  "lanes": [ { "id": "bass", "name": "Bass", "sounds": ["sub"] } ],
+  "patterns": [
+    { "name": "b", "lane": "bass", "bars": 1, "notes": [
+      { "at": "1.1.1", "len": 4, "pitch": "A1", "shift": -0.5 }
+    ], "controllers": [
+      { "name": "expression", "cc": 11, "points": [ { "beat": 0, "value": 0.0 }, { "beat": 3.95, "value": 1.0 } ] }
+    ] }
+  ],
+  "arrangement": [ { "pattern": "b", "bar": 1, "times": 2 } ]
+}
+"#
+    let loaded2 = retake.song.parse_song("song.json", shift_json)?
+    let hits2 = plan(loaded2, Kit.sounds(Probe {}), ["", "", ""])?
+    assert hits2.len() == 2
+    // Second hit is repeat 1, shifted -0.5 sixteenth from beat 4.0 -> onset_beat 3.875 (0.0375 s before 3.95).
+    let rep1 = hits2[1]
+    assert (rep1.event.beat.beats - 3.875).abs() < 0.0001
+    let v_onset = rep1.trigger.cc(11, 0.0) ?? -1.0
+    let v_peak = rep1.trigger.cc(11, 0.0375) ?? -1.0
+    assert (v_onset - (3.875 / 3.95)).abs() < 0.01
+    assert (v_peak - 1.0).abs() < 0.01
+}
+
+test "apply_controls cutoff open bypass crossfades cleanly without discontinuity" {
+    let s = Sound.new(0.25)
+    let n = s.frames()
+    for i in 0..n {
+        let x = (i.to_f64() * 2.0 * std.f64.PI * 1000.0 / 48000.0).sin() * 0.4
+        s.set(i, x, x)
+    }
+    let ctrls: Vec<ControlLane> = [
+        ControlLane { name: "cutoff", cc: .Some(74), times: [0.0, 0.12, 0.25], values: [0.90, 1.0, 0.90] },
+    ]
+    apply_controls(mut s, ctrls, n)
+    let max_step: f64 = 0.0
+    for i in 1..n {
+        let d = (s.samples[i * 2].to_f64() - s.samples[(i - 1) * 2].to_f64()).abs()
+        if d > max_step { max_step = d }
+    }
+    // 1 kHz sine at 0.4 has max natural step ~0.052; hard bypass pop was much larger.
+    assert max_step < 0.07
+}
+
+test "dsp fall and soft guard degenerate inputs" {
+    assert std.f64.is_finite(fall(0.0, 0.0)) && fall(0.0, 0.0) == 1.0
+    assert std.f64.is_finite(fall(0.1, 0.0)) && fall(0.1, 0.0) == 0.0
+    assert std.f64.is_finite(fall(0.1, -1.0)) && fall(0.1, -1.0) == 0.0
+    assert std.f64.is_finite(soft(0.5, 0.0)) && soft(0.5, 0.0) == 0.5
+    assert std.f64.is_finite(soft(-0.25, 1.0e-12)) && soft(-0.25, 1.0e-12) == -0.25
+}

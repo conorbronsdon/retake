@@ -194,7 +194,8 @@ pub fn poly_blamp(t: f64, dt: f64) -> f64 {
 /// Wraps a phase value into [0, 1).
 @inline
 pub fn wrap_phase(p: f64) -> f64 {
-    p - p.floor()
+    let r = p - p.floor()
+    if r >= 1.0 || r < 0.0 { 0.0 } else { r }
 }
 
 /// Sample-rate-invariant 3-pole Kellet pink noise generator (-3 dB/oct).

@@ -198,6 +198,8 @@ pub struct Mixer {
     pump: Pump
     // 1-based dry key buses. Slot zero is silent (self detection).
     keys: Vec<f32>
+    last_lanes: u64 = 0
+    last_live_lane: u64 = MAX_LANES
     fx: Inserts = Inserts {}
     plate: PlateTank
     // Master.
@@ -434,8 +436,8 @@ fn plan(mut m: Mixer, c: Controls, n: u64) {
             if m.pos < end { m.pos = m.pos + 1 }
             m.kick_next_pos = m.pos
             m.old_pos = m.old_pos + 1
-            if m.pos >= end && !looping && m.play.target > 0.0 {
-                // End of the song.
+            if m.pos >= end && (!looping || loop_end > end || m.pos >= loop_end + CROSSFADE_FRAMES + CHUNK) && m.play.target > 0.0 {
+                // End of the song (or past/unreachable loop end).
                 c.pause()
                 m.play.aim(0.0, PLAY_FADE)
             }
@@ -500,6 +502,7 @@ fn run_strip(mut s: Strip, keys: [f32], lane: u64, duck: [f32], frame: u64, n: u
         let d = s.drive.next()
         l = s.drive_l.step(l, d)
         r = s.drive_r.step(r, d)
+        s.fx.comp.prepare_key()
         let key = s.fx.comp.key * CHUNK * 2
         let okey = s.fx.comp.old_key * CHUNK * 2
         let (fl, fr) = s.fx.step(l, r, keys[key + i * 2], keys[key + i * 2 + 1], keys[okey + i * 2], keys[okey + i * 2 + 1])
@@ -536,6 +539,16 @@ fn run_chunk(mut m: Mixer, c: Controls, live_lane: Option<u64>, live: [f32], mut
     let trim_b = db_to_gain(m.set_b.trim_db)
     let none: Vec<f32> = []
     let lanes = std.num.min(MAX_LANES, std.num.max(m.set_a.lanes.len(), m.set_b.lanes.len()))
+    if lanes < m.last_lanes {
+        for lane in lanes..m.last_lanes {
+            let base = (lane + 1) * CHUNK * 2
+            for i in 0..CHUNK * 2 { m.keys[base + i] = 0.0 }
+        }
+    }
+    if m.last_live_lane < MAX_LANES && m.last_live_lane >= lanes && live_lane != .Some(m.last_live_lane) {
+        let base = (m.last_live_lane + 1) * CHUNK * 2
+        for i in 0..CHUNK * 2 { m.keys[base + i] = 0.0 }
+    }
     for lane in 0..lanes {
         let data_a: [f32] = if lane < m.set_a.lanes.len() { m.set_a.lanes[lane].view_of() } else { none.view_of() }
         let data_b: [f32] = if lane < m.set_b.lanes.len() { m.set_b.lanes[lane].view_of() } else { none.view_of() }
@@ -547,11 +560,33 @@ fn run_chunk(mut m: Mixer, c: Controls, live_lane: Option<u64>, live: [f32], mut
             for i in 0..n * 2 { m.keys[base + i] = m.keys[base + i] + live[i] }
         }
     }
+    let extra_live: Option<u64> = if live_lane is .Some(ll) {
+        if ll >= lanes && ll < MAX_LANES {
+            let base = (ll + 1) * CHUNK * 2
+            if live.len() >= n * 2 {
+                for i in 0..n * 2 { m.keys[base + i] = live[i] }
+            } else {
+                for i in 0..n * 2 { m.keys[base + i] = 0.0 }
+            }
+            .Some(ll)
+        } else {
+            .None
+        }
+    } else {
+        .None
+    }
     for lane in 0..lanes {
         run_strip(mut m.strips[lane], m.keys.view_of(), lane, m.duck.view_of(),
             m.frame, n, mut m.dry.items.slice_mut(0, n * 2),
             mut m.to_space.items.slice_mut(0, n * 2), mut m.to_echo.items.slice_mut(0, n * 2))
     }
+    if extra_live is .Some(ll) {
+        run_strip(mut m.strips[ll], m.keys.view_of(), ll, m.duck.view_of(),
+            m.frame, n, mut m.dry.items.slice_mut(0, n * 2),
+            mut m.to_space.items.slice_mut(0, n * 2), mut m.to_echo.items.slice_mut(0, n * 2))
+    }
+    m.last_lanes = lanes
+    m.last_live_lane = extra_live ?? MAX_LANES
     for i in 0..n {
         let room = m.room.next()
         // Often, so that a short ramp still moves the room in small steps.
@@ -568,6 +603,7 @@ fn run_chunk(mut m: Mixer, c: Controls, live_lane: Option<u64>, live: [f32], mut
         let gain = m.master.next()
         let l = (m.dry[i * 2] + vl + el) * gain
         let r = (m.dry[i * 2 + 1] + vr + er) * gain
+        m.fx.comp.prepare_key()
         let key = m.fx.comp.key * CHUNK * 2 + i * 2
         let okey = m.fx.comp.old_key * CHUNK * 2 + i * 2
         let (fl, fr) = m.fx.step(l, r, m.keys[key], m.keys[key + 1], m.keys[okey], m.keys[okey + 1])

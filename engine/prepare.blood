@@ -81,15 +81,15 @@ pub fn probe_sound<K: Kit>(kit: K, lane: retake.song.Lane, sound: str, beat_s: f
     let seed = seed_of("prep/${lane.id}/${sound}/probe")
     let short_n = Kit.play(kit, Trigger {
         sound: sound.clone(), gate: 0.08, hz: [261.625565], from_hz: 0.0,
-        gain: 1.0, vowel: "a", seed, beat: beat_s,
+        gain: 1.0, vowel: "", seed, beat: beat_s,
     })
     let med_n = Kit.play(kit, Trigger {
         sound: sound.clone(), gate: 0.50, hz: [261.625565], from_hz: 0.0,
-        gain: 1.0, vowel: "a", seed, beat: beat_s,
+        gain: 1.0, vowel: "", seed, beat: beat_s,
     })
     let low_n = Kit.play(kit, Trigger {
         sound: sound.clone(), gate: 0.50, hz: [130.812783], from_hz: 0.0,
-        gain: 1.0, vowel: "a", seed, beat: beat_s,
+        gain: 1.0, vowel: "", seed, beat: beat_s,
     })
 
     let (gate_diff, gate_ref) = rms_diff(short_n, med_n, 4800, 23000)
@@ -137,7 +137,7 @@ pub fn prepare_key<K: Kit>(kit: K, meta: PrepMeta, midi: u64, beat_s: f64) -> Ve
         hz,
         from_hz: 0.0,
         gain: 1.0,
-        vowel: "a",
+        vowel: "",
         seed: seed_of("prep/${meta.lane}/${sound_name}/${midi}"),
         beat: beat_s,
     })

@@ -231,7 +231,7 @@ priv fn build_window_lut(wtype: i64) -> Vec<f64> {
         let v = if wtype == 0 {
             0.5 * (1.0 - (retake.instruments.TAU * p).cos())
         } else if wtype == 1 {
-            let d = (p - 0.5) * 2.5
+            let d = (p - 0.5) * 5.0
             std.f64.max(0.0, (-0.5 * d * d).exp() - 0.0439)
         } else if wtype == 2 {
             if p < 0.25 { 0.5 * (1.0 - (retake.instruments.PI * p / 0.25).cos()) }
@@ -263,6 +263,10 @@ priv fn read_sample_hermite(buf: Vec<f32>, pos_in: f64) -> f64 {
     let pos = pos_in - (pos_in / len_f).floor() * len_f
     let i1 = pos.floor().to_u64()
     let frac = pos - i1.to_f64()
+    if i1 >= len {
+        i1 = 0
+        frac = 0.0
+    }
     let i0 = if i1 == 0 { len - 1 } else { i1 - 1 }
     let i2 = if i1 + 1 < len { i1 + 1 } else { i1 + 1 - len }
     let i3 = if i1 + 2 < len { i1 + 2 } else { i1 + 2 - len }

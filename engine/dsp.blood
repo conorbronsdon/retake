@@ -104,7 +104,11 @@ pub fn Adsr.at(e: Adsr, t: f64, gate: f64) -> f64 {
 }
 
 /// Falls to 37% after `tau` seconds.
-pub fn fall(t: f64, tau: f64) -> f64 { (-t / tau).exp() }
+pub fn fall(t: f64, tau: f64) -> f64 {
+    if tau <= 0.0 { if t <= 0.0 { 1.0 } else { 0.0 } } else { (-t / tau).exp() }
+}
 
 /// Soft saturation that keeps the level of small signals.
-pub fn soft(x: f64, drive: f64) -> f64 { (x * drive).tanh() / drive.tanh() }
+pub fn soft(x: f64, drive: f64) -> f64 {
+    if drive.abs() < 1.0e-9 { x } else { (x * drive).tanh() / drive.tanh() }
+}
