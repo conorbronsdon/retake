@@ -1583,7 +1583,7 @@ test "startup removes unreadable proposals.taking so future proposals are not bl
     }
 }
 
-test "measure_mix_stream_local matches render_mix bit-for-bit, preserves LaneSet, and supports cancellation" {
+test "measure_mix_stream matches render_mix bit-for-bit, preserves LaneSet, and supports cancellation" {
     let frames: u64 = 19200
     let lane0: Vec<f32> = Vec.filled(frames * 2, 0.0f32)
     let lane1: Vec<f32> = Vec.filled(frames * 2, 0.0f32)
@@ -1617,7 +1617,7 @@ test "measure_mix_stream_local matches render_mix bit-for-bit, preserves LaneSet
         }
     }
 
-    let (got_peaks, got_lufs) = measure_mix_stream_local(mut set, mix, ids.view_of(), 120.0, 500u64)
+    let (got_peaks, got_lufs) = retake.mixer.measure_mix_stream(set, mix, ids.view_of(), 120.0, 500u64)
     // LaneSet is restored intact after measurement.
     assert set.frames == frames && set.lanes.len() == 2 && set.kicks.len() == 2
     assert got_peaks.len() == ref_peaks.len()
@@ -1628,7 +1628,7 @@ test "measure_mix_stream_local matches render_mix bit-for-bit, preserves LaneSet
 
     // Cancelled revision aborts early and still restores LaneSet intact.
     let rev = std.sync.Atomic.new(5u64)
-    let aborted = measure_mix_stream_cancel_local(mut set, mix, ids.view_of(), 120.0, 500u64, rev, 4u64)
+    let aborted = retake.mixer.measure_mix_stream_cancel(set, mix, ids.view_of(), 120.0, 500u64, rev, 4u64)
     assert aborted is .None
     assert set.frames == frames && set.lanes.len() == 2 && set.kicks.len() == 2
 }

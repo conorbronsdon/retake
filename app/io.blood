@@ -74,83 +74,9 @@ pub struct Loaded {
     pub set: retake.mixer.LaneSet
 }
 
-/// Streaming zero-clone waveform peak and integrated LUFS measurement in 4096-frame chunks.
-/// Temporarily moves `set` into a `Mixer` and restores it intact before returning.
-/// Aborts early and returns `.None` if `rev.load(Acquire) != want_rev`.
-/// Once `@perf-rt-mixer`'s `retake.mixer.measure_mix_stream_cancel` lands, this helper can delegate directly.
-priv fn measure_mix_stream_cancel_local(
-    mut set: retake.mixer.LaneSet,
-    mix: retake.mixer.MixerState,
-    ids: [str],
-    tempo: f32,
-    peaks_per_sec: u64,
-    rev: std.sync.Atomic<u64>,
-    want_rev: u64,
-) -> Option<(Vec<f32>, f32)> {
-    let frames = set.frames
-    let step: u64 = std.num.max(1u64, 48000u64 / std.num.max(peaks_per_sec, 1u64))
-    let controls = retake.mixer.Controls.new()
-    controls.apply(mix, ids)
-    controls.set_tempo(tempo)
-    controls.play()
-    let owned = std.mem.replace(mut set, retake.mixer.LaneSet.empty())
-    let mixer = retake.mixer.Mixer.new(move owned)
-    mixer.start_at(controls, 0)
-    let meter = retake.mixer.LoudnessMeter.new()
-    let peaks: Vec<f32> = Vec.with_capacity(frames / step + 1)
-    let block: u64 = 4096
-    let chunk: Vec<f32> = Vec.filled(block * 2, 0.0f32)
-    let total = frames + retake.mixer.LIMITER_LATENCY
-    let done: u64 = 0
-    let emitted: u64 = 0
-    let best: f32 = 0.0
-    let aborted = false
-    while done < total {
-        if rev.load(std.sync.Ordering.Acquire) != want_rev {
-            aborted = true
-            break
-        }
-        let n = std.num.min(block, total - done)
-        retake.mixer.process(mut mixer, controls, mut chunk.items.slice_mut(0, n * 2))
-        for i in 0..n {
-            if done + i < retake.mixer.LIMITER_LATENCY { continue }
-            let l = chunk[i * 2]
-            let r = chunk[i * 2 + 1]
-            meter.push(l, r)
-            best = std.f32.max(best, std.f32.max(l.abs(), r.abs()))
-            emitted += 1
-            if emitted % step == 0 {
-                peaks.push(best)
-                best = 0.0
-            }
-        }
-        done += n
-    }
-    set = mixer.put_set(0, retake.mixer.LaneSet.empty())
-    if aborted { return .None }
-    .Some((peaks, meter.integrated))
-}
-
-priv fn measure_mix_stream_local(
-    mut set: retake.mixer.LaneSet,
-    mix: retake.mixer.MixerState,
-    ids: [str],
-    tempo: f32,
-    peaks_per_sec: u64,
-) -> (Vec<f32>, f32) {
-    let never = std.sync.Atomic.new(0u64)
-    measure_mix_stream_cancel_local(mut set, mix, ids, tempo, peaks_per_sec, never, 0u64) ?? ([], retake.mixer.OFF_DB)
-}
-
 /// Waveform peaks of the real mix, and its integrated loudness.
 pub fn measure_mix(set: retake.mixer.LaneSet, mix: retake.mixer.MixerState, ids: Vec<str>, tempo: f32) -> (Vec<f32>, f32) {
-    let copy = retake.mixer.LaneSet {
-        frames: set.frames,
-        lanes: set.lanes.clone(),
-        kicks: set.kicks.clone(),
-        trim_db: set.trim_db,
-    }
-    measure_mix_stream_local(mut copy, mix, ids.view_of(), tempo, 500u64)
+    retake.mixer.measure_mix_stream(set, mix, ids.view_of(), tempo, 500u64)
 }
 
 /// Heuristic for classifying a brand-new empty lane (no notes yet) as unpitched drums vs pitched.
@@ -313,7 +239,7 @@ priv fn load_take_with(dir: str, take: u64, mix: retake.mixer.MixerState, move k
     let set = retake.mixer.LaneSet { frames: info.frames, lanes, kicks, trim_db: 0.0 }
     let (peaks, lufs) = match move known {
         .Some(k) => k,
-        .None => measure_mix_stream_local(mut set, mix, ids.view_of(), tempo, 500u64),
+        .None => retake.mixer.measure_mix_stream(set, mix, ids.view_of(), tempo, 500u64),
     }
     let infos = [lane_info(blocks[i], units) for i in 0..ids.len()]
     for i in 0..infos.len() { infos[i].drum = drums.contains(ids[i]) }
@@ -455,7 +381,7 @@ priv fn measure_task(
         if !slots[slot].valid || slots[slot].take != take || slots[slot].stamp != stamp { continue }
         let ids = slots[slot].ids.clone()
         let tempo = slots[slot].tempo
-        if measure_mix_stream_cancel_local(mut slots[slot].set, mix, ids.view_of(), tempo, 500u64, rev_atomic, rev) is .Some((peaks, lufs)) {
+        if retake.mixer.measure_mix_stream_cancel(slots[slot].set, mix, ids.view_of(), tempo, 500u64, rev_atomic, rev) is .Some((peaks, lufs)) {
             if rev == rev_atomic.load(std.sync.Ordering.Acquire) {
                 let _ = done.try_send(MeasureResult { take, stamp, rev, peaks, lufs })
             }
