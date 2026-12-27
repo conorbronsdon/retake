@@ -170,7 +170,8 @@ pub fn build_song(root: str, song: str) -> Built needs { std.sys.Fs, std.sys.Pro
 /// Runs a built render program. The output folder is emptied first.
 pub fn run_render(built: Built, song: str, out: str) needs { std.sys.Fs, std.sys.Process } fails { Stop } {
     try { std.sys.Fs.remove_tree(out)? } catch { e => { fail stop("cannot clear ${line(out)} (${e.kind})") } }
-    let done: std.sys.Output = try { command(built.program, [song.clone(), out.clone()], song, 120)? } catch {
+    let done: std.sys.Output = try { command(built.program, [song.clone(), out.clone()], std.path.parent(built.program) ?? "", 120)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => { fail stop("cannot start the render program ${line(built.program)}") },
         e => { fail stop("the render did not finish (${e.kind}); look for a loop that never ends in instruments/") }
     }
     if done.status != (std.sys.Exit.Code { code: 0 }) {
