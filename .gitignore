@@ -11,3 +11,4 @@ songs/*/marks/
 songs/*/export/
 songs/*/proposals.json
 smoke/
+.wrangler/
