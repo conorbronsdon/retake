@@ -1,0 +1,6 @@
+app/vendor/* linguist-vendored
+*.blood text eol=lf
+*.snapshot text eol=lf
+*.json text eol=lf
+*.sh text eol=lf
+*.py text eol=lf

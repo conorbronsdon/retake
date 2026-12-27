@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS arm64, os: macos-15 }
+          - { name: Linux x86-64, os: ubuntu-24.04 }
+          - { name: Linux arm64, os: ubuntu-24.04-arm }
+          - { name: Windows x86-64, os: windows-2025 }
+    env:
+      RETAKE_BACKGROUND: "1"
+      BLOOD_TOOLCHAIN_AUTO: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/blood
+            ~/AppData/Local/blood/cache
+          key: blood-${{ matrix.os }}-${{ hashFiles('package.lock', 'workspace.blood') }}-${{ github.sha }}
+          restore-keys: blood-${{ matrix.os }}-${{ hashFiles('package.lock', 'workspace.blood') }}-
+
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -yqq --no-install-recommends $(sh docs/install.sh --linux-packages) mesa-vulkan-drivers xvfb
+
+      # The same installer that people use, on the checkout.
+      - name: Install (macOS, Linux)
+        if: runner.os != 'Windows'
+        run: |
+          sh docs/install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Install (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./docs/install.ps1
+          "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
+
+      - name: Check
+        run: blood check
+
+      - name: Unit tests
+        run: blood test
+
+      - name: End-to-end tests
+        if: runner.os != 'Windows'
+        run: python3 tests/e2e.py
+
+      - name: The window, the sound and the first start
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then run="xvfb-run -a"; fi
+          ${run:-} python3 tests/smoke.py smoke
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window-${{ matrix.os }}
+          path: smoke
+          if-no-files-found: ignore
