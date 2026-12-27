@@ -406,7 +406,7 @@ pub fn play(t: retake.engine.Trigger, p: Patch) -> retake.engine.Sound {
         }
     }
     let est_rel = std.f64.clamp(0.0006 * std.f64.exp2((99.0 - slowest_r4.to_f64()) * 0.168) * 3.0, 0.04, 2.5)
-    let out = retake.engine.Sound.new(t.gate + est_rel + 0.02)
+    let out = retake.engine.Sound.new_capped(t.gate + est_rel + 0.02, t.max_frames)
     let n_frames = out.frames()
     let norm_scale = 0.175 / (std.num.max(num_carriers, 1u64).to_f64()).sqrt()
     let chord_norm = 1.0 / (n_voices.to_f64()).sqrt()

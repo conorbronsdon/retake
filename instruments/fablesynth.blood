@@ -472,6 +472,7 @@ priv fn setup_osc_chunk(
     warp_mod: f64,
     n: u64,
     want_mod: bool,
+    layout: WtLayout,
 ) -> OscChunk {
     let c = OscChunk {}
     if !op.on { return c }
@@ -540,10 +541,10 @@ priv fn setup_osc_chunk(
     let max_ratio = std.f64.exp2(det * 50.0 / 1200.0)
     let (mip, fine_mip, mip_blend) = select_mip(cps * max_ratio * wf_mip, WT_MIPS)
 
-    c.off0 = (f0 * WT_MIPS + mip) * WT_SIZE
-    c.off1 = (f1 * WT_MIPS + mip) * WT_SIZE
-    c.off0b = (f0 * WT_MIPS + fine_mip) * WT_SIZE
-    c.off1b = (f1 * WT_MIPS + fine_mip) * WT_SIZE
+    c.off0 = layout.offset(f0, mip)
+    c.off1 = layout.offset(f1, mip)
+    c.off0b = layout.offset(f0, fine_mip)
+    c.off1b = layout.offset(f1, fine_mip)
     c.mip_blend = mip_blend
     c.ft = ft
     c.uni = uni
@@ -1313,8 +1314,12 @@ priv fn render_core(
     t: retake.engine.Trigger,
     p: Patch,
     wt_a: [f32],
+    layout_a: WtLayout,
     wt_b: [f32],
+    layout_b: WtLayout,
     sub_sq: [f32],
+    sub_mip_base: u64,
+    sub_mips: u64,
     has_sub_sq: bool,
 ) -> retake.engine.Sound {
     let freqs: Vec<f64> = if t.hz.is_empty() { [261.6255653] } else { t.hz.clone() }
@@ -1323,7 +1328,8 @@ priv fn render_core(
     // WtEnv decays from 1.0 to 1e-4 (-80 dB) in ln(1e4)/4.5 * r ~= 2.047 * r.
     // Allocate >= 2.15 * r + 0.12 so normal release tails reach silence cleanly.
     let tail = std.f64.clamp(p.env1.r * 2.15 + 0.12, 0.18, 12.0)
-    let out = retake.engine.Sound.new(t.gate + tail)
+    let natural_frames = (std.f64.max(t.gate + tail, 0.0) * retake.instruments.RATE).round().to_u64()
+    let out = retake.engine.Sound.new_capped(t.gate + tail, t.max_frames)
     let n_frames = out.frames()
     let gate_frames = (std.f64.max(0.0, t.gate) * retake.instruments.RATE).round().to_u64()
     let bpm = if t.beat > 0.05 { std.f64.clamp(60.0 / t.beat, 40.0, 300.0) } else { 120.0 }
@@ -1363,11 +1369,12 @@ priv fn render_core(
 
     let off: u64 = 0
     while off < n_frames {
-        let run = std.num.min(CHUNK, n_frames - off)
+        let run = std.num.min(CHUNK, natural_frames - off)
         // Split at gate release so noteOff lands cleanly on its exact sample.
         if off < gate_frames && off + run > gate_frames {
             run = gate_frames - off
         }
+        let write_n = std.num.min(run, n_frames - off)
         if off == gate_frames {
             for k in 0..n_voices {
                 voices[k].env1.release()
@@ -1472,9 +1479,9 @@ priv fn render_core(
             }
 
             let ca = setup_osc_chunk(mut voices[k].oa, p.osc_a, p.osc_b, voices[k].cur_midi,
-                m_pitch, m_pan, m_a_pos, m_a_lvl, m_a_det, m_a_spr, m_a_pan, m_a_blend, m_a_warp, run, p.osc_b.warp >= WARP_FM)
+                m_pitch, m_pan, m_a_pos, m_a_lvl, m_a_det, m_a_spr, m_a_pan, m_a_blend, m_a_warp, run, p.osc_b.warp >= WARP_FM, layout_a)
             let cb = setup_osc_chunk(mut voices[k].ob, p.osc_b, p.osc_a, voices[k].cur_midi,
-                m_pitch, m_pan, m_b_pos, m_b_lvl, m_b_det, m_b_spr, m_b_pan, m_b_blend, m_b_warp, run, p.osc_a.warp >= WARP_FM)
+                m_pitch, m_pan, m_b_pos, m_b_lvl, m_b_det, m_b_spr, m_b_pan, m_b_blend, m_b_warp, run, p.osc_a.warp >= WARP_FM, layout_b)
 
             let has_mod_a = ca.audible && ca.warp >= WARP_FM && cb.mod_ok
             let has_mod_b = cb.audible && cb.warp >= WARP_FM && ca.mod_ok
@@ -1504,8 +1511,10 @@ priv fn render_core(
                         let d_inc = (inc1 - inc0) / run.to_f64()
                         let ph = voices[k].sub_phase
                         let (smip, sfine, sblend) = select_mip(std.f64.max(inc0, inc1), WT_MIPS)
-                        let soff0 = smip * SUBSQ_SIZE
-                        let soff1 = sfine * SUBSQ_SIZE
+                        let sm_idx = if !has_sub_sq || sub_mips == 0 || smip <= sub_mip_base { 0u64 } else { std.num.min(smip - sub_mip_base, sub_mips - 1) }
+                        let sf_idx = if !has_sub_sq || sub_mips == 0 || sfine <= sub_mip_base { 0u64 } else { std.num.min(sfine - sub_mip_base, sub_mips - 1) }
+                        let soff0 = sm_idx * SUBSQ_SIZE
+                        let soff1 = sf_idx * SUBSQ_SIZE
                         for i in 0..run {
                             let inc = inc0 + d_inc * i.to_f64()
                             let s = if p.sub_shape == 1 {
@@ -1663,7 +1672,7 @@ priv fn render_core(
             let _ = voices[k].env2.advance_block(run)
 
             let eff_hz = retake.instruments.midi_to_hz(voices[k].cur_midi + m_pitch * 12.0)
-            for i in 0..run {
+            for i in 0..write_n {
                 let idx = off + i
                 if n_voices == 1 {
                     out.trace("pitch", "Hz", idx, eff_hz)
@@ -1683,7 +1692,7 @@ priv fn render_core(
         let drv_amt = std.f64.max(0.0, p.fx_drive_amt)
         let drv_dg = 1.0 + drv_amt * (if p.fx_drive_type == 2 { 14.0 } else if p.fx_drive_type == 1 { 6.0 } else { 8.0 })
         let drv_comp = 1.0 / std.f64.pow(drv_dg, 0.55)
-        for i in 0..run {
+        for i in 0..write_n {
             let l = mix_l[i] * norm
             let r = mix_r[i] * norm
             if p.fx_eq_on {
@@ -1718,9 +1727,10 @@ priv fn render_core(
             }
             let gain = p.output_gain * 1.45
             let idx = off + i
-            // Protective 5 ms cosine fade-out at buffer end (prevents any residual step on extreme releases).
-            let end_fade: f64 = if n_frames > 240 && idx + 240 >= n_frames {
-                let rem = (n_frames - 1 - idx).to_f64() / 240.0
+            // Protective 5 ms cosine fade-out at natural buffer end (prevents any residual step on extreme releases
+            // while keeping capped renders bit-identical to full renders over [0..n_frames)).
+            let end_fade: f64 = if natural_frames > 240 && idx + 240 >= natural_frames {
+                let rem = (natural_frames - 1 - idx).to_f64() / 240.0
                 0.5 - 0.5 * std.f64.cos(retake.instruments.PI * rem)
             } else {
                 1.0
@@ -1742,10 +1752,15 @@ priv fn render_core(
 pub fn play_bank(t: retake.engine.Trigger, p: Patch, bank: Bank) -> retake.engine.Sound {
     let ta = std.num.clamp(p.osc_a.table, 0i64, 5i64).to_u64()
     let tb = std.num.clamp(p.osc_b.table, 0i64, 5i64).to_u64()
-    render_core(t, p, bank.tables[ta].data.view_of(), bank.tables[tb].data.view_of(), bank.sub_square.view_of(), true)
+    render_core(
+        t, p,
+        bank.tables[ta].data.view_of(), bank.tables[ta].layout(),
+        bank.tables[tb].data.view_of(), bank.tables[tb].layout(),
+        bank.sub_square.view_of(), 0, WT_MIPS, true,
+    )
 }
 
-/// Renders one WT-1 note or chord standalone (selectively synthesizes only the active table frames and mips).
+/// Renders one WT-1 note or chord standalone (selectively synthesizes compact subsets of only the active frames and mips).
 pub fn play(t: retake.engine.Trigger, p: Patch) -> retake.engine.Sound {
     let lo_midi: f64 = 127.0
     let hi_midi: f64 = 0.0
@@ -1767,6 +1782,8 @@ pub fn play(t: retake.engine.Trigger, p: Patch) -> retake.engine.Sound {
 
     let pitch_extra = pitch_mod_semis(p)
     let need_sub_sq = p.sub_on && p.sub_shape == 1
+    let sub_mip_base: u64 = 0
+    let sub_mips: u64 = 0
     let sub_sq: Vec<f32> = if need_sub_sq {
         let sub_shift = p.sub_oct.to_f64() * 12.0
         let sf_lo = retake.instruments.midi_to_hz(lo_midi + sub_shift - 12.0 - pitch_extra)
@@ -1775,7 +1792,10 @@ pub fn play(t: retake.engine.Trigger, p: Patch) -> retake.engine.Sound {
         let (sm_hi, _, _) = select_mip(sf_hi * retake.instruments.INV_RATE, WT_MIPS)
         let sl = if sm_lo > 1 { sm_lo - 1 } else { 0u64 }
         let sh = std.num.min(WT_MIPS - 1, sm_hi + 1)
-        build_sub_square_subset(sl, sh)
+        let (sb, sm, data) = build_sub_square_compact(sl, sh)
+        sub_mip_base = sb
+        sub_mips = sm
+        data
     } else {
         []
     }
@@ -1790,7 +1810,8 @@ pub fn play(t: retake.engine.Trigger, p: Patch) -> retake.engine.Sound {
         let (fb0, fb1) = osc_frame_bounds(p.osc_b, full_b)
         let (mb0, mb1) = osc_mip_bounds(p.osc_b, lo_midi, hi_midi, pitch_extra)
         let wt = build_table_subset(p.osc_a.table, std.num.min(fa0, fb0), std.num.max(fa1, fb1), std.num.min(ma0, mb0), std.num.max(ma1, mb1))
-        return render_core(t, p, wt.data.view_of(), wt.data.view_of(), sub_sq.view_of(), need_sub_sq)
+        let lay = wt.layout()
+        return render_core(t, p, wt.data.view_of(), lay, wt.data.view_of(), lay, sub_sq.view_of(), sub_mip_base, sub_mips, need_sub_sq)
     }
 
     let wt_a = if p.osc_a.on {
@@ -1805,7 +1826,7 @@ pub fn play(t: retake.engine.Trigger, p: Patch) -> retake.engine.Sound {
     } else {
         Wavetable { frames: 0, mips: 0, size: 0, data: [] }
     }
-    render_core(t, p, wt_a.data.view_of(), wt_b.data.view_of(), sub_sq.view_of(), need_sub_sq)
+    render_core(t, p, wt_a.data.view_of(), wt_a.layout(), wt_b.data.view_of(), wt_b.layout(), sub_sq.view_of(), sub_mip_base, sub_mips, need_sub_sq)
 }
 
 // =========================================================================

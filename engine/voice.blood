@@ -1,29 +1,124 @@
 namespace retake.engine
 
 /// One recorded MIDI controller curve in note-local seconds (0.0 at note onset).
+/// When `repeated` is true, `times` and `values` store a single pattern cycle (in beats)
+/// and the note-local timeline across clip repetitions is evaluated on demand without
+/// materializing duplicated repeat points.
 pub struct ControlLane {
     pub name: str,
     pub cc: Option<u64>,
     pub times: Vec<f64>,
     pub values: Vec<f64>,
+    pub repeated: bool = false,
+    pub onset_beat: f64 = 0.0,
+    pub rep0_start: f64 = 0.0,
+    pub pat_beats: f64 = 0.0,
+    pub spb: f64 = 0.0,
+    pub onset_val: f64 = 0.0,
+    pub first_flat: u64 = 0,
+    pub interior_count: u64 = 0,
+    pub has_end: bool = false,
+    pub end_t: f64 = 0.0,
+    pub end_val: f64 = 0.0,
+}
+
+/// Number of virtual breakpoints in this controller lane.
+@inline
+pub fn ControlLane.point_count(c: ControlLane) -> u64 {
+    if !c.repeated {
+        c.times.len()
+    } else if c.times.is_empty() {
+        0
+    } else {
+        1 + c.interior_count + (if c.has_end { 1 } else { 0 })
+    }
+}
+
+/// Returns `(time_s, value)` of virtual breakpoint `idx` (in `0..c.point_count()`).
+@inline
+pub fn ControlLane.point_at(c: ControlLane, idx: u64) -> (f64, f64) {
+    if !c.repeated {
+        return (c.times[idx], c.values[idx])
+    }
+    if idx == 0 {
+        return (0.0, c.onset_val)
+    }
+    if idx <= c.interior_count {
+        let p = c.times.len()
+        let flat = c.first_flat + (idx - 1)
+        let rep = flat / p
+        let j = flat % p
+        let song_b = c.rep0_start + rep.to_f64() * c.pat_beats + c.times[j]
+        return ((song_b - c.onset_beat) * c.spb, c.values[j])
+    }
+    (c.end_t, c.end_val)
 }
 
 /// Piecewise-linear value of this controller at `t_s` seconds from note onset.
 pub fn ControlLane.at(c: ControlLane, t_s: f64) -> f64 {
-    let n = c.times.len()
+    let n = c.point_count()
     if n == 0 { return 0.0 }
-    if t_s <= c.times[0] { return c.values[0] }
-    if t_s >= c.times[n - 1] { return c.values[n - 1] }
+    let (t0, v0) = c.point_at(0)
+    if t_s <= t0 { return v0 }
+    let (tn, vn) = c.point_at(n - 1)
+    if t_s >= tn { return vn }
     let lo: u64 = 0
     let hi: u64 = n - 1
     while lo + 1 < hi {
         let mid = (lo + hi) / 2
-        if c.times[mid] <= t_s { lo = mid } else { hi = mid }
+        if c.point_at(mid).0 <= t_s { lo = mid } else { hi = mid }
     }
-    let dt = c.times[hi] - c.times[lo]
-    if dt <= 0.0000001 { return c.values[hi] }
-    let f = (t_s - c.times[lo]) / dt
-    c.values[lo] + (c.values[hi] - c.values[lo]) * f
+    let (t_lo, v_lo) = c.point_at(lo)
+    let (t_hi, v_hi) = c.point_at(hi)
+    let dt = t_hi - t_lo
+    if dt <= 0.0000001 { return v_hi }
+    let f = (t_s - t_lo) / dt
+    v_lo + (v_hi - v_lo) * f
+}
+
+/// Monotonic sequential cursor for `ControlLane`, avoiding per-sample binary search
+/// during sequential audio rendering while matching `ControlLane.at()` identically.
+@derive(Copy)
+pub struct ControlCursor {
+    pub idx: u64 = 0,
+    pub n: u64 = 0,
+    pub t0: f64 = 0.0,
+    pub v0: f64 = 0.0,
+    pub t1: f64 = 0.0,
+    pub v1: f64 = 0.0,
+}
+
+pub fn ControlCursor.new(c: ControlLane) -> ControlCursor {
+    let n = c.point_count()
+    if n == 0 { return ControlCursor {} }
+    let (t0, v0) = c.point_at(0)
+    if n == 1 {
+        return ControlCursor { idx: 0, n: 1, t0, v0, t1: t0, v1: v0 }
+    }
+    let (t1, v1) = c.point_at(1)
+    ControlCursor { idx: 0, n, t0, v0, t1, v1 }
+}
+
+/// Samples `c` at `t_s` seconds, advancing the cursor monotonically in O(1) amortized time.
+@inline
+pub fn ControlCursor.sample(mut cur: ControlCursor, c: ControlLane, t_s: f64) -> f64 {
+    if cur.n == 0 { return 0.0 }
+    if cur.n == 1 { return cur.v0 }
+    if cur.idx == 0 && t_s <= cur.t0 { return cur.v0 }
+    if t_s < cur.t0 { return c.at(t_s) }
+    while t_s >= cur.t1 {
+        if cur.idx + 2 >= cur.n { return cur.v1 }
+        cur.idx += 1
+        cur.t0 = cur.t1
+        cur.v0 = cur.v1
+        let (nt, nv) = c.point_at(cur.idx + 1)
+        cur.t1 = nt
+        cur.v1 = nv
+    }
+    let dt = cur.t1 - cur.t0
+    if dt <= 0.0000001 { return cur.v1 }
+    let f = (t_s - cur.t0) / dt
+    cur.v0 + (cur.v1 - cur.v0) * f
 }
 
 /// What an instrument gets for one note. It knows nothing of the rest of the song, so its
@@ -44,6 +139,10 @@ pub struct Trigger {
     pub beat: f64,
     /// Recorded MIDI controllers overlapping this note, in note-local seconds.
     pub controls: Vec<ControlLane> = [],
+    /// Optional hard cap on frames the caller will keep (`0` = uncapped).
+    /// Instruments keep musical `gate` and release envelopes identical while capping
+    /// buffer allocation and synthesis to `min(natural_frames, max_frames)`.
+    pub max_frames: u64 = 0,
 }
 
 pub fn Trigger.frequency(t: Trigger, fallback: f64) -> f64 {
@@ -82,6 +181,13 @@ pub struct Sound {
 pub fn Sound.new(seconds: f64) -> Sound {
     let n = (std.f64.max(seconds, 0.0) * 48000.0).round().to_u64()
     Sound { samples: Vec.filled<f32>(n * 2, 0.0) }
+}
+
+/// Silence of the given length in seconds, capped to `max_frames` when `max_frames > 0`.
+pub fn Sound.new_capped(seconds: f64, max_frames: u64) -> Sound {
+    let n = (std.f64.max(seconds, 0.0) * 48000.0).round().to_u64()
+    let capped = if max_frames > 0 { std.num.min(n, max_frames) } else { n }
+    Sound { samples: Vec.filled<f32>(capped * 2, 0.0) }
 }
 
 pub fn Sound.frames(s: Sound) -> u64 { s.samples.len() / 2 }

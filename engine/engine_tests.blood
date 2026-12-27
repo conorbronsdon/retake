@@ -409,3 +409,240 @@ test "dsp fall and soft guard degenerate inputs" {
     assert std.f64.is_finite(soft(0.5, 0.0)) && soft(0.5, 0.0) == 0.5
     assert std.f64.is_finite(soft(-0.25, 1.0e-12)) && soft(-0.25, 1.0e-12) == -0.25
 }
+
+/// Reference explicit expansion of a pattern controller across clip repetitions (legacy O(P*R) semantics).
+priv fn ref_expand_control(
+    c: retake.song.Controller, pat_bars: u64, clip: retake.song.ClipPlace,
+    repeat: u64, onset_beat: f64, clip_end_beat: f64, bpb: u64, spb: f64,
+) -> ControlLane {
+    let pat_beats = (std.num.max(pat_bars, 1) * bpb).to_f64()
+    let rep0_start = ((clip.bar - 1) * bpb).to_f64() - (clip.skip * bpb).to_f64()
+    let total_reps = retake.song.clip_repeats(clip, pat_bars)
+    let start_rep = repeat
+    while start_rep > 0 && onset_beat < rep0_start + start_rep.to_f64() * pat_beats - 0.000001 {
+        start_rep -= 1
+    }
+    let local0 = onset_beat - (rep0_start + start_rep.to_f64() * pat_beats)
+    let v0 = retake.song.sample_controller(c, local0) ?? c.points[0].value
+    let times: Vec<f64> = [0.0]
+    let values: Vec<f64> = [v0]
+    let saw_past_end = false
+    let end_rep = start_rep
+    for rep in start_rep..total_reps {
+        let base = rep0_start + rep.to_f64() * pat_beats
+        for pt in c.points {
+            let song_b = base + pt.beat
+            if song_b <= onset_beat + 0.000001 { continue }
+            if song_b > clip_end_beat + 0.001 {
+                saw_past_end = true
+                end_rep = rep
+                break
+            }
+            times.push((song_b - onset_beat) * spb)
+            values.push(pt.value)
+        }
+        if saw_past_end { break }
+    }
+    if saw_past_end && clip_end_beat > onset_beat + 0.000001 {
+        let last_t = (clip_end_beat - onset_beat) * spb
+        let last_at = times[times.len() - 1]
+        if last_t > last_at + 0.000001 {
+            let local_end = clip_end_beat - (rep0_start + end_rep.to_f64() * pat_beats)
+            let v_end = retake.song.sample_controller(c, local_end) ?? c.points[c.points.len() - 1].value
+            times.push(last_t)
+            values.push(v_end)
+        }
+    }
+    ControlLane { name: c.name.clone(), cc: c.cc, times, values }
+}
+
+test "compact repeated ControlLane matches explicit expansion bit-identically without R-fold duplication" {
+    let song_json = r#"{
+  "format": 1, "name": "t", "engine_version": "0.1.0", "tempo": 120, "beats_per_bar": 4,
+  "sections": [ { "name": "one", "bars": 20 } ],
+  "lanes": [ { "id": "bass", "name": "Bass", "sounds": ["sub"] } ],
+  "patterns": [
+    { "name": "b", "lane": "bass", "bars": 1, "notes": [
+      { "at": "1.1.1", "len": 4, "pitch": "A1", "shift": -0.5 },
+      { "at": "1.3.1", "len": 4, "pitch": "C2" }
+    ], "controllers": [
+      { "name": "expression", "cc": 11, "points": [
+        { "beat": 0.0, "value": 0.1 },
+        { "beat": 1.0, "value": 0.6 },
+        { "beat": 2.5, "value": 0.9 },
+        { "beat": 3.9, "value": 0.3 }
+      ] }
+    ] }
+  ],
+  "arrangement": [ { "pattern": "b", "bar": 1, "times": 20 } ]
+}
+"#
+    let loaded = retake.song.parse_song("song.json", song_json)?
+    let song = loaded.song
+    let pat = song.patterns[0]
+    let clip = song.clip(song.arrangement[0])
+    let clip_end = ((clip.bar - 1 + clip.bars) * song.beats_per_bar).to_f64()
+    let spb = 60.0 / song.tempo
+    let hits = plan(loaded, Kit.sounds(Probe {}), ["", "", ""])?
+    assert hits.len() == 40
+
+    // Early note has 20 repeats ahead (~80 virtual breakpoints), yet stores at most P = 4 cycle points!
+    let early = hits[0].trigger.controls[0]
+    assert early.repeated
+    assert early.times.len() <= 4
+    assert early.point_count() >= 75
+
+    // Verify dense sampling parity across every hit (including negative-shift rep 1, mid reps, and final rep).
+    for hi in [0u64, 1, 2, 3, 18, 19, 38, 39] {
+        let hit = hits[hi]
+        let rep = hi / 2
+        let lane = hit.trigger.controls[0]
+        assert lane.times.len() <= 4
+        let expected = ref_expand_control(pat.controllers[0], pat.bars, clip, rep, hit.event.beat.beats, clip_end, song.beats_per_bar, spb)
+        assert lane.point_count() == expected.times.len()
+        for idx in 0..lane.point_count() {
+            let (lt, lv) = lane.point_at(idx)
+            assert (lt - expected.times[idx]).abs() < 1.0e-12
+            assert lv.to_bits() == expected.values[idx].to_bits()
+        }
+        // Check dense interpolation including past clip end (release tail clamping).
+        for step in 0..240u64 {
+            let t_s = step.to_f64() * 0.05
+            assert (lane.at(t_s) - expected.at(t_s)).abs() < 1.0e-12
+        }
+    }
+}
+
+test "ControlCursor matches ControlLane.at bit-identically across plain, repeated, and duplicate-timestamp lanes" {
+    // 1) Plain lane with duplicate timestamps (vertical step) and boundary queries.
+    let plain = ControlLane {
+        name: "cutoff", cc: .Some(74),
+        times: [0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 1.0],
+        values: [0.1, 0.2, 0.4, 0.8, 0.8, 0.3, 0.9],
+    }
+    let cur = ControlCursor.new(plain)
+    for step in 0..600u64 {
+        let t_s = step.to_f64() * 0.002
+        let got = cur.sample(plain, t_s)
+        let want = plain.at(t_s)
+        assert got.to_bits() == want.to_bits()
+    }
+
+    // 2) Compact repeated lane with trimmed clip end.
+    let song_json = r#"{
+  "format": 1, "name": "t", "engine_version": "0.1.0", "tempo": 120, "beats_per_bar": 4,
+  "sections": [ { "name": "one", "bars": 5 } ],
+  "lanes": [ { "id": "bass", "name": "Bass", "sounds": ["sub"] } ],
+  "patterns": [
+    { "name": "b", "lane": "bass", "bars": 2, "notes": [
+      { "at": "1.1.1", "len": 16, "pitch": "A1" }
+    ], "controllers": [
+      { "name": "expression", "cc": 11, "points": [
+        { "beat": 0.0, "value": 0.15 },
+        { "beat": 3.0, "value": 0.95 },
+        { "beat": 6.0, "value": 0.25 }
+      ] }
+    ] }
+  ],
+  "arrangement": [ { "pattern": "b", "bar": 1, "bars": 5 } ]
+}
+"#
+    let loaded = retake.song.parse_song("song.json", song_json)?
+    let hits = plan(loaded, Kit.sounds(Probe {}), ["", "", ""])?
+    assert hits.len() == 3
+    let lane = hits[0].trigger.controls[0]
+    let rcur = ControlCursor.new(lane)
+    for step in 0..1200u64 {
+        let t_s = step.to_f64() * 0.01
+        let got = rcur.sample(lane, t_s)
+        let want = lane.at(t_s)
+        assert got.to_bits() == want.to_bits()
+    }
+}
+
+test "shared SvfCoeff + SvfState matches dual independent Svf instances bit-identically" {
+    let fl = Svf.new(800.0, 1.5)
+    let fr = Svf.new(800.0, 1.5)
+    let coeff = SvfCoeff.new(800.0, 1.5)
+    let sl = SvfState {}
+    let sr = SvfState {}
+    for i in 0..2000u64 {
+        if i % 32 == 0 {
+            let hz = 200.0 + i.to_f64() * 4.0
+            let q = 0.707 + (i.to_f64() / 2000.0) * 3.0
+            fl.set(hz, q)
+            fr.set(hz, q)
+            coeff = SvfCoeff.new(hz, q)
+        }
+        let xl = (i.to_f64() * 0.07).sin()
+        let xr = (i.to_f64() * 0.11).cos()
+        let bl = fl.run(xl)
+        let br = fr.run(xr)
+        let bl2 = sl.run(coeff, xl)
+        let br2 = sr.run(coeff, xr)
+        assert bl.low.to_bits() == bl2.low.to_bits()
+        assert br.low.to_bits() == br2.low.to_bits()
+    }
+}
+
+/// Kit that records max_frames passed by render_lane_rings and respects Sound.new_capped.
+@derive(Copy)
+priv struct CapKit {}
+
+impl Kit for CapKit {
+    fn sounds(kit: CapKit) -> Vec<SoundInfo> {
+        [
+            SoundInfo { sound: "sub", file: "instruments/cap.blood", symbol: "tone", mono: true },
+            SoundInfo { sound: "pad", file: "instruments/cap.blood", symbol: "tone", mono: false },
+        ]
+    }
+    fn play(kit: CapKit, t: Trigger) -> Sound {
+        let out = Sound.new_capped(t.gate + 1.0, t.max_frames)
+        for i in 0..out.frames() {
+            let x = (i.to_f64() * 0.05).sin() * 0.3 * t.gain
+            out.set(i, x, x)
+        }
+        out
+    }
+}
+
+test "render_lane_rings caps mono and song-end frames before synthesis and matches uncapped audio" {
+    let song_json = r#"{
+  "format": 1, "name": "t", "engine_version": "0.1.0", "tempo": 120, "beats_per_bar": 4,
+  "sections": [ { "name": "one", "bars": 1 } ],
+  "lanes": [ { "id": "bass", "name": "Bass", "sounds": ["sub"] } ],
+  "patterns": [
+    { "name": "b", "lane": "bass", "bars": 1, "notes": [
+      { "at": "1.1.1", "len": 16, "pitch": "F1" },
+      { "at": "1.2.1", "len": 12, "pitch": "A1" }
+    ] }
+  ],
+  "arrangement": [ { "pattern": "b", "bar": 1 } ]
+}
+"#
+    let loaded = retake.song.parse_song("song.json", song_json)?
+    let hits = plan(loaded, Kit.sounds(CapKit {}), ["", ""])?
+    let frames: u64 = 60000
+    let done = render_lane_rings(CapKit {}, hits, "bass", frames)
+    // First mono note starts at 0, cut by second note at 24000 (+144 fade) -> 24144 frames.
+    assert done.notes[0].frames == 24144
+    // Second note starts at 24000, cut by song end 60000 -> 36000 frames.
+    assert done.notes[1].frames == 36000
+
+    // Compare against an uncapped direct synthesis of the same notes.
+    let full0 = CapKit {}.play(hits[0].trigger)
+    assert full0.frames() > 24144
+    let cap0 = CapKit {}.play(Trigger { max_frames: 24144, ..hits[0].trigger.clone() })
+    assert cap0.frames() == 24144
+    for i in 0..24144 * 2 {
+        assert full0.samples[i].to_bits() == cap0.samples[i].to_bits()
+    }
+
+    // prepare_key reverse-scan + in-place truncate keeps sustained pitched gate and trims silence.
+    let meta = PrepMeta { lane: "bass", sound: "pad", pitched: true, one_shot: false, release_s: 0.2, mono: false, drum_sounds: [] }
+    let key_buf = prepare_key(CapKit {}, meta, 60, 0.5)
+    assert key_buf.len() == 216000 * 2
+    let meta_os = PrepMeta { lane: "bass", sound: "pad", pitched: false, one_shot: true, release_s: 0.2, mono: false, drum_sounds: ["pad"] }
+    let os_buf = prepare_key(CapKit {}, meta_os, 36, 0.5)
+    assert os_buf.len() > 0 && os_buf.len() <= 216000 * 2
+}

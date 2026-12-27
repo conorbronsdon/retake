@@ -105,9 +105,62 @@ pub fn koto_rain() -> Patch {
 
 // --- Procedural Deterministic Factory Source Buffer (2.0 s @ 48 kHz, Root C4 = 261.6256 Hz) ---
 
-priv struct StereoSample {
-    left: Vec<f32>,
-    right: Vec<f32>,
+pub const NUM_SOURCES: u64 = 8
+pub const NUM_WINDOWS: u64 = 5
+
+pub struct StereoSample {
+    pub left: Vec<f32>,
+    pub right: Vec<f32>,
+}
+
+/// Precomputed factory source textures (0..8) and grain window LUTs (0..5).
+/// Build once and pass to `play_bank(...)` when rendering multiple Grainy notes.
+pub struct GrainyBank {
+    pub sources: Vec<Option<StereoSample>>,
+    pub windows: Vec<Option<Vec<f64>>>,
+}
+
+priv fn window_slot(wtype: i64) -> u64 {
+    if wtype >= 0 && wtype <= 3 { wtype.to_u64() } else { 4u64 }
+}
+
+/// Precomputes all 8 factory source textures and all 5 grain window LUTs.
+pub fn GrainyBank.new() -> GrainyBank {
+    let sources: Vec<Option<StereoSample>> = Vec.with_capacity(NUM_SOURCES)
+    for i in 0..NUM_SOURCES {
+        sources.push(.Some(synth_factory_source(i.to_i64())))
+    }
+    let windows: Vec<Option<Vec<f64>>> = Vec.with_capacity(NUM_WINDOWS)
+    for w in 0..NUM_WINDOWS {
+        windows.push(.Some(build_window_lut(w.to_i64())))
+    }
+    GrainyBank { sources, windows }
+}
+
+/// Precomputes only the requested factory source indices and window types.
+pub fn GrainyBank.for_subset(source_indices: Vec<i64>, window_types: Vec<i64>) -> GrainyBank {
+    let sources: Vec<Option<StereoSample>> = Vec.with_capacity(NUM_SOURCES)
+    for _ in 0..NUM_SOURCES { sources.push(.None) }
+    for si in source_indices {
+        let idx = std.num.clamp(si, 0, 7).to_u64()
+        if sources[idx] is .None {
+            sources[idx] = .Some(synth_factory_source(idx.to_i64()))
+        }
+    }
+    let windows: Vec<Option<Vec<f64>>> = Vec.with_capacity(NUM_WINDOWS)
+    for _ in 0..NUM_WINDOWS { windows.push(.None) }
+    for wt in window_types {
+        let idx = window_slot(wt)
+        if windows[idx] is .None {
+            windows[idx] = .Some(build_window_lut(idx.to_i64()))
+        }
+    }
+    GrainyBank { sources, windows }
+}
+
+/// Precomputes only the sources and windows used by built-in `rt_strata_*` presets.
+pub fn GrainyBank.for_builtins() -> GrainyBank {
+    GrainyBank.for_subset([0, 1], [1, 3])
 }
 
 priv fn synth_factory_source(src_idx: i64) -> StereoSample {
@@ -167,6 +220,14 @@ priv fn synth_factory_source(src_idx: i64) -> StereoSample {
     let pans: [f64; 8] = [0.46, 0.54, 0.34, 0.68, 0.28, 0.72, 0.22, 0.78]
     let swell_hz: [f64; 8] = [0.35, 0.29, 0.47, 0.61, 0.41, 0.73, 0.53, 0.67]
     let phases: [f64; 8] = [0.0, 0.7, 1.4, 2.1, 2.9, 3.8, 4.6, 5.4]
+    let swell_w: [f64; 8] = [0.0; 8]
+    let part_w: [f64; 8] = [0.0; 8]
+    let inv_pans: [f64; 8] = [0.0; 8]
+    for k in 0..8u64 {
+        swell_w[k] = retake.instruments.TAU * swell_hz[k]
+        part_w[k] = retake.instruments.TAU * (f0 * ratios[k])
+        inv_pans[k] = 1.0 - pans[k]
+    }
 
     let air_bp_l = retake.instruments.Biquad {}
     let air_bp_r = retake.instruments.Biquad {}
@@ -187,10 +248,10 @@ priv fn synth_factory_source(src_idx: i64) -> StereoSample {
         let sl: f64 = 0.0
         let sr: f64 = 0.0
         for k in 0..8u64 {
-            let sw = 0.62 + 0.38 * (retake.instruments.TAU * swell_hz[k] * t + phases[k]).sin()
-            let ph = retake.instruments.TAU * (f0 * ratios[k] * drift) * t + phases[k]
+            let sw = 0.62 + 0.38 * (swell_w[k] * t + phases[k]).sin()
+            let ph = part_w[k] * drift * t + phases[k]
             let v = ph.sin() * amps[k] * sw * decay_shape
-            sl += v * (1.0 - pans[k])
+            sl += v * inv_pans[k]
             sr += v * pans[k]
         }
         let air = 0.08 * decay_shape
@@ -248,7 +309,7 @@ priv fn build_window_lut(wtype: i64) -> Vec<f64> {
 }
 
 @inline
-priv fn lookup_window(lut: Vec<f64>, phase: f64) -> f64 {
+priv fn lookup_window(lut: [f64], phase: f64) -> f64 {
     let p = std.f64.clamp(phase, 0.0, 1.0) * 1024.0
     let idx = std.num.min(p.floor().to_u64(), 1023u64)
     let frac = p - idx.to_f64()
@@ -257,7 +318,7 @@ priv fn lookup_window(lut: Vec<f64>, phase: f64) -> f64 {
 
 /// 4-point Cubic Hermite (Catmull-Rom) interpolation with branch-only bounds wrap.
 @inline
-priv fn read_sample_hermite(buf: Vec<f32>, pos_in: f64) -> f64 {
+priv fn read_sample_hermite(buf: [f32], pos_in: f64) -> f64 {
     let len = buf.len()
     let len_f = len.to_f64()
     let pos = pos_in - (pos_in / len_f).floor() * len_f
@@ -293,19 +354,19 @@ priv struct Grain {
     amp: f64 = 1.0,
 }
 
-/// Renders one note (or chord) through the STRATA granular synthesizer engine.
-pub fn play(t: retake.engine.Trigger, p: Patch) -> retake.engine.Sound {
+priv fn render_with(
+    t: retake.engine.Trigger, p: Patch,
+    src_l: [f32], src_r: [f32], win_lut: [f64],
+) -> retake.engine.Sound {
     let rel_sec = std.f64.clamp(p.env_release, 0.06, 2.5)
-    let out = retake.engine.Sound.new(t.gate + rel_sec + 0.02)
+    let out = retake.engine.Sound.new_capped(t.gate + rel_sec + 0.02, t.max_frames)
     let pitches = retake.instruments.trigger_pitches(t, 261.625565)
     let n_voices = pitches.len()
     let norm = 1.0 / (n_voices.to_f64()).sqrt()
 
-    let src = synth_factory_source(p.source_index)
-    let win_lut = build_window_lut(p.window_type)
     let drv = 1.0 + p.filter_drive * 2.2
     let inv_tanh_drv = 1.0 / drv.tanh()
-    let src_len_f = src.left.len().to_f64()
+    let src_len_f = src_l.len().to_f64()
     let root_hz = 261.625565
     let grain_samples = std.f64.clamp(p.grain_size_ms * 0.001 * retake.instruments.RATE, 512.0, 28800.0)
     let grain_phase_inc = 1.0 / grain_samples
@@ -402,8 +463,8 @@ pub fn play(t: retake.engine.Trigger, p: Patch) -> retake.engine.Sound {
                 if !grains[g_i].active { continue }
                 active_cnt += 1
                 let win = lookup_window(win_lut, grains[g_i].phase)
-                let s_l = read_sample_hermite(src.left, grains[g_i].src_pos)
-                let s_r = read_sample_hermite(src.right, grains[g_i].src_pos)
+                let s_l = read_sample_hermite(src_l, grains[g_i].src_pos)
+                let s_r = read_sample_hermite(src_r, grains[g_i].src_pos)
                 let g_amp = win * grains[g_i].amp
                 sum_l += s_l * g_amp * grains[g_i].pan_l
                 sum_r += s_r * g_amp * grains[g_i].pan_r
@@ -452,4 +513,40 @@ pub fn play(t: retake.engine.Trigger, p: Patch) -> retake.engine.Sound {
         }
     }
     out
+}
+
+/// Renders one note (or chord) through STRATA using a precomputed `GrainyBank`
+/// (reuses factory source textures and window LUTs across repeated triggers).
+pub fn play_bank(t: retake.engine.Trigger, p: Patch, bank: GrainyBank) -> retake.engine.Sound {
+    let s_idx = std.num.clamp(p.source_index, 0, 7).to_u64()
+    let w_idx = window_slot(p.window_type)
+    let have_s = s_idx < bank.sources.len() && bank.sources[s_idx] is .Some(_)
+    let have_w = w_idx < bank.windows.len() && bank.windows[w_idx] is .Some(_)
+    if have_s && have_w {
+        if bank.sources[s_idx] is .Some(src) && bank.windows[w_idx] is .Some(win) {
+            return render_with(t, p, src.left.view_of(), src.right.view_of(), win.view_of())
+        }
+    }
+    if have_s {
+        let win_owned = build_window_lut(p.window_type)
+        if bank.sources[s_idx] is .Some(src) {
+            return render_with(t, p, src.left.view_of(), src.right.view_of(), win_owned.view_of())
+        }
+    }
+    if have_w {
+        let src_owned = synth_factory_source(p.source_index)
+        if bank.windows[w_idx] is .Some(win) {
+            return render_with(t, p, src_owned.left.view_of(), src_owned.right.view_of(), win.view_of())
+        }
+    }
+    let src = synth_factory_source(p.source_index)
+    let win = build_window_lut(p.window_type)
+    render_with(t, p, src.left.view_of(), src.right.view_of(), win.view_of())
+}
+
+/// Renders one note (or chord) through the STRATA granular synthesizer engine.
+pub fn play(t: retake.engine.Trigger, p: Patch) -> retake.engine.Sound {
+    let src = synth_factory_source(p.source_index)
+    let win_lut = build_window_lut(p.window_type)
+    render_with(t, p, src.left.view_of(), src.right.view_of(), win_lut.view_of())
 }

@@ -23,9 +23,11 @@ priv fn ring(sound: Sound, n: u64) -> f64 {
     let peak: f32 = 0.0
     for i in 0..n * 2 { peak = std.f32.max(peak, sound.samples[i].abs()) }
     let floor = std.f32.max(peak * 0.01, 0.0001)
-    let last: u64 = 0
-    for i in 0..n {
-        if sound.samples[i * 2].abs() >= floor || sound.samples[i * 2 + 1].abs() >= floor { last = i + 1 }
+    let last: u64 = n
+    while last > 0 {
+        let idx = (last - 1) * 2
+        if sound.samples[idx].abs() >= floor || sound.samples[idx + 1].abs() >= floor { break }
+        last -= 1
     }
     last.to_f64() / 48000.0
 }
@@ -48,6 +50,13 @@ priv fn apply_controls(mut sound: Sound, controls: Vec<ControlLane>, n: u64) {
         else if c.cc == .Some(71) || c.name == "resonance" { res_i = .Some(i) }
     }
     if vol_i is .None && exp_i is .None && pan_i is .None && cut_i is .None { return }
+
+    let vol_cursor = if vol_i is .Some(k) { ControlCursor.new(controls[k]) } else { ControlCursor {} }
+    let exp_cursor = if exp_i is .Some(k) { ControlCursor.new(controls[k]) } else { ControlCursor {} }
+    let pan_cursor = if pan_i is .Some(k) { ControlCursor.new(controls[k]) } else { ControlCursor {} }
+    let cut_cursor = if cut_i is .Some(k) { ControlCursor.new(controls[k]) } else { ControlCursor {} }
+    let res_cursor = if res_i is .Some(k) { ControlCursor.new(controls[k]) } else { ControlCursor {} }
+
     // 5 ms 1-pole smoother prevents zipper noise on stepped MIDI CCs.
     let alpha: f64 = 1.0 - (-1.0f64 / (0.005 * 48000.0)).exp()
     let g_cur: f64 = 1.0
@@ -56,33 +65,50 @@ priv fn apply_controls(mut sound: Sound, controls: Vec<ControlLane>, n: u64) {
     let pan_cur: f64 = if pan_i is .Some(k) { std.f64.clamp(controls[k].at(0.0), 0.0, 1.0) } else { 0.5 }
     let cut_cur: f64 = if cut_i is .Some(k) { std.f64.clamp(controls[k].at(0.0), 0.0, 1.0) } else { 1.0 }
     let res_cur: f64 = if res_i is .Some(k) { std.f64.clamp(controls[k].at(0.0), 0.0, 1.0) } else { 0.0 }
-    let hz0 = 80.0 * std.f64.pow(225.0, cut_cur)
-    let q0 = 0.707 + res_cur * 5.0
-    let fl = Svf.new(hz0, q0)
-    let fr = Svf.new(hz0, q0)
+
+    let last_cut = cut_cur
+    let last_res = res_cur
+    let svf_coeff = if cut_i is .Some(_) {
+        let hz0 = 80.0 * std.f64.pow(225.0, cut_cur)
+        let q0 = 0.707 + res_cur * 5.0
+        SvfCoeff.new(hz0, q0)
+    } else {
+        SvfCoeff {}
+    }
+    let sl = SvfState {}
+    let sr = SvfState {}
+
+    let last_pan = pan_cur
+    let pan_ang0 = pan_cur * (std.f64.PI * 0.5)
+    let pan_l = pan_ang0.cos() * 1.4142135623730951
+    let pan_r = pan_ang0.sin() * 1.4142135623730951
+
     for i in 0..n {
         let t_s = i.to_f64() / 48000.0
         let g_tgt: f64 = 1.0
-        if vol_i is .Some(k) { g_tgt = g_tgt * std.f64.clamp(controls[k].at(t_s), 0.0, 1.0) }
-        if exp_i is .Some(k) { g_tgt = g_tgt * std.f64.clamp(controls[k].at(t_s), 0.0, 1.0) }
+        if vol_i is .Some(k) { g_tgt = g_tgt * std.f64.clamp(vol_cursor.sample(controls[k], t_s), 0.0, 1.0) }
+        if exp_i is .Some(k) { g_tgt = g_tgt * std.f64.clamp(exp_cursor.sample(controls[k], t_s), 0.0, 1.0) }
         g_cur += alpha * (g_tgt - g_cur)
 
         let l = sound.samples[i * 2].to_f64()
         let r = sound.samples[i * 2 + 1].to_f64()
 
         if cut_i is .Some(k) {
-            let ct = std.f64.clamp(controls[k].at(t_s), 0.0, 1.0)
+            let ct = std.f64.clamp(cut_cursor.sample(controls[k], t_s), 0.0, 1.0)
             cut_cur += alpha * (ct - cut_cur)
             if res_i is .Some(rk) {
-                let rt = std.f64.clamp(controls[rk].at(t_s), 0.0, 1.0)
+                let rt = std.f64.clamp(res_cursor.sample(controls[rk], t_s), 0.0, 1.0)
                 res_cur += alpha * (rt - res_cur)
             }
-            let hz = 80.0 * std.f64.pow(225.0, cut_cur)
-            let q = 0.707 + res_cur * 5.0
-            fl.set(hz, q)
-            fr.set(hz, q)
-            let wl = fl.run(l).low
-            let wr = fr.run(r).low
+            if (cut_cur - last_cut).abs() > 1.0e-7 || (res_cur - last_res).abs() > 1.0e-7 {
+                let hz = 80.0 * std.f64.pow(225.0, cut_cur)
+                let q = 0.707 + res_cur * 5.0
+                svf_coeff = SvfCoeff.new(hz, q)
+                last_cut = cut_cur
+                last_res = res_cur
+            }
+            let wl = sl.run(svf_coeff, l).low
+            let wr = sr.run(svf_coeff, r).low
             // Crossfade smoothly to dry near fully open cutoff with zero resonance to avoid bypass pops.
             let wet_c = std.f64.clamp((0.995 - cut_cur) / 0.035, 0.0, 1.0)
             let wet_r = std.f64.clamp(res_cur / 0.02, 0.0, 1.0)
@@ -92,12 +118,17 @@ priv fn apply_controls(mut sound: Sound, controls: Vec<ControlLane>, n: u64) {
         }
 
         if pan_i is .Some(k) {
-            let pt = std.f64.clamp(controls[k].at(t_s), 0.0, 1.0)
+            let pt = std.f64.clamp(pan_cursor.sample(controls[k], t_s), 0.0, 1.0)
             pan_cur += alpha * (pt - pan_cur)
-            let ang = pan_cur * (std.f64.PI * 0.5)
-            // Normalize so center (0.5) has unity gain (1.0, 1.0).
-            l = l * ang.cos() * 1.4142135623730951
-            r = r * ang.sin() * 1.4142135623730951
+            if (pan_cur - last_pan).abs() > 1.0e-7 {
+                let ang = pan_cur * (std.f64.PI * 0.5)
+                // Normalize so center (0.5) has unity gain (1.0, 1.0).
+                pan_l = ang.cos() * 1.4142135623730951
+                pan_r = ang.sin() * 1.4142135623730951
+                last_pan = pan_cur
+            }
+            l = l * pan_l
+            r = r * pan_r
         }
 
         l = l * g_cur
@@ -117,10 +148,11 @@ priv fn control_curves(controls: Vec<ControlLane>, existing: Vec<retake.song.Cur
         let name = if used.contains(ctrl.name) { "midi_${ctrl.name}" } else { ctrl.name.clone() }
         let frames: Vec<u32> = []
         let values: Vec<f32> = []
+        let cur = ControlCursor.new(ctrl)
         let i: u64 = 0
         while i < n {
             frames.push(i.to_u32())
-            values.push(ctrl.at(i.to_f64() / 48000.0).to_f32())
+            values.push(cur.sample(ctrl, i.to_f64() / 48000.0).to_f32())
             if i + 1 == n { break }
             i = std.num.min(i + TRACE_EVERY, n - 1)
         }
@@ -141,16 +173,22 @@ pub fn render_lane_rings<K: Kit>(kit: K, hits: Vec<Hit>, lane: str, frames: u64)
         let hit = hits[mine[k]]
         let start = hit.event.start_frame
         if start >= frames { continue }
-        let sound = Kit.play(kit, hit.trigger)
-        let n = std.num.min(sound.frames(), frames - start)
+        let limit = frames - start
         // A mono sound stops where the next later note of the lane begins.
         if hit.mono {
             let j = k + 1
             while j < mine.len() && hits[mine[j]].event.start_frame <= start { j += 1 }
             if j < mine.len() {
-                n = std.num.min(n, hits[mine[j]].event.start_frame - start + 144)
+                limit = std.num.min(limit, hits[mine[j]].event.start_frame - start + 144)
             }
         }
+        let trigger = if hit.trigger.max_frames > 0 && hit.trigger.max_frames <= limit {
+            hit.trigger.clone()
+        } else {
+            Trigger { max_frames: limit, ..hit.trigger.clone() }
+        }
+        let sound = Kit.play(kit, trigger)
+        let n = std.num.min(sound.frames(), limit)
         apply_controls(mut sound, hit.trigger.controls, n)
         let curves = curves_of(sound.traces, hit.event.id, n)
         for cc in move control_curves(hit.trigger.controls, curves, hit.event.id, n) { curves.push(move cc) }

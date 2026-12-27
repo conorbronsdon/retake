@@ -261,13 +261,23 @@ priv struct JunoVcf {
     s2: f64 = 0.0,
     s3: f64 = 0.0,
     last_y4: f64 = 0.0,
+    k: f64 = 0.0,
+    comp: f64 = 1.0,
     up: retake.instruments.Halfband2xUp,
     decim: retake.instruments.Halfband2x,
     rng: retake.engine.Rng,
 }
 
-priv fn JunoVcf.new(seed: u64) -> JunoVcf {
-    JunoVcf { up: retake.instruments.Halfband2xUp {}, decim: retake.instruments.Halfband2x {}, rng: retake.engine.Rng.new(seed) }
+priv fn JunoVcf.new(seed: u64, res01: f64) -> JunoVcf {
+    let r = std.f64.clamp(res01, 0.0, 1.0)
+    let k = 4.48 * std.f64.pow(r, 0.92)
+    let comp = 1.0 + 0.48 * (k * 0.25)
+    JunoVcf {
+        k, comp,
+        up: retake.instruments.Halfband2xUp {},
+        decim: retake.instruments.Halfband2x {},
+        rng: retake.engine.Rng.new(seed),
+    }
 }
 
 @inline
@@ -331,17 +341,14 @@ priv fn JunoVcf.tick_os(mut v: JunoVcf, x_in: f64, g: f64, k: f64, comp: f64) ->
 }
 
 @inline
-priv fn JunoVcf.tick(mut v: JunoVcf, x: f64, cutoff_hz: f64, res01: f64) -> f64 {
+priv fn JunoVcf.tick(mut v: JunoVcf, x: f64, cutoff_hz: f64) -> f64 {
     let os_rate = 2.0 * retake.instruments.RATE
     let fc = std.f64.clamp(cutoff_hz, 7.0, std.f64.min(22000.0, 0.43 * os_rate))
     let g = (retake.instruments.PI * fc / os_rate).tan()
-    let r = std.f64.clamp(res01, 0.0, 1.0)
-    let k = 4.48 * std.f64.pow(r, 0.92)
-    let comp = 1.0 + 0.48 * (k * 0.25)
 
     let os_in = v.up.upsample(x)
-    let y_os0 = v.tick_os(os_in.0, g, k, comp)
-    let y_os1 = v.tick_os(os_in.1, g, k, comp)
+    let y_os0 = v.tick_os(os_in.0, g, v.k, v.comp)
+    let y_os1 = v.tick_os(os_in.1, g, v.k, v.comp)
 
     v.decim.decimate(y_os0, y_os1)
 }
@@ -499,7 +506,7 @@ priv struct VoiceState {
 /// Renders one note (or chord) through the JUNO-X 60 engine.
 pub fn play(t: retake.engine.Trigger, p: Patch) -> retake.engine.Sound {
     let rel_sec = if p.vca_mode == 1 { 0.04 } else { std.f64.min(slider_to_decay_sec(p.env_r), 3.0) }
-    let out = retake.engine.Sound.new(t.gate + rel_sec + 0.02)
+    let out = retake.engine.Sound.new_capped(t.gate + rel_sec + 0.02, t.max_frames)
     let pitches = retake.instruments.trigger_pitches(t, 261.625565)
     let n_voices = pitches.len()
     let norm = 1.0 / (n_voices.to_f64()).sqrt()
@@ -518,10 +525,11 @@ pub fn play(t: retake.engine.Trigger, p: Patch) -> retake.engine.Sound {
         let p_cal = if cal_idx == 0 { 1.1 } else if cal_idx == 1 { -1.4 } else if cal_idx == 2 { 0.6 } else if cal_idx == 3 { -0.8 } else if cal_idx == 4 { 1.6 } else { -1.0 }
         let pw_cal = if cal_idx == 0 { 0.005 } else if cal_idx == 1 { -0.006 } else if cal_idx == 2 { 0.003 } else if cal_idx == 3 { -0.004 } else if cal_idx == 4 { 0.007 } else { -0.005 }
         let env_sc = 1.0 + age * (e_sc - 1.0)
+        let res_eff = std.f64.clamp(p.vcf_res + age * r_cal, 0.0, 1.0)
         voices.push(VoiceState {
             dco: JunoDco.new(retake.instruments.mix_seed(t.seed, k * 2 + 1)),
             hpf: JunoHpf.new(p.hpf_mode),
-            vcf: JunoVcf.new(retake.instruments.mix_seed(t.seed, k * 2 + 2)),
+            vcf: JunoVcf.new(retake.instruments.mix_seed(t.seed, k * 2 + 2), res_eff),
             env: JunoEnv.new(p.env_a, p.env_d, p.env_s, p.env_r, env_sc),
             cur_midi: start_m,
             target_midi: target_m,
@@ -599,8 +607,7 @@ pub fn play(t: retake.engine.Trigger, p: Patch) -> retake.engine.Sound {
             let lfo_oct = lfo_val * p.vcf_lfo * 4.0
             let total_oct = base_oct + (kybd_semi + voices[k].cutoff_cal_semi) / 12.0 + env_oct + lfo_oct
             let cutoff_hz = 16.3516 * std.f64.exp2(std.f64.clamp(total_oct, -1.2, 10.6))
-            let res_eff = std.f64.clamp(p.vcf_res + voices[k].res_cal, 0.0, 1.0)
-            let vcf_out = voices[k].vcf.tick(hpf_out, cutoff_hz, res_eff)
+            let vcf_out = voices[k].vcf.tick(hpf_out, cutoff_hz)
 
             let raw_vca = vcf_out * vca_env * vca_gain * 0.78
             let voice_out = retake.instruments.soft_knee_limit(raw_vca, 1.35, 2.15)

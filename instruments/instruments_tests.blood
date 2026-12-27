@@ -811,3 +811,185 @@ test "regression: fablesynth gain silence/boost, DST_PITCH mip match, drive clam
     }
     assert diff_b > diff_f * 1.1
 }
+
+@derive(Copy)
+priv struct EmptyKit {}
+
+impl retake.engine.Kit for EmptyKit {
+    fn sounds(kit: EmptyKit) -> Vec<retake.engine.SoundInfo> { [] }
+    fn play(kit: EmptyKit, t: retake.engine.Trigger) -> retake.engine.Sound { retake.engine.Sound.new(0.0) }
+}
+
+priv fn assert_prefix_bit_identical(full: retake.engine.Sound, capped: retake.engine.Sound, expected_frames: u64) {
+    assert capped.frames() == expected_frames
+    assert full.frames() >= expected_frames
+    for i in 0..expected_frames * 2 {
+        assert full.samples[i].to_bits() == capped.samples[i].to_bits()
+    }
+}
+
+test "perf: grainy GrainyBank and WithBuiltins match standalone play bit-identically" {
+    let full_bank = retake.instruments.grainy.GrainyBank.new()
+    assert full_bank.sources.len() == retake.instruments.grainy.NUM_SOURCES
+    assert full_bank.windows.len() == retake.instruments.grainy.NUM_WINDOWS
+
+    let t = trig("strata", [261.63, 329.63], 0.20, 2101)
+    let presets: Vec<retake.instruments.grainy.Patch> = [
+        retake.instruments.grainy.nordic_horizon(),
+        retake.instruments.grainy.glass_cathedral(),
+        retake.instruments.grainy.submerged_monolith(),
+        retake.instruments.grainy.pharlight_choir(),
+        retake.instruments.grainy.felt_nocturne(),
+        retake.instruments.grainy.koto_rain(),
+    ]
+    for p in presets {
+        assert_bit_identical(
+            retake.instruments.grainy.play(t, p),
+            retake.instruments.grainy.play_bank(t, p, full_bank),
+        )
+    }
+
+    // Builtins subset bank caches sources 0 & 1 and falls back cleanly for uncached sources.
+    let b_bank = retake.instruments.grainy.GrainyBank.for_builtins()
+    assert b_bank.sources[0] is .Some(_) && b_bank.sources[1] is .Some(_)
+    assert b_bank.sources[4] is .None
+    assert_bit_identical(
+        retake.instruments.grainy.play(t, retake.instruments.grainy.nordic_horizon()),
+        retake.instruments.grainy.play_bank(t, retake.instruments.grainy.nordic_horizon(), b_bank),
+    )
+    assert_bit_identical(
+        retake.instruments.grainy.play(t, retake.instruments.grainy.submerged_monolith()),
+        retake.instruments.grainy.play_bank(t, retake.instruments.grainy.submerged_monolith(), b_bank),
+    )
+
+    // WithBuiltins wrapper uses cached GrainyBank for rt_strata_horizon and rt_strata_glass.
+    let kit = WithBuiltins { song: EmptyKit {} }
+    let th = trig("rt_strata_horizon", [261.63], 0.15, 2102)
+    let tg = trig("rt_strata_glass", [329.63], 0.15, 2103)
+    assert_bit_identical(
+        retake.engine.Kit.play(kit, th),
+        retake.instruments.grainy.play(th, retake.instruments.grainy.nordic_horizon()),
+    )
+    assert_bit_identical(
+        retake.engine.Kit.play(kit, tg),
+        retake.instruments.grainy.play(tg, retake.instruments.grainy.glass_cathedral()),
+    )
+}
+
+test "perf: fablesynth compact subset allocation and bit-identical parity with play_bank" {
+    let sub = retake.instruments.fablesynth.build_table_subset(0, 3, 5, 2, 4)
+    assert sub.frame_base == 3 && sub.frames == 3
+    assert sub.mip_base == 2 && sub.mips == 3
+    assert sub.data.len() == 3 * 3 * retake.instruments.fablesynth.WT_SIZE
+    assert sub.data.len() < retake.instruments.fablesynth.WT_FRAMES * retake.instruments.fablesynth.WT_MIPS * retake.instruments.fablesynth.WT_SIZE
+
+    let (sb, sm, ssq) = retake.instruments.fablesynth.build_sub_square_compact(2, 4)
+    assert sb == 2 && sm == 3 && ssq.len() == 3 * retake.instruments.fablesynth.SUBSQ_SIZE
+
+    let bank = retake.instruments.fablesynth.Bank.new()
+    let t = trig("wt_compact", [261.63, 392.0], 0.16, 2201)
+    let patches: Vec<retake.instruments.fablesynth.Patch> = [
+        retake.instruments.fablesynth.init(),
+        retake.instruments.fablesynth.velvet_pad(),
+        retake.instruments.fablesynth.hyper_saw(),
+        retake.instruments.fablesynth.twin_sky(),
+        retake.instruments.fablesynth.talkbox_bass(),
+        retake.instruments.fablesynth.sync_lead(),
+    ]
+    for p in patches {
+        assert_bit_identical(
+            retake.instruments.fablesynth.play(t, p),
+            retake.instruments.fablesynth.play_bank(t, p, bank),
+        )
+    }
+}
+
+test "perf: max_frames truncation is bit-identical to full render across all instruments" {
+    let cap: u64 = 4800
+    let t_full = trig("cap_test", [261.63], 0.35, 2301)
+    let t_cap = retake.engine.Trigger { max_frames: cap, ..t_full.clone() }
+
+    assert_prefix_bit_identical(
+        retake.instruments.moogx.play(t_full, retake.instruments.moogx.funky_worm_bass()),
+        retake.instruments.moogx.play(t_cap, retake.instruments.moogx.funky_worm_bass()),
+        cap,
+    )
+    assert_prefix_bit_identical(
+        retake.instruments.junox.play(t_full, retake.instruments.junox.warm_strings()),
+        retake.instruments.junox.play(t_cap, retake.instruments.junox.warm_strings()),
+        cap,
+    )
+    assert_prefix_bit_identical(
+        retake.instruments.prophetx.play(t_full, retake.instruments.prophetx.prophet_brass_78()),
+        retake.instruments.prophetx.play(t_cap, retake.instruments.prophetx.prophet_brass_78()),
+        cap,
+    )
+    assert_prefix_bit_identical(
+        retake.instruments.prophetx.play(t_full, retake.instruments.prophetx.warm_rev2_strings()),
+        retake.instruments.prophetx.play(t_cap, retake.instruments.prophetx.warm_rev2_strings()),
+        cap,
+    )
+    assert_prefix_bit_identical(
+        retake.instruments.hammondx.play(t_full, retake.instruments.hammondx.jimmy_jazz()),
+        retake.instruments.hammondx.play(t_cap, retake.instruments.hammondx.jimmy_jazz()),
+        cap,
+    )
+    assert_prefix_bit_identical(
+        retake.instruments.dxxx.play(t_full, retake.instruments.dxxx.epiano1()),
+        retake.instruments.dxxx.play(t_cap, retake.instruments.dxxx.epiano1()),
+        cap,
+    )
+    assert_prefix_bit_identical(
+        retake.instruments.choirx.play(t_full, retake.instruments.choirx.cathedral_satb_aah()),
+        retake.instruments.choirx.play(t_cap, retake.instruments.choirx.cathedral_satb_aah()),
+        cap,
+    )
+
+    let gb = retake.instruments.grainy.GrainyBank.for_builtins()
+    assert_prefix_bit_identical(
+        retake.instruments.grainy.play_bank(t_full, retake.instruments.grainy.nordic_horizon(), gb),
+        retake.instruments.grainy.play_bank(t_cap, retake.instruments.grainy.nordic_horizon(), gb),
+        cap,
+    )
+
+    let fs_bank = retake.instruments.fablesynth.Bank.new()
+    assert_prefix_bit_identical(
+        retake.instruments.fablesynth.play(t_full, retake.instruments.fablesynth.acid_line()),
+        retake.instruments.fablesynth.play(t_cap, retake.instruments.fablesynth.acid_line()),
+        cap,
+    )
+    assert_prefix_bit_identical(
+        retake.instruments.fablesynth.play_bank(t_full, retake.instruments.fablesynth.velvet_pad(), fs_bank),
+        retake.instruments.fablesynth.play_bank(t_cap, retake.instruments.fablesynth.velvet_pad(), fs_bank),
+        cap,
+    )
+
+    // DrumX: all entry points respect max_frames
+    let dt_full = trig("drum_cap", [], 0.20, 2302)
+    let dt_cap = retake.engine.Trigger { max_frames: 2400, ..dt_full.clone() }
+    assert_prefix_bit_identical(
+        retake.instruments.drumx.kick(dt_full, retake.instruments.drumx.kick_acoustic()),
+        retake.instruments.drumx.kick(dt_cap, retake.instruments.drumx.kick_acoustic()),
+        2400,
+    )
+    assert_prefix_bit_identical(
+        retake.instruments.drumx.snare(dt_full, retake.instruments.drumx.snare_maple()),
+        retake.instruments.drumx.snare(dt_cap, retake.instruments.drumx.snare_maple()),
+        2400,
+    )
+    assert_prefix_bit_identical(
+        retake.instruments.drumx.clap(dt_full, retake.instruments.drumx.clap_studio()),
+        retake.instruments.drumx.clap(dt_cap, retake.instruments.drumx.clap_studio()),
+        2400,
+    )
+    assert_prefix_bit_identical(
+        retake.instruments.drumx.tom(dt_full, retake.instruments.drumx.tom_floor()),
+        retake.instruments.drumx.tom(dt_cap, retake.instruments.drumx.tom_floor()),
+        2400,
+    )
+    assert_prefix_bit_identical(
+        retake.instruments.drumx.crash(dt_full, retake.instruments.drumx.crash_bronze()),
+        retake.instruments.drumx.crash(dt_cap, retake.instruments.drumx.crash_bronze()),
+        2400,
+    )
+}

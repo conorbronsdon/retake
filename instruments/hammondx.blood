@@ -450,7 +450,7 @@ priv fn Leslie.tick(mut l: Leslie, x: f64) -> (f64, f64) {
 /// Renders one note (or chord) through the HammondX B-3 tonewheel organ engine.
 pub fn play(t: retake.engine.Trigger, p: Patch) -> retake.engine.Sound {
     let rel_sec = 0.06
-    let out = retake.engine.Sound.new(t.gate + rel_sec)
+    let out = retake.engine.Sound.new_capped(t.gate + rel_sec, t.max_frames)
     let pitches = retake.instruments.trigger_pitches(t, 261.625565)
     let n_notes = pitches.len()
     let rng = retake.engine.Rng.new(t.seed)

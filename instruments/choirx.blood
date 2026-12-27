@@ -390,7 +390,7 @@ priv fn vowel_coords(vowel: str, default_x: f64, default_y: f64) -> (f64, f64) {
 /// Renders one note (or chord) through the CHOIRX vocal & choir engine.
 pub fn play(t: retake.engine.Trigger, p: Patch) -> retake.engine.Sound {
     let rel_sec = std.f64.clamp(p.release, 0.05, 2.5)
-    let out = retake.engine.Sound.new(t.gate + rel_sec + 0.02)
+    let out = retake.engine.Sound.new_capped(t.gate + rel_sec + 0.02, t.max_frames)
     let pitches = retake.instruments.trigger_pitches(t, 261.625565)
     let n_voices = pitches.len()
     let n_singers: u64 = if p.ensemble_size <= 0 { 1 } else if p.ensemble_size == 1 { 2 } else if p.ensemble_size == 2 { 4 } else { 6 }

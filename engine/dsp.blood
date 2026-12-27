@@ -44,6 +44,38 @@ pub fn Osc.pulse(mut o: Osc, hz: f64, width: f64) -> f64 {
     naive + blep(p, dt) - blep(q - q.floor(), dt)
 }
 
+/// Precomputed zero-delay SVF coefficients, shareable across stereo channels.
+@derive(Copy)
+pub struct SvfCoeff {
+    pub a1: f64 = 0.0, pub a2: f64 = 0.0, pub a3: f64 = 0.0, pub k: f64 = 1.0,
+}
+
+pub fn SvfCoeff.new(cutoff: f64, q: f64) -> SvfCoeff {
+    let hz = std.f64.clamp(cutoff, 10.0, 21000.0)
+    let g = (std.f64.PI * hz / 48000.0).tan()
+    let k = 1.0 / std.f64.max(q, 0.05)
+    let a1 = 1.0 / (1.0 + g * (g + k))
+    let a2 = g * a1
+    let a3 = g * a2
+    SvfCoeff { a1, a2, a3, k }
+}
+
+/// Per-channel integrator state for a zero-delay SVF driven by shared `SvfCoeff`.
+@derive(Copy)
+pub struct SvfState {
+    pub ic1: f64 = 0.0, pub ic2: f64 = 0.0,
+}
+
+@inline
+pub fn SvfState.run(mut s: SvfState, c: SvfCoeff, x: f64) -> Bands {
+    let v3 = x - s.ic2
+    let v1 = c.a1 * s.ic1 + c.a2 * v3
+    let v2 = s.ic2 + c.a2 * s.ic1 + c.a3 * v3
+    s.ic1 = 2.0 * v1 - s.ic1
+    s.ic2 = 2.0 * v2 - s.ic2
+    Bands { low: v2, band: v1, high: x - c.k * v1 - v2 }
+}
+
 /// A state variable filter (zero-delay form). Stable under fast cutoff moves.
 @derive(Copy)
 pub struct Svf {
@@ -55,12 +87,11 @@ pub struct Svf {
 pub struct Bands { pub low: f64, pub band: f64, pub high: f64 }
 
 pub fn Svf.set(mut f: Svf, cutoff: f64, q: f64) {
-    let hz = std.f64.clamp(cutoff, 10.0, 21000.0)
-    let g = (std.f64.PI * hz / 48000.0).tan()
-    f.k = 1.0 / std.f64.max(q, 0.05)
-    f.a1 = 1.0 / (1.0 + g * (g + f.k))
-    f.a2 = g * f.a1
-    f.a3 = g * f.a2
+    let c = SvfCoeff.new(cutoff, q)
+    f.k = c.k
+    f.a1 = c.a1
+    f.a2 = c.a2
+    f.a3 = c.a3
 }
 
 pub fn Svf.new(cutoff: f64, q: f64) -> Svf {

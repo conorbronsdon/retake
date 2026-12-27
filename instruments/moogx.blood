@@ -469,7 +469,7 @@ priv fn MoogContour.tick(mut c: MoogContour, gate_open: bool) -> f64 {
 /// Renders one note (or chord) through the MOOGX D engine.
 pub fn play(t: retake.engine.Trigger, p: Patch) -> retake.engine.Sound {
     let rel_sec = if p.decay_switch { std.f64.min(std.f64.max(p.a_env_decay, 0.02), 2.5) } else { 0.02 }
-    let out = retake.engine.Sound.new(t.gate + rel_sec + 0.02)
+    let out = retake.engine.Sound.new_capped(t.gate + rel_sec + 0.02, t.max_frames)
     let pitches = retake.instruments.trigger_pitches(t, 110.0)
     let n_voices = pitches.len()
     let norm = 1.0 / (n_voices.to_f64()).sqrt()

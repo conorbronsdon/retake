@@ -140,19 +140,26 @@ pub fn prepare_key<K: Kit>(kit: K, meta: PrepMeta, midi: u64, beat_s: f64) -> Ve
         vowel: "",
         seed: seed_of("prep/${meta.lane}/${sound_name}/${midi}"),
         beat: beat_s,
+        max_frames: PREP_MAX_FRAMES,
     })
     let max_f = std.num.min(rendered.frames(), PREP_MAX_FRAMES)
-    let last: u64 = 0
-    for i in 0..max_f {
-        if rendered.samples[i * 2].abs() >= 0.0001 || rendered.samples[i * 2 + 1].abs() >= 0.0001 {
-            last = i + 1
+    let sustain_floor = if meta.pitched && !meta.one_shot { std.num.min((gate * 48000.0).to_u64(), max_f) } else { 0u64 }
+    let last: u64 = max_f
+    while last > sustain_floor {
+        let idx = (last - 1) * 2
+        if rendered.samples[idx].abs() >= 0.0001 || rendered.samples[idx + 1].abs() >= 0.0001 {
+            break
         }
+        last -= 1
     }
-    let min_keep = if meta.pitched && !meta.one_shot { std.num.min((gate * 48000.0).to_u64(), max_f) } else { std.num.min(last + 256, max_f) }
-    let keep = std.num.max(last, min_keep)
-    let out: Vec<f32> = Vec.with_capacity(keep * 2)
-    for i in 0..keep * 2 { out.push(rendered.samples[i]) }
-    out
+    let keep = if meta.pitched && !meta.one_shot {
+        last
+    } else {
+        std.num.min(last + 256, max_f)
+    }
+    let Sound { samples, .. } = move rendered
+    samples.truncate(keep * 2)
+    samples
 }
 
 /// Prepares `keys` (or the default key set when empty) into `out_dir`, reusing cached files.

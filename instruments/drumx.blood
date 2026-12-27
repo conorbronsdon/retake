@@ -129,7 +129,7 @@ pub fn kick(t: retake.engine.Trigger, p: VoicePatch) -> retake.engine.Sound {
     let rng = retake.engine.Rng.new(t.seed)
     let vel = std.f64.clamp(t.gain, 0.15, 1.15)
     let decay_sec = std.f64.lerp(0.15, 0.78, p.decay * p.decay * 0.55 + p.decay * 0.45)
-    let out = retake.engine.Sound.new(decay_sec + 0.08)
+    let out = retake.engine.Sound.new_capped(decay_sec + 0.08, t.max_frames)
     let n_frames = out.frames()
 
     let base_f0 = if t.hz.is_empty() { 50.0 } else { t.hz[0] }
@@ -237,7 +237,7 @@ pub fn snare(t: retake.engine.Trigger, p: VoicePatch) -> retake.engine.Sound {
     let rng = retake.engine.Rng.new(t.seed)
     let vel = std.f64.clamp(t.gain, 0.15, 1.15)
     let decay_sec = std.f64.lerp(0.11, 0.52, p.decay)
-    let out = retake.engine.Sound.new(decay_sec + 0.10)
+    let out = retake.engine.Sound.new_capped(decay_sec + 0.10, t.max_frames)
     let n_frames = out.frames()
 
     let base_f0 = if t.hz.is_empty() { 185.0 } else { t.hz[0] }
@@ -333,7 +333,7 @@ pub fn clap(t: retake.engine.Trigger, p: VoicePatch) -> retake.engine.Sound {
     let vel = std.f64.clamp(t.gain, 0.15, 1.15)
     let tail_sec = std.f64.lerp(0.09, 0.46, p.decay)
     let spread_ms = std.f64.lerp(4.5, 22.0, p.snap)
-    let out = retake.engine.Sound.new(tail_sec + spread_ms * 0.002 + 0.04)
+    let out = retake.engine.Sound.new_capped(tail_sec + spread_ms * 0.002 + 0.04, t.max_frames)
     let n_frames = out.frames()
 
     let tune_r = std.f64.exp2(p.tune * 0.7 / 12.0)
@@ -419,7 +419,7 @@ pub fn tom(t: retake.engine.Trigger, p: VoicePatch) -> retake.engine.Sound {
     let rng = retake.engine.Rng.new(t.seed)
     let vel = std.f64.clamp(t.gain, 0.15, 1.15)
     let decay_sec = std.f64.lerp(0.18, 0.85, p.decay)
-    let out = retake.engine.Sound.new(decay_sec + 0.08)
+    let out = retake.engine.Sound.new_capped(decay_sec + 0.08, t.max_frames)
     let n_frames = out.frames()
 
     let base_f0 = if t.hz.is_empty() { 95.0 } else { t.hz[0] }
@@ -504,7 +504,7 @@ priv fn render_cymbal(t: retake.engine.Trigger, p: VoicePatch, is_open: bool, is
     } else {
         std.f64.lerp(0.035, 0.12, p.decay)
     }
-    let out = retake.engine.Sound.new(decay_sec + 0.05)
+    let out = retake.engine.Sound.new_capped(decay_sec + 0.05, t.max_frames)
     let n_frames = out.frames()
 
     let tune_r = std.f64.exp2(p.tune / 12.0)

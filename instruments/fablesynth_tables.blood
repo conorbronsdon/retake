@@ -24,13 +24,39 @@ pub const SUBSQ_MASK: u64 = 4095
 
 const SINE_PH: f64 = -1.5707963267948966
 
-/// One band-limited wavetable with 16 morph frames x 11 mip levels x 2048 samples.
-/// Frame-major, then mip-major: index = ((frame * WT_MIPS + mip) * WT_SIZE) + sample.
+/// Compact or full band-limited wavetable layout descriptor.
+/// Frame-major, then mip-major: index = (((frame - frame_base) * mips + (mip - mip_base)) * WT_SIZE) + sample.
+@derive(Copy)
+pub struct WtLayout {
+    pub frame_base: u64 = 0,
+    pub frames: u64 = WT_FRAMES,
+    pub mip_base: u64 = 0,
+    pub mips: u64 = WT_MIPS,
+}
+
+@inline
+pub fn WtLayout.offset(l: WtLayout, frame: u64, mip: u64) -> u64 {
+    if l.frames == 0 || l.mips == 0 { return 0 }
+    let fi = if frame <= l.frame_base { 0u64 } else { std.num.min(frame - l.frame_base, l.frames - 1) }
+    let mi = if mip <= l.mip_base { 0u64 } else { std.num.min(mip - l.mip_base, l.mips - 1) }
+    (fi * l.mips + mi) * WT_SIZE
+}
+
+/// One band-limited wavetable with `frames` morph frames x `mips` mip levels x `size` samples.
+/// Full tables have `frame_base == 0, frames == WT_FRAMES, mip_base == 0, mips == WT_MIPS`.
+/// Subset tables allocate only `(f_hi - f_lo + 1) * (m_hi - m_lo + 1) * WT_SIZE` floats.
 pub struct Wavetable {
     pub frames: u64,
     pub mips: u64,
     pub size: u64,
+    pub frame_base: u64 = 0,
+    pub mip_base: u64 = 0,
     pub data: Vec<f32>,
+}
+
+@inline
+pub fn Wavetable.layout(w: Wavetable) -> WtLayout {
+    WtLayout { frame_base: w.frame_base, frames: w.frames, mip_base: w.mip_base, mips: w.mips }
 }
 
 /// Precomputed factory bank (all 6 tables + band-limited sub-square mips).
@@ -249,7 +275,8 @@ priv fn build_frame_spectrum(table_id: i64, frame: u64, mut re: [f64], mut im: [
     im[WT_SIZE >> 1] = 0.0
 }
 
-/// Builds one procedural table for the requested frame range [f_lo..=f_hi] and mip range [m_lo..=m_hi].
+/// Builds one procedural table for the requested frame range [f_lo..=f_hi] and mip range [m_lo..=m_hi]
+/// using compact subset storage of `(f_hi - f_lo + 1) * (m_hi - m_lo + 1) * WT_SIZE` floats.
 /// Uses exact mip-0 peak normalization (0.92 headroom) for every generated frame, so selective builds
 /// are bit-identical to the full table on all requested frames and mips.
 pub fn build_table_subset(table_id: i64, f_lo: u64, f_hi: u64, m_lo: u64, m_hi: u64) -> Wavetable {
@@ -258,14 +285,17 @@ pub fn build_table_subset(table_id: i64, f_lo: u64, f_hi: u64, m_lo: u64, m_hi: 
     let fh = std.num.min(std.num.max(f_hi, fl), WT_FRAMES - 1)
     let ml = std.num.min(m_lo, WT_MIPS - 1)
     let mh = std.num.min(std.num.max(m_hi, ml), WT_MIPS - 1)
+    let n_frames = fh - fl + 1
+    let n_mips = mh - ml + 1
 
-    let data = Vec.filled<f32>(WT_FRAMES * WT_MIPS * WT_SIZE, 0.0)
+    let data = Vec.filled<f32>(n_frames * n_mips * WT_SIZE, 0.0)
     let re = Vec.filled<f64>(WT_SIZE, 0.0)
     let im = Vec.filled<f64>(WT_SIZE, 0.0)
     let wre = Vec.filled<f64>(WT_SIZE, 0.0)
     let wim = Vec.filled<f64>(WT_SIZE, 0.0)
 
     for f in fl..fh + 1 {
+        let fi = f - fl
         build_frame_spectrum(tid, f, mut re.items.slice_mut(0, WT_SIZE), mut im.items.slice_mut(0, WT_SIZE))
         // Always compute mip 0 first to get exact per-frame 0.92 headroom normalization.
         for i in 0..WT_SIZE {
@@ -280,7 +310,7 @@ pub fn build_table_subset(table_id: i64, f_lo: u64, f_hi: u64, m_lo: u64, m_hi: 
         }
         let scale = 0.92 / peak
         if ml == 0 {
-            let off0 = (f * WT_MIPS) * WT_SIZE
+            let off0 = (fi * n_mips) * WT_SIZE
             for i in 0..WT_SIZE {
                 data[off0 + i] = (wre[i] * scale).to_f32()
             }
@@ -297,13 +327,13 @@ pub fn build_table_subset(table_id: i64, f_lo: u64, f_hi: u64, m_lo: u64, m_hi: 
                 wim[k] = 0.0
             }
             fft(mut wre.items.slice_mut(0, WT_SIZE), mut wim.items.slice_mut(0, WT_SIZE), WT_SIZE, true)
-            let off = (f * WT_MIPS + m) * WT_SIZE
+            let off = (fi * n_mips + (m - ml)) * WT_SIZE
             for i in 0..WT_SIZE {
                 data[off + i] = (wre[i] * scale).to_f32()
             }
         }
     }
-    Wavetable { frames: WT_FRAMES, mips: WT_MIPS, size: WT_SIZE, data }
+    Wavetable { frames: n_frames, mips: n_mips, size: WT_SIZE, frame_base: fl, mip_base: ml, data }
 }
 
 /// Builds a complete 16-frame x 11-mip wavetable for `table_id` (0..5).
@@ -311,16 +341,17 @@ pub fn build_table(table_id: i64) -> Wavetable {
     build_table_subset(table_id, 0, WT_FRAMES - 1, 0, WT_MIPS - 1)
 }
 
-/// Builds the band-limited mipmapped sub-square table for mip range [m_lo..=m_hi] via iFFT.
-/// Exact odd-harmonic 4/pi * sum(sin(2*pi*k*n/N)/k) for k = 1, 3, 5, ..., 1024 >> m.
-pub fn build_sub_square_subset(m_lo: u64, m_hi: u64) -> Vec<f32> {
+/// Builds a compact band-limited sub-square subset storing only `(m_hi - m_lo + 1) * SUBSQ_SIZE` floats.
+/// Returns `(mip_base, mips, data)`.
+pub fn build_sub_square_compact(m_lo: u64, m_hi: u64) -> (u64, u64, Vec<f32>) {
     let ml = std.num.min(m_lo, WT_MIPS - 1)
     let mh = std.num.min(std.num.max(m_hi, ml), WT_MIPS - 1)
+    let n_mips = mh - ml + 1
     let re = Vec.filled<f64>(SUBSQ_SIZE, 0.0)
     let im = Vec.filled<f64>(SUBSQ_SIZE, 0.0)
     let wre = Vec.filled<f64>(SUBSQ_SIZE, 0.0)
     let wim = Vec.filled<f64>(SUBSQ_SIZE, 0.0)
-    let out = Vec.filled<f32>(WT_MIPS * SUBSQ_SIZE, 0.0)
+    let out = Vec.filled<f32>(n_mips * SUBSQ_SIZE, 0.0)
     let scale = 2.0 * SUBSQ_SIZE.to_f64() / retake.instruments.PI
     let k: u64 = 1
     while k <= 1024 {
@@ -340,9 +371,30 @@ pub fn build_sub_square_subset(m_lo: u64, m_hi: u64) -> Vec<f32> {
             wim[h] = 0.0
         }
         fft(mut wre.items.slice_mut(0, SUBSQ_SIZE), mut wim.items.slice_mut(0, SUBSQ_SIZE), SUBSQ_SIZE, true)
-        let off = m * SUBSQ_SIZE
+        let off = (m - ml) * SUBSQ_SIZE
         for i in 0..SUBSQ_SIZE {
             out[off + i] = wre[i].to_f32()
+        }
+    }
+    (ml, n_mips, out)
+}
+
+/// Builds the band-limited mipmapped sub-square table for mip range [m_lo..=m_hi] via iFFT.
+/// Exact odd-harmonic 4/pi * sum(sin(2*pi*k*n/N)/k) for k = 1, 3, 5, ..., 1024 >> m.
+pub fn build_sub_square_subset(m_lo: u64, m_hi: u64) -> Vec<f32> {
+    let ml = std.num.min(m_lo, WT_MIPS - 1)
+    let mh = std.num.min(std.num.max(m_hi, ml), WT_MIPS - 1)
+    let (_, _, compact) = build_sub_square_compact(ml, mh)
+    if ml == 0 && mh == WT_MIPS - 1 {
+        return compact
+    }
+    let out = Vec.filled<f32>(WT_MIPS * SUBSQ_SIZE, 0.0)
+    let n_mips = mh - ml + 1
+    for m in 0..n_mips {
+        let src_off = m * SUBSQ_SIZE
+        let dst_off = (ml + m) * SUBSQ_SIZE
+        for i in 0..SUBSQ_SIZE {
+            out[dst_off + i] = compact[src_off + i]
         }
     }
     out

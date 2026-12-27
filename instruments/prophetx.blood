@@ -420,12 +420,20 @@ priv fn ProphetVcoPair.tick(
 priv struct ProphetFilter {
     s1: f64 = 0.0, s2: f64 = 0.0, s3: f64 = 0.0, s4: f64 = 0.0,
     prev_in: f64 = 0.0,
+    k: f64 = 0.0,
+    st_drv: f64 = 0.42,
+    inv_drv: f64 = 1.0,
+    in_drv: f64 = 0.88,
+    bass_c: f64 = 0.0,
+    asym: f64 = 0.005,
+    fb_sc: f64 = 0.82,
+    out_scale: f64 = 1.06,
     dec0: retake.instruments.Biquad,
     dec1: retake.instruments.Biquad,
     rng: retake.engine.Rng,
 }
 
-priv fn ProphetFilter.new(seed: u64) -> ProphetFilter {
+priv fn ProphetFilter.new(seed: u64, res01: f64, rev: i64) -> ProphetFilter {
     let os_rate = 4.0 * retake.instruments.RATE
     let w0 = retake.instruments.TAU * (0.43 * retake.instruments.RATE) / os_rate
     let cosw = w0.cos()
@@ -442,22 +450,8 @@ priv fn ProphetFilter.new(seed: u64) -> ProphetFilter {
         b0: ((1.0 - cosw) * 0.5) / a0_1, b1: (1.0 - cosw) / a0_1, b2: ((1.0 - cosw) * 0.5) / a0_1,
         a1: (-2.0 * cosw) / a0_1, a2: (1.0 - alpha1) / a0_1,
     }
-    ProphetFilter { dec0: d0, dec1: d1, rng: retake.engine.Rng.new(seed) }
-}
-
-@inline
-priv fn ProphetFilter.tick(mut f: ProphetFilter, x_in: f64, cutoff_hz: f64, res01: f64, rev: i64) -> f64 {
-    let os_sr = 4.0 * retake.instruments.RATE
-    let fc = std.f64.clamp(cutoff_hz, 16.0, std.f64.min(22000.0, 0.42 * os_sr))
-    let g = (retake.instruments.PI * fc / os_sr).tan()
-    let big_g = g / (1.0 + g)
-    let g2 = big_g * big_g
-    let g3 = g2 * big_g
-    let g4 = g2 * g2
-
     let r = std.f64.clamp(res01, 0.0, 1.0)
     let res_curve = std.f64.pow(r, 0.88)
-
     let is_rev2 = rev == 0
     let k = if is_rev2 { res_curve * 4.24 } else { res_curve * 4.20 }
     let st_drv = if is_rev2 { 0.90 } else { 0.42 }
@@ -466,9 +460,32 @@ priv fn ProphetFilter.tick(mut f: ProphetFilter, x_in: f64, cutoff_hz: f64, res0
     let bass_c = if is_rev2 { 0.34 * res_curve } else { 0.02 * res_curve }
     let asym = if is_rev2 { 0.075 } else { 0.005 }
     let fb_sc = if is_rev2 { 0.72 } else { 0.82 }
+    let out_scale = if is_rev2 { 0.96 } else { 1.06 }
+    ProphetFilter {
+        k, st_drv, inv_drv, in_drv, bass_c, asym, fb_sc, out_scale,
+        dec0: d0, dec1: d1, rng: retake.engine.Rng.new(seed),
+    }
+}
+
+@inline
+priv fn ProphetFilter.tick(mut f: ProphetFilter, x_in: f64, cutoff_hz: f64) -> f64 {
+    let os_sr = 4.0 * retake.instruments.RATE
+    let fc = std.f64.clamp(cutoff_hz, 16.0, std.f64.min(22000.0, 0.42 * os_sr))
+    let g = (retake.instruments.PI * fc / os_sr).tan()
+    let big_g = g / (1.0 + g)
+    let g2 = big_g * big_g
+    let g3 = g2 * big_g
+    let g4 = g2 * g2
+
+    let k = f.k
+    let st_drv = f.st_drv
+    let inv_drv = f.inv_drv
+    let bass_c = f.bass_c
+    let asym = f.asym
+    let fb_sc = f.fb_sc
 
     let thermal = f.rng.noise() * 1.5e-6
-    let in_now = x_in * in_drv + thermal
+    let in_now = x_in * f.in_drv + thermal
     let dec_out: f64 = 0.0
 
     for os in 0..4u64 {
@@ -504,13 +521,13 @@ priv fn ProphetFilter.tick(mut f: ProphetFilter, x_in: f64, cutoff_hz: f64, res0
     f.s2 = retake.instruments.flush_denormal(f.s2)
     f.s3 = retake.instruments.flush_denormal(f.s3)
     f.s4 = retake.instruments.flush_denormal(f.s4)
-    dec_out * (if is_rev2 { 0.96 } else { 1.06 })
+    dec_out * f.out_scale
 }
 
 /// Renders one note (or chord) through the PROPHET-X 5 engine.
 pub fn play(t: retake.engine.Trigger, p: Patch) -> retake.engine.Sound {
     let rel_sec = std.f64.min(norm_to_time(p.amp_release, 0.0025, 14.0), 3.0)
-    let out = retake.engine.Sound.new(t.gate + rel_sec + 0.02)
+    let out = retake.engine.Sound.new_capped(t.gate + rel_sec + 0.02, t.max_frames)
     let pitches = retake.instruments.trigger_pitches(t, 261.625565)
     let n_voices = pitches.len()
     let norm = 1.0 / (n_voices.to_f64()).sqrt()
@@ -522,6 +539,8 @@ pub fn play(t: retake.engine.Trigger, p: Patch) -> retake.engine.Sound {
     let glide_sec = if p.glide > 0.001 { 0.004 * std.f64.pow(450.0, p.glide) } else if t.from_hz > 0.0 { 0.08 } else { 0.0 }
     let glide_coeff = if glide_sec > 0.0 { 1.0 - (-1.0 / (glide_sec * retake.instruments.RATE)).exp() } else { 1.0 }
     let from_midi = if t.from_hz > 0.0 { retake.instruments.hz_to_midi(t.from_hz) } else { 0.0 }
+    let nb_lo = std.f64.clamp((p.osc_b_freq + 24.0) / 48.0 + p.osc_b_fine * 0.04, 0.0, 1.0)
+    let blo_base = 0.08 * std.f64.pow(35.0 / 0.08, nb_lo)
     let n_frames = out.frames()
 
     for k in 0..n_voices {
@@ -547,7 +566,8 @@ pub fn play(t: retake.engine.Trigger, p: Patch) -> retake.engine.Sound {
         let vco = ProphetVcoPair.new(p_off, p_off * 0.73)
         let filt_env = ProphetEnv.new(p.filter_attack, p.filter_decay, p.filter_sustain, p.filter_release, cal_fe)
         let amp_env = ProphetEnv.new(p.amp_attack, p.amp_decay, p.amp_sustain, p.amp_release, cal_ae)
-        let filter = ProphetFilter.new(retake.instruments.mix_seed(t.seed, k * 3 + 2))
+        let res_eff = std.f64.clamp(p.filter_res + cal_res, 0.0, 1.0)
+        let filter = ProphetFilter.new(retake.instruments.mix_seed(t.seed, k * 3 + 2), res_eff, p.filter_rev)
         let dc = retake.instruments.DcBlocker.new(12.0)
         let adaa_mix = retake.instruments.AdaaTanh {}
         let prev_b_mod: f64 = 0.0
@@ -572,9 +592,7 @@ pub fn play(t: retake.engine.Trigger, p: Patch) -> retake.engine.Sound {
 
             let wf_b = if p.wheel_dest_freq_b { wheel_sig * 7.0 } else { 0.0 }
             let freq_b = if p.osc_b_lo_freq {
-                let nb = std.f64.clamp((p.osc_b_freq + 24.0) / 48.0 + p.osc_b_fine * 0.04, 0.0, 1.0)
-                let blo = 0.08 * std.f64.pow(35.0 / 0.08, nb)
-                let blo_k = if p.osc_b_kbd { blo * std.f64.exp2((cur_m - 60.0) * 0.5 / 12.0) } else { blo }
+                let blo_k = if p.osc_b_kbd { blo_base * std.f64.exp2((cur_m - 60.0) * 0.5 / 12.0) } else { blo_base }
                 blo_k * std.f64.exp2(wf_b / 12.0)
             } else {
                 let base_b = if p.osc_b_kbd { cur_m } else { 60.0 }
@@ -604,9 +622,8 @@ pub fn play(t: retake.engine.Trigger, p: Patch) -> retake.engine.Sound {
             let poly_f = if p.poly_dest_filter { poly_sig * 48.0 } else { 0.0 }
             let wheel_f = if p.wheel_dest_filter { wheel_sig * 24.0 } else { 0.0 }
             let cutoff_hz = std.f64.clamp(base_cut_hz * std.f64.exp2((kbd_semi + env_semi + poly_f + wheel_f + cal_cut) / 12.0), 18.0, 20000.0)
-            let res = std.f64.clamp(p.filter_res + cal_res, 0.0, 1.0)
 
-            let f_out = filter.tick(mix_out, cutoff_hz, res, p.filter_rev)
+            let f_out = filter.tick(mix_out, cutoff_hz)
             let vca = dc.process(f_out) * ae
             let scale = norm * p.output_gain * t.gain
             let yl = retake.instruments.soft_knee_limit(vca * pan_l * scale, 0.45, 0.62)

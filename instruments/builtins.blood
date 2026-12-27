@@ -6,6 +6,15 @@ namespace retake.instruments
 /// Built-in instrument kit wrapper. Used by generated song render/prepare binaries.
 pub struct WithBuiltins<K: retake.engine.Kit> {
     pub song: K,
+    pub grainy_bank: grainy.GrainyBank = grainy.GrainyBank.for_builtins(),
+    pub wt_bank: Option<fablesynth.Bank> = .None,
+}
+
+/// Creates a `WithBuiltins` wrapper with precomputed Grainy and FableSynth banks.
+pub fn WithBuiltins.with_banks<K: retake.engine.Kit>(
+    move song: K, move grainy_bank: grainy.GrainyBank, move wt_bank: Option<fablesynth.Bank>,
+) -> WithBuiltins<K> {
+    WithBuiltins { song, grainy_bank, wt_bank }
 }
 
 priv fn binfo(sound: str, file: str, symbol: str, mono: bool) -> retake.engine.SoundInfo {
@@ -49,8 +58,12 @@ pub fn builtin_sounds() -> Vec<retake.engine.SoundInfo> {
     ]
 }
 
-/// Renders one built-in `rt_*` sound, or `.None` if `t.sound` is not a built-in preset.
-pub fn play_builtin(t: retake.engine.Trigger) -> Option<retake.engine.Sound> {
+/// Renders one built-in `rt_*` sound using precomputed banks when available.
+pub fn play_builtin_with_banks(
+    t: retake.engine.Trigger,
+    grainy_bank: Option<grainy.GrainyBank>,
+    wt_bank: Option<fablesynth.Bank>,
+) -> Option<retake.engine.Sound> {
     let s = t.sound
     if !s.starts_with("rt_") { return .None }
     if s == "rt_moog_bass" { return .Some(moogx.play(t, moogx.funky_worm_bass())) }
@@ -69,14 +82,38 @@ pub fn play_builtin(t: retake.engine.Trigger) -> Option<retake.engine.Sound> {
     if s == "rt_organ_full" { return .Some(hammondx.play(t, hammondx.full_organ())) }
     if s == "rt_choir_aah" { return .Some(choirx.play(t, choirx.cathedral_satb_aah())) }
     if s == "rt_choir_ooh" { return .Some(choirx.play(t, choirx.nordic_ooh())) }
-    if s == "rt_strata_horizon" { return .Some(grainy.play(t, grainy.nordic_horizon())) }
-    if s == "rt_strata_glass" { return .Some(grainy.play(t, grainy.glass_cathedral())) }
-    if s == "rt_wt_velvet" { return .Some(fablesynth.play(t, fablesynth.velvet_pad())) }
-    if s == "rt_wt_acid" { return .Some(fablesynth.play(t, fablesynth.acid_line())) }
-    if s == "rt_wt_crystal" { return .Some(fablesynth.play(t, fablesynth.crystal_pluck())) }
-    if s == "rt_wt_twin_sky" { return .Some(fablesynth.play(t, fablesynth.twin_sky())) }
-    if s == "rt_wt_reese" { return .Some(fablesynth.play(t, fablesynth.reese_bass())) }
-    if s == "rt_wt_lead" { return .Some(fablesynth.play(t, fablesynth.sync_lead())) }
+    if s == "rt_strata_horizon" {
+        return .Some(if grainy_bank is .Some(gb) {
+            grainy.play_bank(t, grainy.nordic_horizon(), gb)
+        } else {
+            grainy.play(t, grainy.nordic_horizon())
+        })
+    }
+    if s == "rt_strata_glass" {
+        return .Some(if grainy_bank is .Some(gb) {
+            grainy.play_bank(t, grainy.glass_cathedral(), gb)
+        } else {
+            grainy.play(t, grainy.glass_cathedral())
+        })
+    }
+    if s == "rt_wt_velvet" {
+        return .Some(if wt_bank is .Some(wb) { fablesynth.play_bank(t, fablesynth.velvet_pad(), wb) } else { fablesynth.play(t, fablesynth.velvet_pad()) })
+    }
+    if s == "rt_wt_acid" {
+        return .Some(if wt_bank is .Some(wb) { fablesynth.play_bank(t, fablesynth.acid_line(), wb) } else { fablesynth.play(t, fablesynth.acid_line()) })
+    }
+    if s == "rt_wt_crystal" {
+        return .Some(if wt_bank is .Some(wb) { fablesynth.play_bank(t, fablesynth.crystal_pluck(), wb) } else { fablesynth.play(t, fablesynth.crystal_pluck()) })
+    }
+    if s == "rt_wt_twin_sky" {
+        return .Some(if wt_bank is .Some(wb) { fablesynth.play_bank(t, fablesynth.twin_sky(), wb) } else { fablesynth.play(t, fablesynth.twin_sky()) })
+    }
+    if s == "rt_wt_reese" {
+        return .Some(if wt_bank is .Some(wb) { fablesynth.play_bank(t, fablesynth.reese_bass(), wb) } else { fablesynth.play(t, fablesynth.reese_bass()) })
+    }
+    if s == "rt_wt_lead" {
+        return .Some(if wt_bank is .Some(wb) { fablesynth.play_bank(t, fablesynth.sync_lead(), wb) } else { fablesynth.play(t, fablesynth.sync_lead()) })
+    }
     if s == "rt_kick" { return .Some(drumx.kick(t, drumx.kick_acoustic())) }
     if s == "rt_snare" { return .Some(drumx.snare(t, drumx.snare_maple())) }
     if s == "rt_clap" { return .Some(drumx.clap(t, drumx.clap_studio())) }
@@ -85,6 +122,11 @@ pub fn play_builtin(t: retake.engine.Trigger) -> Option<retake.engine.Sound> {
     if s == "rt_tom" { return .Some(drumx.tom(t, drumx.tom_mid())) }
     if s == "rt_crash" { return .Some(drumx.crash(t, drumx.crash_bronze())) }
     .None
+}
+
+/// Renders one built-in `rt_*` sound, or `.None` if `t.sound` is not a built-in preset.
+pub fn play_builtin(t: retake.engine.Trigger) -> Option<retake.engine.Sound> {
+    play_builtin_with_banks(t, .None, .None)
 }
 
 impl<K: retake.engine.Kit> retake.engine.Kit for WithBuiltins<K> {
@@ -102,7 +144,13 @@ impl<K: retake.engine.Kit> retake.engine.Kit for WithBuiltins<K> {
         for s in retake.engine.Kit.sounds(kit.song) {
             if s.sound == t.sound { return retake.engine.Kit.play(kit.song, t) }
         }
-        match play_builtin(t) {
+        if t.sound == "rt_strata_horizon" {
+            return grainy.play_bank(t, grainy.nordic_horizon(), kit.grainy_bank)
+        }
+        if t.sound == "rt_strata_glass" {
+            return grainy.play_bank(t, grainy.glass_cathedral(), kit.grainy_bank)
+        }
+        match play_builtin_with_banks(t, .None, kit.wt_bank) {
             .Some(sound) => sound,
             .None => retake.engine.Kit.play(kit.song, t),
         }
