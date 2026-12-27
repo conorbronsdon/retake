@@ -26,17 +26,20 @@ static NSMenuItem *entry(NSString *title, NSInteger tag, NSString *key) {
     NSMenuItem *i = [[NSMenuItem alloc] initWithTitle:title action:@selector(pick:) keyEquivalent:key];
     i.target = target;
     i.tag = tag;
-    return i;
+    return [i autorelease];
 }
 
 // An upper case key means Cmd and Shift.
 static NSMenu *add_menu(NSMenu *bar, NSString *title, NSInteger at) {
     NSMenuItem *top = [[NSMenuItem alloc] init];
-    top.submenu = [[NSMenu alloc] initWithTitle:title];
+    NSMenu *sub = [[NSMenu alloc] initWithTitle:title];
+    top.submenu = sub;
+    [sub release];
     // This file says which entries are on.
-    top.submenu.autoenablesItems = NO;
+    sub.autoenablesItems = NO;
     [bar insertItem:top atIndex:at];
-    return top.submenu;
+    [top release];
+    return sub;
 }
 
 // Call on the main thread, after the window opened. 1 when the menus are there.
@@ -102,7 +105,7 @@ void retake_menu_takes(uint64_t current, uint64_t viewing) {
 // One take. A take without audio cannot play. `heard`: the take in the ears.
 void retake_menu_take(uint64_t number, const uint8_t *label, uint64_t len, uint64_t ready, uint64_t heard) {
     @autoreleasepool {
-        NSString *s = [[NSString alloc] initWithBytes:label length:len encoding:NSUTF8StringEncoding];
+        NSString *s = [[[NSString alloc] initWithBytes:label length:len encoding:NSUTF8StringEncoding] autorelease];
         NSMenuItem *i = entry(s ?: [NSString stringWithFormat:@"Take %llu", number], (NSInteger)(TAKE + number), @"");
         i.enabled = ready != 0;
         i.state = heard ? NSControlStateValueOn : NSControlStateValueOff;

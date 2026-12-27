@@ -47,13 +47,15 @@ typedef struct rt_audio {
     _Atomic uint32_t target;
     uint32_t want_device_frames;
     char want_device_name[128];
+    _Atomic int want_default_device;
     float ceiling;
 
-    _Atomic int running, lost, primed;
+    _Atomic int running, want_running, lost, primed;
     _Atomic uint64_t callbacks, frames_out, underruns, underrun_frames;
     _Atomic uint64_t overloads, late, max_gap_ns, max_request, last_cb_ns;
-    _Atomic uint64_t output_delay_ns, mark_ns, mark_pos, mark_latency_ns;
-    uint64_t device_latency_ns, device_frames, device_rate;
+    _Atomic uint64_t output_delay_ns;
+    _Atomic uint64_t mark_seq, mark_ns, mark_pos, mark_pos_seq, mark_lat_seq, mark_latency_ns;
+    _Atomic uint64_t device_latency_ns, device_frames, device_rate;
 
     float *capture; // what the callback emitted; allocated while stopped
     uint64_t capture_cap;
@@ -102,13 +104,20 @@ static void consume(rt_audio *a, float *out, uint32_t n, uint64_t present_ns) {
     }
     atomic_store_explicit(&a->tail, tail + take, memory_order_release);
 
-    uint64_t mark = atomic_load_explicit(&a->mark_ns, memory_order_acquire);
-    if (mark) {
-        uint64_t pos = atomic_load_explicit(&a->mark_pos, memory_order_acquire);
-        if (pos != UINT64_MAX && pos < tail + take && pos >= tail) {
-            uint64_t at = present_ns + (uint64_t)((pos - tail) * (1e9 / RT_RATE)) + a->device_latency_ns;
-            atomic_store_explicit(&a->mark_latency_ns, at > mark ? at - mark : 0, memory_order_relaxed);
-            atomic_store_explicit(&a->mark_ns, 0, memory_order_release);
+    uint64_t s1 = atomic_load_explicit(&a->mark_seq, memory_order_acquire);
+    if ((s1 & 1u) == 0 && s1 != 0) {
+        uint64_t lseq = atomic_load_explicit(&a->mark_lat_seq, memory_order_relaxed);
+        if (lseq != s1) {
+            uint64_t mark = atomic_load_explicit(&a->mark_ns, memory_order_relaxed);
+            uint64_t pseq = atomic_load_explicit(&a->mark_pos_seq, memory_order_acquire);
+            uint64_t pos = atomic_load_explicit(&a->mark_pos, memory_order_relaxed);
+            uint64_t s2 = atomic_load_explicit(&a->mark_seq, memory_order_acquire);
+            if (s1 == s2 && mark && pseq == s1 && pos != UINT64_MAX && pos < tail + take && pos >= tail) {
+                uint64_t at = present_ns + (uint64_t)((pos - tail) * (1e9 / RT_RATE)) +
+                              atomic_load_explicit(&a->device_latency_ns, memory_order_relaxed);
+                atomic_store_explicit(&a->mark_latency_ns, at > mark ? at - mark : 0, memory_order_relaxed);
+                atomic_store_explicit(&a->mark_lat_seq, s1, memory_order_release);
+            }
         }
     }
 
@@ -136,7 +145,8 @@ static void device_callback(rt_audio *a, float *out, uint32_t n, uint64_t now, u
     }
     atomic_store_explicit(&a->last_cb_ns, now, memory_order_relaxed);
     atomic_store_explicit(&a->output_delay_ns,
-                          (present_ns > now ? present_ns - now : 0) + a->device_latency_ns,
+                          (present_ns > now ? present_ns - now : 0) +
+                              atomic_load_explicit(&a->device_latency_ns, memory_order_relaxed),
                           memory_order_relaxed);
     consume(a, out, n, present_ns);
     wake_signal(&a->wake);
@@ -148,8 +158,12 @@ static rt_audio *create(uint32_t target, uint32_t device_frames, float ceiling) 
     if (!a) return NULL;
     a->target = target;
     a->want_device_frames = device_frames;
+    atomic_store_explicit(&a->want_default_device, 1, memory_order_relaxed);
     a->ceiling = ceiling;
-    atomic_store(&a->mark_pos, UINT64_MAX);
+    atomic_store_explicit(&a->mark_pos, UINT64_MAX, memory_order_relaxed);
+    atomic_store_explicit(&a->mark_seq, 0, memory_order_relaxed);
+    atomic_store_explicit(&a->mark_pos_seq, 0, memory_order_relaxed);
+    atomic_store_explicit(&a->mark_lat_seq, 0, memory_order_relaxed);
     if (wake_init(&a->wake) != 0) {
         free(a);
         return NULL;
@@ -177,7 +191,27 @@ rt_audio *rt_audio_open(uint32_t target, uint32_t device_frames, float ceiling, 
     return a;
 }
 
+static void mark_begin(rt_audio *a, uint64_t ts) {
+    uint64_t s = atomic_load_explicit(&a->mark_seq, memory_order_relaxed);
+    for (;;) {
+        if (s & 1u) { s = atomic_load_explicit(&a->mark_seq, memory_order_relaxed); continue; }
+        if (atomic_compare_exchange_weak_explicit(&a->mark_seq, &s, s + 1u,
+                                                  memory_order_acq_rel, memory_order_relaxed))
+            break;
+    }
+    atomic_store_explicit(&a->mark_ns, ts, memory_order_relaxed);
+    atomic_store_explicit(&a->mark_pos, UINT64_MAX, memory_order_relaxed);
+    atomic_store_explicit(&a->mark_pos_seq, 0, memory_order_relaxed);
+    atomic_store_explicit(&a->mark_seq, s + 2u, memory_order_release);
+}
+
+static void stop_device(rt_audio *a) {
+    if (!a->offline) device_stop(a);
+    atomic_store(&a->running, 0);
+}
+
 int32_t rt_audio_start(rt_audio *a) {
+    atomic_store(&a->want_running, 1);
     if (!a->offline) {
         atomic_store(&a->last_cb_ns, 0);
         int32_t e = device_start(a);
@@ -187,9 +221,25 @@ int32_t rt_audio_start(rt_audio *a) {
     return 0;
 }
 
+static int32_t reopen_after_stop(rt_audio *a, int want) {
+    atomic_store(&a->tail, atomic_load(&a->head));
+    atomic_store(&a->primed, 0);
+    mark_begin(a, 0);
+    if (!a->offline) {
+        int32_t e = device_open(a);
+        if (e != 0) { atomic_store(&a->lost, 1); return e; }
+    }
+    if (want) {
+        int32_t e = rt_audio_start(a);
+        if (e != 0) { atomic_store(&a->lost, 1); return e; }
+    }
+    atomic_store(&a->lost, 0);
+    return 0;
+}
+
 void rt_audio_stop(rt_audio *a) {
-    if (!a->offline) device_stop(a);
-    atomic_store(&a->running, 0);
+    atomic_store(&a->want_running, 0);
+    stop_device(a);
 }
 
 void rt_audio_close(rt_audio *a) {
@@ -200,28 +250,24 @@ void rt_audio_close(rt_audio *a) {
 // Call from the producer thread, or while no producer runs. Queued audio is
 // dropped, so `position` jumps forward to `written`.
 int32_t rt_audio_reopen(rt_audio *a) {
-    int was_running = atomic_load(&a->running);
-    rt_audio_stop(a);
+    int want = atomic_load(&a->want_running) || atomic_load(&a->running);
+    stop_device(a);
     if (!a->offline) device_close(a);
-    atomic_store(&a->tail, atomic_load(&a->head));
-    atomic_store(&a->primed, 0);
-    atomic_store(&a->mark_ns, 0);
-    if (!a->offline) {
-        int32_t e = device_open(a);
-        if (e != 0) { atomic_store(&a->lost, 1); return e; }
-    }
-    atomic_store(&a->lost, 0);
-    return was_running ? rt_audio_start(a) : 0;
+    return reopen_after_stop(a, want);
 }
 
 // Reconfigures output device (empty name = System Default) and buffer size on the producer thread.
 int32_t rt_audio_configure(rt_audio *a, const uint8_t *name, size_t len, uint32_t device_frames, uint32_t target_frames) {
+    int want = atomic_load(&a->want_running) || atomic_load(&a->running);
+    stop_device(a);
+    if (!a->offline) device_close(a);
     size_t copy = len < sizeof(a->want_device_name) - 1 ? len : sizeof(a->want_device_name) - 1;
     if (name && copy > 0) memcpy(a->want_device_name, name, copy);
     a->want_device_name[copy] = '\0';
+    atomic_store_explicit(&a->want_default_device, copy == 0 ? 1 : 0, memory_order_release);
     if (device_frames >= 32 && device_frames <= RT_MAX_SLICE) a->want_device_frames = device_frames;
     if (target_frames >= 64 && target_frames <= RT_CAP / 2) atomic_store(&a->target, target_frames);
-    return rt_audio_reopen(a);
+    return reopen_after_stop(a, want);
 }
 
 static uint64_t writable(rt_audio *a) {
@@ -260,9 +306,16 @@ uint64_t rt_audio_write(rt_audio *a, const float *samples, size_t len) {
     for (uint64_t i = 0; i < n * 2; i++)
         a->ring[(head * 2 + i) & (RT_CAP * 2 - 1)] = samples[i];
     if (n) {
-        if (atomic_load_explicit(&a->mark_ns, memory_order_relaxed) &&
-            atomic_load_explicit(&a->mark_pos, memory_order_relaxed) == UINT64_MAX)
-            atomic_store_explicit(&a->mark_pos, head, memory_order_release);
+        uint64_t s1 = atomic_load_explicit(&a->mark_seq, memory_order_acquire);
+        if ((s1 & 1u) == 0 && s1 != 0) {
+            uint64_t ns = atomic_load_explicit(&a->mark_ns, memory_order_relaxed);
+            uint64_t pseq = atomic_load_explicit(&a->mark_pos_seq, memory_order_relaxed);
+            uint64_t s2 = atomic_load_explicit(&a->mark_seq, memory_order_acquire);
+            if (s1 == s2 && ns != 0 && pseq != s1) {
+                atomic_store_explicit(&a->mark_pos, head, memory_order_relaxed);
+                atomic_store_explicit(&a->mark_pos_seq, s1, memory_order_release);
+            }
+        }
         atomic_store_explicit(&a->head, head + n, memory_order_release);
         atomic_store_explicit(&a->primed, 1, memory_order_relaxed);
     }
@@ -271,10 +324,7 @@ uint64_t rt_audio_write(rt_audio *a, const float *samples, size_t len) {
 
 // Latency probe: call when a control changes. The next written frame carries the change.
 void rt_audio_mark(rt_audio *a) {
-    atomic_store(&a->mark_latency_ns, 0);
-    atomic_store(&a->mark_ns, 0);
-    atomic_store(&a->mark_pos, UINT64_MAX);
-    atomic_store(&a->mark_ns, now_ns());
+    mark_begin(a, now_ns());
 }
 
 void rt_audio_stats(rt_audio *a, rt_stats *s) {
@@ -289,12 +339,16 @@ void rt_audio_stats(rt_audio *a, rt_stats *s) {
     s->max_gap_ns = atomic_load(&a->max_gap_ns);
     s->max_request = atomic_load(&a->max_request);
     s->output_delay_ns = atomic_load(&a->output_delay_ns);
-    s->mark_latency_ns = atomic_load(&a->mark_latency_ns);
-    s->device_frames = a->device_frames;
-    s->device_rate = a->device_rate;
+    uint64_t c1 = atomic_load_explicit(&a->mark_seq, memory_order_acquire);
+    uint64_t lseq = atomic_load_explicit(&a->mark_lat_seq, memory_order_acquire);
+    uint64_t lat = atomic_load_explicit(&a->mark_latency_ns, memory_order_relaxed);
+    uint64_t c2 = atomic_load_explicit(&a->mark_seq, memory_order_acquire);
+    s->mark_latency_ns = (c1 == c2 && (c1 & 1u) == 0 && lseq == c1) ? lat : 0;
+    s->device_frames = atomic_load_explicit(&a->device_frames, memory_order_relaxed);
+    s->device_rate = atomic_load_explicit(&a->device_rate, memory_order_relaxed);
     s->lost = (uint64_t)atomic_load(&a->lost);
     s->running = (uint64_t)atomic_load(&a->running);
-    s->device_latency_ns = a->device_latency_ns;
+    s->device_latency_ns = atomic_load_explicit(&a->device_latency_ns, memory_order_relaxed);
 }
 
 // Records what the callback emits. Allowed once per handle, while stopped.

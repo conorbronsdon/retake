@@ -48,9 +48,18 @@ static uint64_t ring_poll_one(rt_midi_ring *q, uint32_t *msgs, uint64_t *times, 
 #include <mmsystem.h>
 
 #define RT_MIDI_MAX_DEVS 32
-static HMIDIIN g_devs[RT_MIDI_MAX_DEVS];
+typedef struct {
+    HMIDIIN handle;
+    char name[128];
+} win_midi_dev;
+
+static win_midi_dev g_devs[RT_MIDI_MAX_DEVS];
 static uint32_t g_dev_count = 0;
 static char g_filter_name[128] = {0};
+// Separate locks: callbacks hold only g_push_lock; device open/close holds only g_dev_lock,
+// so midiInClose waiting for callbacks can never deadlock.
+static SRWLOCK g_push_lock = SRWLOCK_INIT;
+static SRWLOCK g_dev_lock = SRWLOCK_INIT;
 
 static uint64_t midi_now_ns(void) {
     LARGE_INTEGER t, hz;
@@ -67,58 +76,113 @@ static void CALLBACK win_midi_cb(HMIDIIN h, UINT msg, DWORD_PTR inst, DWORD_PTR 
         if (status >= 0x80u && status < 0xF0u) {
             uint64_t t_ns = midi_now_ns();
             uint32_t packed = (uint32_t)(p1 & 0x00FFFFFFu);
+            AcquireSRWLOCKExclusive(&g_push_lock);
             ring_push_one(&g_audio_q, packed, t_ns);
             ring_push_one(&g_ui_q, packed, t_ns);
+            ReleaseSRWLOCKExclusive(&g_push_lock);
         }
     }
 }
 
-static void win_connect_sources(void) {
+static void win_close_all_locked(void) {
+    for (uint32_t i = 0; i < g_dev_count; i++) {
+        midiInStop(g_devs[i].handle);
+        midiInClose(g_devs[i].handle);
+    }
+    g_dev_count = 0;
+}
+
+static void win_refresh_sources_locked(void) {
     UINT n = midiInGetNumDevs();
-    for (UINT i = 0; i < n && g_dev_count < RT_MIDI_MAX_DEVS; i++) {
-        if (g_filter_name[0]) {
-            MIDIINCAPSW caps;
-            if (midiInGetDevCapsW((UINT_PTR)i, &caps, sizeof caps) != MMSYSERR_NOERROR) continue;
-            char utf8[128];
-            int used = WideCharToMultiByte(CP_UTF8, 0, caps.szPname, -1, utf8, (int)sizeof(utf8), NULL, NULL);
-            if (used <= 1 || strcmp(utf8, g_filter_name) != 0) continue;
+    char (*names)[128] = n ? calloc(n, sizeof *names) : NULL;
+    uint8_t *ok = n ? calloc(n, 1) : NULL;
+    uint8_t *matched = n ? calloc(n, 1) : NULL;
+    if (n && (!names || !ok || !matched)) {
+        free(names);
+        free(ok);
+        free(matched);
+        return;
+    }
+    for (UINT i = 0; i < n; i++) {
+        MIDIINCAPSW caps;
+        if (midiInGetDevCapsW((UINT_PTR)i, &caps, sizeof caps) != MMSYSERR_NOERROR) continue;
+        int used = WideCharToMultiByte(CP_UTF8, 0, caps.szPname, -1, names[i], (int)sizeof(names[i]), NULL, NULL);
+        if (used > 1) ok[i] = 1;
+    }
+    // Keep already-open devices that are still present and pass the filter; close removed ones.
+    uint32_t keep = 0;
+    for (uint32_t j = 0; j < g_dev_count; j++) {
+        UINT cur_id = 0;
+        int alive = 0;
+        if (midiInGetID(g_devs[j].handle, &cur_id) == MMSYSERR_NOERROR &&
+            cur_id < n && ok[cur_id] && !matched[cur_id] &&
+            strcmp(names[cur_id], g_devs[j].name) == 0 &&
+            (!g_filter_name[0] || strcmp(g_devs[j].name, g_filter_name) == 0)) {
+            alive = 1;
+            matched[cur_id] = 1;
         }
+        if (alive) {
+            g_devs[keep++] = g_devs[j];
+        } else {
+            midiInStop(g_devs[j].handle);
+            midiInClose(g_devs[j].handle);
+        }
+    }
+    g_dev_count = keep;
+    // Open newly attached matching devices.
+    for (UINT i = 0; i < n && g_dev_count < RT_MIDI_MAX_DEVS; i++) {
+        if (!ok[i] || matched[i]) continue;
+        if (g_filter_name[0] && strcmp(names[i], g_filter_name) != 0) continue;
         HMIDIIN handle = NULL;
         if (midiInOpen(&handle, i, (DWORD_PTR)win_midi_cb, 0, CALLBACK_FUNCTION) == MMSYSERR_NOERROR) {
             midiInStart(handle);
-            g_devs[g_dev_count++] = handle;
+            g_devs[g_dev_count].handle = handle;
+            memcpy(g_devs[g_dev_count].name, names[i], sizeof(g_devs[g_dev_count].name));
+            g_dev_count++;
         }
     }
+    free(names);
+    free(ok);
+    free(matched);
 }
 
 int32_t rt_midi_open(void) {
-    if (g_open) return 0;
+    AcquireSRWLOCKExclusive(&g_dev_lock);
+    if (g_open) { ReleaseSRWLOCKExclusive(&g_dev_lock); return 0; }
     const char *env = getenv("RETAKE_MIDI");
-    if (env && strcmp(env, "null") == 0) { g_disabled = 1; g_open = 1; return 0; }
+    if (env && strcmp(env, "null") == 0) {
+        g_disabled = 1;
+        g_open = 1;
+        ReleaseSRWLOCKExclusive(&g_dev_lock);
+        return 0;
+    }
     atomic_store(&g_audio_q.head, 0);
     atomic_store(&g_audio_q.tail, 0);
     atomic_store(&g_ui_q.head, 0);
     atomic_store(&g_ui_q.tail, 0);
     g_dev_count = 0;
-    win_connect_sources();
+    win_refresh_sources_locked();
     g_open = 1;
+    ReleaseSRWLOCKExclusive(&g_dev_lock);
     return 0;
 }
 
 void rt_midi_close(void) {
-    if (!g_open) return;
-    for (uint32_t i = 0; i < g_dev_count; i++) {
-        midiInStop(g_devs[i]);
-        midiInClose(g_devs[i]);
-    }
-    g_dev_count = 0;
+    AcquireSRWLOCKExclusive(&g_dev_lock);
+    if (!g_open) { ReleaseSRWLOCKExclusive(&g_dev_lock); return; }
+    win_close_all_locked();
     g_open = 0;
     g_disabled = 0;
+    ReleaseSRWLOCKExclusive(&g_dev_lock);
 }
 
 uint64_t rt_midi_sources(void) {
-    if (!g_open || g_disabled) return 0;
-    return (uint64_t)midiInGetNumDevs();
+    AcquireSRWLOCKExclusive(&g_dev_lock);
+    if (!g_open || g_disabled) { ReleaseSRWLOCKExclusive(&g_dev_lock); return 0; }
+    if (!g_filter_name[0]) win_refresh_sources_locked();
+    uint64_t count = (uint64_t)midiInGetNumDevs();
+    ReleaseSRWLOCKExclusive(&g_dev_lock);
+    return count;
 }
 
 uint64_t rt_midi_source_name(uint64_t index, uint8_t *out, size_t len) {
@@ -130,16 +194,15 @@ uint64_t rt_midi_source_name(uint64_t index, uint8_t *out, size_t len) {
 }
 
 void rt_midi_set_source(const uint8_t *name, size_t len) {
+    AcquireSRWLOCKExclusive(&g_dev_lock);
     size_t copy = len < sizeof(g_filter_name) - 1 ? len : sizeof(g_filter_name) - 1;
     if (name && copy > 0) memcpy(g_filter_name, name, copy);
     g_filter_name[copy] = '\0';
-    if (!g_open || g_disabled) return;
-    for (uint32_t i = 0; i < g_dev_count; i++) {
-        midiInStop(g_devs[i]);
-        midiInClose(g_devs[i]);
+    if (g_open && !g_disabled) {
+        win_close_all_locked();
+        win_refresh_sources_locked();
     }
-    g_dev_count = 0;
-    win_connect_sources();
+    ReleaseSRWLOCKExclusive(&g_dev_lock);
 }
 
 #else

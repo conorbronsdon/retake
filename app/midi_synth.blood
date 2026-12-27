@@ -38,11 +38,14 @@ priv struct MonVoice {
     /// True when playing from `PreparedBank.slots[slot_midi]`; false = plain fallback synth.
     use_prep: bool = false
     one_shot: bool = false
+    /// Prepared key slot (drum-wrapped for unpitched drum tracks).
     note: u8 = 0u8
+    /// Original incoming MIDI key, kept so note_off matches even if `slot_for` changes.
+    raw_note: u8 = 0u8
     vel: f64 = 0.0
     /// Plain synth oscillator phase (0..1).
     phase: f64 = 0.0
-    /// Prepared buffer fractional frame position.
+    /// Prepared buffer fractional frame position (and elapsed frames for fallback synth).
     play_pos: f64 = 0.0
     env: f64 = 0.0
     age: u64 = 0
@@ -109,7 +112,9 @@ pub fn MonitorSynth.panic(mut m: MonitorSynth) {
         m.voices[i].active = false
         m.voices[i].held = false
         m.voices[i].sustained = false
+        m.voices[i].choked = false
         m.voices[i].use_prep = false
+        m.voices[i].play_pos = 0.0
         m.voices[i].env = 0.0
     }
     m.sustain = false
@@ -269,7 +274,9 @@ priv fn MonitorSynth.note_on(mut m: MonitorSynth, note: u8, vel: f64) -> Option<
     if is_mono {
         // Match render_lane_rings's mono cutoff while letting simultaneous chords (<25 ms) ring together.
         for i in 0..MONITOR_VOICES {
-            if m.voices[i].active && m.voices[i].note != slot_key && m.voices[i].play_pos > 1200.0 {
+            let same_voice = m.voices[i].raw_note == note ||
+                             (use_prep && m.voices[i].use_prep && m.voices[i].note == slot_key)
+            if m.voices[i].active && !same_voice && m.voices[i].play_pos > 1200.0 {
                 m.voices[i].held = false
                 m.voices[i].sustained = false
                 m.voices[i].choked = true
@@ -280,7 +287,10 @@ priv fn MonitorSynth.note_on(mut m: MonitorSynth, note: u8, vel: f64) -> Option<
     let slot: u64 = 0
     let found = false
     for i in 0..MONITOR_VOICES {
-        if m.voices[i].active && m.voices[i].note == slot_key { slot = i; found = true; break }
+        if m.voices[i].active && (m.voices[i].raw_note == note ||
+                                  (use_prep && m.voices[i].use_prep && m.voices[i].note == slot_key)) {
+            slot = i; found = true; break
+        }
     }
     if !found {
         for i in 0..MONITOR_VOICES {
@@ -296,6 +306,13 @@ priv fn MonitorSynth.note_on(mut m: MonitorSynth, note: u8, vel: f64) -> Option<
     m.age_seq += 1
     // Velocity curve: matches `vel_to_db` so live loudness matches the final recorded render.
     let v_gain = std.f64.clamp(vel, 0.03, 1.0)
+    let start_env = if use_prep {
+        1.0
+    } else if m.voices[slot].active && !m.voices[slot].use_prep {
+        m.voices[slot].env
+    } else {
+        0.0
+    }
     m.voices[slot] = MonVoice {
         active: true,
         held: true,
@@ -304,19 +321,19 @@ priv fn MonitorSynth.note_on(mut m: MonitorSynth, note: u8, vel: f64) -> Option<
         use_prep,
         one_shot,
         note: slot_key,
+        raw_note: note,
         vel: v_gain,
         phase: 0.0,
         play_pos: 0.0,
-        env: if use_prep { 1.0 } else { m.voices[slot].env },
+        env: start_env,
         age: m.age_seq,
     }
     if use_prep { .None } else { .Some(slot_key) }
 }
 
 priv fn MonitorSynth.note_off(mut m: MonitorSynth, note: u8) {
-    let slot_key = m.slot_for(note)
     for i in 0..MONITOR_VOICES {
-        if m.voices[i].active && m.voices[i].note == slot_key && m.voices[i].held {
+        if m.voices[i].active && m.voices[i].raw_note == note && m.voices[i].held {
             if m.voices[i].one_shot { continue }
             if m.sustain {
                 m.voices[i].sustained = true
@@ -449,7 +466,15 @@ pub fn MonitorSynth.render_live(mut m: MonitorSynth, mut out: [f32]) -> bool {
                 sum_r += sr * g
             } else {
                 any_plain = true
-                if m.voices[i].held {
+                m.voices[i].play_pos += 1.0
+                if m.voices[i].choked {
+                    m.voices[i].env -= 1.0 / 144.0
+                    if m.voices[i].env <= 0.0005 {
+                        m.voices[i].active = false
+                        m.voices[i].env = 0.0
+                        continue
+                    }
+                } else if m.voices[i].held {
                     m.voices[i].env += atk * (1.0 - m.voices[i].env)
                 } else {
                     m.voices[i].env += plain_rel * (0.0 - m.voices[i].env)

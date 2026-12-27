@@ -36,3 +36,52 @@ test "a lost sound device: Continue stands in the transport on macOS" {
         assert r.x >= 0.0 && r.x + r.w <= width
     }
 }
+
+test "fallback voice releases cleanly even after drum PrepMeta switches slot mapping" {
+    let m = MonitorSynth.new()
+    let retired = std.sync.Channel<RetiredBuf>.new(8)
+    // Press MIDI key 60 before PrepMeta arrives -> plain fallback synth voice with raw_note=60.
+    assert m.handle(.Msg { msg: midi_note_on(60u8, 127u8) }) == .Some(60u8)
+    let warm: Vec<f32> = Vec.filled(2000, 0.0f32)
+    assert m.render_live(mut warm.items.slice_mut(0, 2000))
+
+    // Drum PrepMeta arrives with 3 drum sounds so slot_for(60) wraps to 36 (not 60).
+    let meta = retake.engine.PrepMeta {
+        lane: "drums", sound: "kick", pitched: false, one_shot: true, release_s: 0.1,
+        drum_sounds: ["kick", "snare", "hat"],
+    }
+    m.apply_prep(.Reset { meta }, retired)
+
+    // Releasing key 60 must still release the held fallback voice instead of droning forever.
+    let _ = m.handle(.Msg { msg: midi_note_off(60u8) })
+    for v in m.voices { if v.active { assert !v.held } }
+    let tail: Vec<f32> = Vec.filled(96000, 0.0f32) // 48000 frames = 1.0 s (> 0.68 s decay to 0.0005)
+    let _ = m.render_live(mut tail.items.slice_mut(0, 96000))
+    let still_active = false
+    for v in m.voices { if v.active { still_active = true } }
+    assert !still_active
+    std.sync.Channel.close_drain(move retired) { move item => let _ = item }
+}
+
+test "mono fallback synth chokes earlier fallback voice after 25 ms" {
+    let m = MonitorSynth.new()
+    let retired = std.sync.Channel<RetiredBuf>.new(8)
+    let meta = retake.engine.PrepMeta {
+        lane: "lead", sound: "mono_lead", pitched: true, one_shot: false, release_s: 0.3, mono: true,
+    }
+    m.apply_prep(.Reset { meta }, retired)
+
+    // Play unprepared key 60 and let it run > 1200 frames (25 ms).
+    assert m.handle(.Msg { msg: midi_note_on(60u8, 127u8) }) == .Some(60u8)
+    let buf: Vec<f32> = Vec.filled(4000, 0.0f32) // 2000 frames
+    assert m.render_live(mut buf.items.slice_mut(0, 4000))
+
+    // Play unprepared key 64 -> must choke voice 60 and fade it out within ~144 frames.
+    assert m.handle(.Msg { msg: midi_note_on(64u8, 127u8) }) == .Some(64u8)
+    let tail: Vec<f32> = Vec.filled(512, 0.0f32) // 256 frames
+    assert m.render_live(mut tail.items.slice_mut(0, 512))
+    let active_count: u64 = 0
+    for v in m.voices { if v.active { active_count += 1 } }
+    assert active_count == 1
+    std.sync.Channel.close_drain(move retired) { move item => let _ = item }
+}

@@ -72,6 +72,55 @@ priv fn outward_keys(center: u64) -> Vec<u64> {
     out
 }
 
+priv struct PrepState {
+    stop: bool = false
+    active: Option<(str, str, str, u64)> = .None
+    out_dir: str = ""
+    meta_opt: Option<retake.engine.PrepMeta> = .None
+    queue: Vec<u64> = []
+    sent_keys: Set<u64> = Set.new()
+    total_keys: u64 = 0
+}
+
+/// Drains pending commands (superseding stale arm requests). Returns true if the active
+/// arm changed or stop was requested.
+priv fn drain_prep_cmds(mut st: PrepState, cmds: std.sync.Channel<PrepCmd>) -> bool
+    needs { std.sys.Fs }
+{
+    let changed = false
+    while cmds.try_recv() is .Ok(cmd) {
+        changed = true
+        match move cmd {
+            .Stop => {
+                st.stop = true
+                st.active = .None
+                break
+            },
+            .Disarm => {
+                st.active = .None
+                st.meta_opt = .None
+                st.queue = []
+                st.sent_keys = Set.new()
+                st.total_keys = 0
+            },
+            .Arm { song, lane_id, sound, take } => {
+                let print = instrument_print(song, take)
+                let dir = std.path.join(
+                    std.path.join(std.path.join(std.path.join(song, "cache"), "prep"), print),
+                    "${safe_dir_part(lane_id)}-${safe_dir_part(sound)}",
+                )
+                st.active = .Some((song, lane_id, sound, take))
+                st.out_dir = dir
+                st.meta_opt = .None
+                st.queue = []
+                st.sent_keys = Set.new()
+                st.total_keys = 0
+            },
+        }
+    }
+    changed
+}
+
 /// Background task: prepares keys of the armed sound and frees retired buffers off the audio thread.
 pub fn prep_task(
     cmds: std.sync.Channel<PrepCmd>,
@@ -80,85 +129,64 @@ pub fn prep_task(
     retired: std.sync.Channel<RetiredBuf>,
     status_out: std.sync.Channel<PrepStatus>,
 ) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
-    let stop = false
-    let active: Option<(str, str, str, u64)> = .None
-    let out_dir = ""
-    let meta_opt: Option<retake.engine.PrepMeta> = .None
-    let queue: Vec<u64> = []
-    let sent_keys: Set<u64> = Set.new()
-    let total_keys: u64 = 0
+    let st = PrepState {}
 
-    while !stop {
+    while !st.stop {
         // Free any retired buffers from the audio thread safely here.
         while retired.try_recv() is .Ok(old) { let _ = old }
 
         // Drain newest command (superseding stale arm requests).
-        let got_cmd = false
-        while cmds.try_recv() is .Ok(cmd) {
-            got_cmd = true
-            match move cmd {
-                .Stop => { stop = true; break },
-                .Disarm => {
-                    active = .None
-                    meta_opt = .None
-                    queue = []
-                    sent_keys = Set.new()
-                    total_keys = 0
-                },
-                .Arm { song, lane_id, sound, take } => {
-                    let print = instrument_print(song, take)
-                    let dir = std.path.join(
-                        std.path.join(std.path.join(std.path.join(song, "cache"), "prep"), print),
-                        "${safe_dir_part(lane_id)}-${safe_dir_part(sound)}",
-                    )
-                    active = .Some((song, lane_id, sound, take))
-                    out_dir = dir
-                    meta_opt = .None
-                    queue = []
-                    sent_keys = Set.new()
-                    total_keys = 0
-                },
-            }
-        }
-        if stop { break }
+        let _ = drain_prep_cmds(mut st, cmds)
+        if st.stop { break }
 
         // Move any pressed uncached keys to the very front of the queue.
         while urgent.try_recv() is .Ok(k) {
             let ku = k.to_u64()
-            if ku < 128 && !sent_keys.contains(ku) {
+            if ku < 128 && !st.sent_keys.contains(ku) {
+                let was_queued = false
                 let i: u64 = 0
-                while i < queue.len() {
-                    if queue[i] == ku { try { let _ = queue.remove(i)? } catch { _ => {} } } else { i += 1 }
+                while i < st.queue.len() {
+                    if st.queue[i] == ku {
+                        was_queued = true
+                        try { let _ = st.queue.remove(i)? } catch { _ => {} }
+                    } else {
+                        i += 1
+                    }
                 }
                 let next: Vec<u64> = [ku]
-                for x in queue { next.push(x) }
-                queue = next
+                for x in st.queue { next.push(x) }
+                st.queue = next
+                if st.meta_opt is .Some(_) && !was_queued {
+                    st.total_keys += 1
+                }
             }
         }
 
-        let .Some((song, lane_id, sound, _)) = active.clone() else {
+        let .Some((song, lane_id, sound, _)) = st.active.clone() else {
             try { std.tasks.sleep(std.time.millis(25))? } catch { _ => break }
             continue
         }
 
         // Step 1: Probe sound & get meta.json (and first center key if uncached).
-        if meta_opt is .None {
-            let meta_path = std.path.join(out_dir, "meta.json")
+        if st.meta_opt is .None {
+            let meta_path = std.path.join(st.out_dir, "meta.json")
             if !retake.song.file_exists(meta_path) {
                 let first_key: Vec<u64> = [60u64]
-                if !run_prepare_batch(song, lane_id, sound, out_dir, first_key) {
-                    active = .None
+                let ok = run_prepare_batch(song, lane_id, sound, st.out_dir, first_key)
+                if drain_prep_cmds(mut st, cmds) { continue }
+                if !ok {
+                    st.active = .None
                     continue
                 }
             }
-            let loaded_meta = try { retake.song.read_json<retake.engine.PrepMeta>(meta_path)? } catch { _ => { active = .None; continue } }
+            let loaded_meta = try { retake.song.read_json<retake.engine.PrepMeta>(meta_path)? } catch { _ => { st.active = .None; continue } }
             let want: Vec<u64> = if loaded_meta.pitched {
                 outward_keys(60)
             } else {
                 [36u64 + i for i in 0..std.num.min(loaded_meta.drum_sounds.len(), 61u64)]
             }
-            total_keys = want.len()
-            queue = want
+            st.total_keys = want.len()
+            st.queue = want
             let _ = to_audio.try_send(.Reset { meta: retake.engine.PrepMeta {
                 lane: loaded_meta.lane.clone(),
                 sound: loaded_meta.sound.clone(),
@@ -168,50 +196,54 @@ pub fn prep_task(
                 drum_sounds: [s.clone() for s in loaded_meta.drum_sounds],
             } })
             let _ = status_out.try_send(PrepStatus {
-                lane_id: lane_id.clone(), sound: sound.clone(), ready: 0, total: total_keys,
+                lane_id: lane_id.clone(), sound: sound.clone(), ready: 0, total: st.total_keys,
                 pitched: loaded_meta.pitched, drum_sounds: [s.clone() for s in loaded_meta.drum_sounds],
             })
-            meta_opt = .Some(loaded_meta)
+            st.meta_opt = .Some(loaded_meta)
             continue
         }
 
-        if queue.is_empty() {
+        if st.queue.is_empty() {
             try { std.tasks.sleep(std.time.millis(30))? } catch { _ => break }
             continue
         }
 
         // Step 2: Load cached keys immediately, else render a small batch in parallel.
         let batch: Vec<u64> = []
-        let batch_lim: u64 = if sent_keys.is_empty() { 9u64 } else { 12u64 }
-        while !queue.is_empty() && batch.len() < batch_lim {
-            let k = try { queue.remove(0)? } catch { _ => break }
-            if sent_keys.contains(k) { continue }
-            let path = std.path.join(out_dir, "${k}.f32")
+        let batch_lim: u64 = if st.sent_keys.is_empty() { 9u64 } else { 12u64 }
+        while !st.queue.is_empty() && batch.len() < batch_lim {
+            let k = try { st.queue.remove(0)? } catch { _ => break }
+            if st.sent_keys.contains(k) { continue }
+            let path = std.path.join(st.out_dir, "${k}.f32")
             if retake.song.file_exists(path) {
                 try {
                     let samples = retake.song.read_f32(path)?
                     let _ = to_audio.try_send(.Key { midi: k.to_u8(), samples })
-                    let _ = sent_keys.insert(k)
+                    let _ = st.sent_keys.insert(k)
                 } catch { _ => batch.push(k) }
             } else {
                 batch.push(k)
             }
         }
         if !batch.is_empty() {
-            if run_prepare_batch(song, lane_id, sound, out_dir, batch) {
+            let ok = run_prepare_batch(song, lane_id, sound, st.out_dir, batch)
+            if drain_prep_cmds(mut st, cmds) { continue }
+            if ok {
                 for k in batch {
-                    let path = std.path.join(out_dir, "${k}.f32")
+                    let path = std.path.join(st.out_dir, "${k}.f32")
                     try {
                         let samples = retake.song.read_f32(path)?
                         let _ = to_audio.try_send(.Key { midi: k.to_u8(), samples })
-                        let _ = sent_keys.insert(k)
+                        let _ = st.sent_keys.insert(k)
                     } catch { _ => {} }
                 }
             }
         }
-        if meta_opt is .Some(m) {
+        if drain_prep_cmds(mut st, cmds) { continue }
+        if st.meta_opt is .Some(m) {
+            let ready = std.num.min(st.sent_keys.len(), st.total_keys)
             let _ = status_out.try_send(PrepStatus {
-                lane_id: lane_id.clone(), sound: sound.clone(), ready: sent_keys.len(), total: total_keys,
+                lane_id: lane_id.clone(), sound: sound.clone(), ready, total: st.total_keys,
                 pitched: m.pitched, drum_sounds: [s.clone() for s in m.drum_sounds],
             })
         }

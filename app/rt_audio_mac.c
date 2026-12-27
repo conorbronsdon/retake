@@ -7,10 +7,12 @@
 #include <mach/thread_policy.h>
 #include <sys/mman.h>
 
+#include <stdatomic.h>
+
 typedef struct {
     AudioUnit unit;
-    AudioDeviceID id;
-    int silent; // RETAKE_AUDIO=null: the device runs, and gets only silence (tests)
+    _Atomic AudioDeviceID id;
+    _Atomic int silent; // RETAKE_AUDIO=null: the device runs, and gets only silence (tests)
 } rt_device;
 typedef semaphore_t rt_wake;
 
@@ -41,7 +43,8 @@ static OSStatus render_cb(void *ctx, AudioUnitRenderActionFlags *flags, const Au
     uint64_t now = now_ns();
     uint64_t present = (ts->mFlags & kAudioTimeStampHostTimeValid) ? host_to_ns(ts->mHostTime) : now;
     device_callback(ctx, io->mBuffers[0].mData, n, now, present);
-    if (((rt_audio *)ctx)->dev.silent) memset(io->mBuffers[0].mData, 0, (size_t)n * 2 * sizeof(float));
+    if (atomic_load_explicit(&((rt_audio *)ctx)->dev.silent, memory_order_relaxed))
+        memset(io->mBuffers[0].mData, 0, (size_t)n * 2 * sizeof(float));
     return noErr;
 }
 
@@ -60,19 +63,21 @@ static const AudioObjectPropertyAddress addr_overload = {
 static OSStatus device_notice(AudioObjectID obj, UInt32 n, const AudioObjectPropertyAddress *addrs, void *ctx) {
     (void)obj;
     rt_audio *a = ctx;
+    AudioDeviceID id = atomic_load_explicit(&a->dev.id, memory_order_acquire);
+    if (!id) return noErr;
     for (UInt32 i = 0; i < n; i++) {
         if (addrs[i].mSelector == kAudioDeviceProcessorOverload) {
             atomic_fetch_add(&a->overloads, 1);
         } else if (addrs[i].mSelector == kAudioHardwarePropertyDefaultOutputDevice) {
-            if (a->want_device_name[0] == '\0') {
+            if (atomic_load_explicit(&a->want_default_device, memory_order_acquire)) {
                 AudioDeviceID d = 0;
                 UInt32 size = sizeof d;
                 AudioObjectGetPropertyData(kAudioObjectSystemObject, &addr_default, 0, NULL, &size, &d);
-                if (d != a->dev.id) atomic_store(&a->lost, 1);
+                if (d != id) atomic_store(&a->lost, 1);
             }
         } else {
             UInt32 alive = 0, size = sizeof alive;
-            OSStatus e = AudioObjectGetPropertyData(a->dev.id, &addr_alive, 0, NULL, &size, &alive);
+            OSStatus e = AudioObjectGetPropertyData(id, &addr_alive, 0, NULL, &size, &alive);
             if (e != noErr || !alive) atomic_store(&a->lost, 1);
         }
         wake_signal(&a->wake); // a waiting producer learns about the loss now
@@ -90,15 +95,15 @@ static uint32_t device_u32(AudioDeviceID d, AudioObjectPropertySelector sel, Aud
 static void device_close(rt_audio *a) {
     if (!a->dev.unit) return;
     AudioOutputUnitStop(a->dev.unit);
+    AudioDeviceID id = atomic_exchange_explicit(&a->dev.id, 0, memory_order_acq_rel);
     AudioObjectRemovePropertyListener(kAudioObjectSystemObject, &addr_default, device_notice, a);
-    if (a->dev.id) {
-        AudioObjectRemovePropertyListener(a->dev.id, &addr_alive, device_notice, a);
-        AudioObjectRemovePropertyListener(a->dev.id, &addr_overload, device_notice, a);
+    if (id) {
+        AudioObjectRemovePropertyListener(id, &addr_alive, device_notice, a);
+        AudioObjectRemovePropertyListener(id, &addr_overload, device_notice, a);
     }
     AudioUnitUninitialize(a->dev.unit);
     AudioComponentInstanceDispose(a->dev.unit);
     a->dev.unit = NULL;
-    a->dev.id = 0;
 }
 
 static int device_has_output(AudioDeviceID d) {
@@ -194,7 +199,7 @@ uint64_t rt_audio_output_name(uint64_t index, uint8_t *out, size_t len) {
 // Opens the unit on the requested device (or the system default device when empty).
 static int32_t device_open(rt_audio *a) {
     const char *want = getenv("RETAKE_AUDIO");
-    a->dev.silent = want && strcmp(want, "null") == 0;
+    atomic_store_explicit(&a->dev.silent, (want && strcmp(want, "null") == 0) ? 1 : 0, memory_order_relaxed);
     AudioDeviceID picked = a->want_device_name[0] ? find_output_device_by_name(a->want_device_name) : 0;
     AudioComponentDescription desc = {kAudioUnitType_Output,
                                       picked ? kAudioUnitSubType_HALOutput : kAudioUnitSubType_DefaultOutput,
@@ -228,31 +233,36 @@ static int32_t device_open(rt_audio *a) {
     AudioUnitSetProperty(a->dev.unit, kAudioDevicePropertyBufferFrameSize, kAudioUnitScope_Global, 0, &frames, sizeof frames);
     if ((e = AudioUnitInitialize(a->dev.unit))) goto fail;
 
-    UInt32 size = sizeof a->dev.id;
-    if ((e = AudioUnitGetProperty(a->dev.unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &a->dev.id, &size)))
+    AudioDeviceID id = 0;
+    UInt32 size = sizeof id;
+    if ((e = AudioUnitGetProperty(a->dev.unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &id, &size)))
         goto fail;
     AudioObjectPropertyAddress rate = {kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal,
                                        kAudioObjectPropertyElementMain};
     Float64 hz = 0;
     size = sizeof hz;
-    AudioObjectGetPropertyData(a->dev.id, &rate, 0, NULL, &size, &hz);
-    a->device_rate = (uint64_t)hz;
-    a->device_frames = device_u32(a->dev.id, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal);
+    AudioObjectGetPropertyData(id, &rate, 0, NULL, &size, &hz);
+    atomic_store_explicit(&a->device_rate, (uint64_t)hz, memory_order_relaxed);
+    atomic_store_explicit(&a->device_frames,
+                          device_u32(id, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal),
+                          memory_order_relaxed);
 
-    uint64_t lat = device_u32(a->dev.id, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput);
+    uint64_t lat = device_u32(id, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput);
     AudioObjectPropertyAddress streams = {kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput,
                                           kAudioObjectPropertyElementMain};
     AudioStreamID ids[8];
     size = sizeof ids;
-    if (AudioObjectGetPropertyData(a->dev.id, &streams, 0, NULL, &size, ids) == noErr && size >= sizeof ids[0])
+    if (AudioObjectGetPropertyData(id, &streams, 0, NULL, &size, ids) == noErr && size >= sizeof ids[0])
         lat += device_u32(ids[0], kAudioStreamPropertyLatency, kAudioObjectPropertyScopeGlobal);
-    a->device_latency_ns = hz > 0 ? (uint64_t)(lat * 1e9 / hz) : 0;
+    atomic_store_explicit(&a->device_latency_ns, hz > 0 ? (uint64_t)(lat * 1e9 / hz) : 0, memory_order_relaxed);
 
+    atomic_store_explicit(&a->dev.id, id, memory_order_release);
     AudioObjectAddPropertyListener(kAudioObjectSystemObject, &addr_default, device_notice, a);
-    AudioObjectAddPropertyListener(a->dev.id, &addr_alive, device_notice, a);
-    AudioObjectAddPropertyListener(a->dev.id, &addr_overload, device_notice, a);
+    AudioObjectAddPropertyListener(id, &addr_alive, device_notice, a);
+    AudioObjectAddPropertyListener(id, &addr_overload, device_notice, a);
     return 0;
 fail:
+    atomic_store_explicit(&a->dev.id, 0, memory_order_release);
     AudioComponentInstanceDispose(a->dev.unit);
     a->dev.unit = NULL;
     return e;
@@ -271,6 +281,8 @@ int32_t rt_audio_realtime_thread(uint32_t period_frames) {
 
 // UTF-8 name of the device in use, without a terminator. Returns the bytes written.
 uint64_t rt_audio_device_name(rt_audio *a, uint8_t *out, size_t len) {
-    if (a->offline || !a->dev.id || !len) return 0;
-    return copy_device_name(a->dev.id, out, len);
+    if (a->offline || !len) return 0;
+    AudioDeviceID id = atomic_load_explicit(&a->dev.id, memory_order_acquire);
+    if (!id) return 0;
+    return copy_device_name(id, out, len);
 }

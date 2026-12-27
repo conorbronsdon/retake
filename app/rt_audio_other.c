@@ -29,12 +29,31 @@ typedef HANDLE rt_wake;
 typedef sem_t rt_wake;
 #endif
 
+#include <stdatomic.h>
+
 typedef struct {
     ma_context context;
     ma_device device;
-    int is_open;
+    _Atomic int is_open;
     _Atomic int playing; // a stop that nobody asked for means that the device is gone
+    _Atomic int name_lock;
+    char name[MA_MAX_DEVICE_NAME_LENGTH + 1];
+    size_t name_len;
 } rt_device;
+
+static void name_lock_acquire(_Atomic int *l) {
+    while (atomic_exchange_explicit(l, 1, memory_order_acquire)) {
+#ifdef _WIN32
+        SwitchToThread();
+#else
+        sched_yield();
+#endif
+    }
+}
+
+static void name_lock_release(_Atomic int *l) {
+    atomic_store_explicit(l, 0, memory_order_release);
+}
 
 #include "rt_core.h"
 
@@ -164,20 +183,28 @@ static int32_t device_open(rt_audio *a) {
         ma_context_uninit(&a->dev.context);
     }
     if (e != MA_SUCCESS) return e;
-    a->dev.is_open = 1;
 
     ma_device *d = &a->dev.device;
+    name_lock_acquire(&a->dev.name_lock);
+    size_t n = strlen(d->playback.name);
+    if (n > sizeof(a->dev.name) - 1) n = sizeof(a->dev.name) - 1;
+    memcpy(a->dev.name, d->playback.name, n);
+    a->dev.name[n] = '\0';
+    a->dev.name_len = n;
+    atomic_store_explicit(&a->dev.is_open, 1, memory_order_release);
+    name_lock_release(&a->dev.name_lock);
+
     uint64_t rate = d->playback.internalSampleRate ? d->playback.internalSampleRate : (uint64_t)RT_RATE;
     uint64_t period = d->playback.internalPeriodSizeInFrames, periods = d->playback.internalPeriods;
-    a->device_rate = rate;
-    a->device_frames = period;
-    a->device_latency_ns = period * periods * 1000000000ull / rate;
+    atomic_store_explicit(&a->device_rate, rate, memory_order_relaxed);
+    atomic_store_explicit(&a->device_frames, period, memory_order_relaxed);
+    atomic_store_explicit(&a->device_latency_ns, period * periods * 1000000000ull / rate, memory_order_relaxed);
     need_queue(a, period * (uint64_t)RT_RATE / rate);
     return 0;
 }
 
 static int32_t device_start(rt_audio *a) {
-    if (!a->dev.is_open) return -1;
+    if (!atomic_load_explicit(&a->dev.is_open, memory_order_acquire)) return -1;
     atomic_store(&a->dev.playing, 1);
     ma_result e = ma_device_start(&a->dev.device);
     if (e != MA_SUCCESS) atomic_store(&a->dev.playing, 0);
@@ -186,23 +213,31 @@ static int32_t device_start(rt_audio *a) {
 
 static void device_stop(rt_audio *a) {
     atomic_store(&a->dev.playing, 0);
-    if (a->dev.is_open) ma_device_stop(&a->dev.device);
+    if (atomic_load_explicit(&a->dev.is_open, memory_order_acquire)) ma_device_stop(&a->dev.device);
 }
 
 static void device_close(rt_audio *a) {
-    if (!a->dev.is_open) return;
+    if (!atomic_load_explicit(&a->dev.is_open, memory_order_acquire)) return;
     atomic_store(&a->dev.playing, 0);
+    name_lock_acquire(&a->dev.name_lock);
+    atomic_store_explicit(&a->dev.is_open, 0, memory_order_release);
+    a->dev.name[0] = '\0';
+    a->dev.name_len = 0;
+    name_lock_release(&a->dev.name_lock);
     ma_device_uninit(&a->dev.device);
     ma_context_uninit(&a->dev.context);
-    a->dev.is_open = 0;
 }
 
 // UTF-8 name of the device in use, without a terminator. Returns the bytes written.
 uint64_t rt_audio_device_name(rt_audio *a, uint8_t *out, size_t len) {
-    if (a->offline || !a->dev.is_open) return 0;
-    size_t n = strlen(a->dev.device.playback.name);
-    if (n > len) n = len;
-    memcpy(out, a->dev.device.playback.name, n);
+    if (a->offline || !out || !len) return 0;
+    name_lock_acquire(&a->dev.name_lock);
+    uint64_t n = 0;
+    if (atomic_load_explicit(&a->dev.is_open, memory_order_relaxed)) {
+        n = a->dev.name_len < len ? a->dev.name_len : len;
+        if (n) memcpy(out, a->dev.name, n);
+    }
+    name_lock_release(&a->dev.name_lock);
     return n;
 }
 
