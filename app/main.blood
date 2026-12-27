@@ -507,9 +507,11 @@ priv fn start(o: Options) -> u8 needs { ui.WindowHost, Background, Gestures, ret
     std.sync.Channel.close_drain(move events) { move item => let _ = item }
     std.sync.Channel.close_drain(move sets) { move item => let _ = item }
     std.sync.Channel.close_drain(move retired) { move item => let _ = item }
-    sh.close()
     out.stop()
     out.close()
+    // The program ends here, and everything is saved. On Windows the system frees the window:
+    // the software graphics driver (WARP) sometimes waits forever when a program frees its queue.
+    if std.os.target() is .Windows { sh.set_visible(false) } else { sh.close() }
     code
 }
 

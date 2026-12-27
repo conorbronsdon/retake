@@ -4,7 +4,7 @@ window, and playback in real time.
 
     python3 tests/smoke.py OUT_FOLDER
 
-The window stays in the background, and the sound goes to nothing on Linux and Windows.
+The window stays in the background, and no sound is heard.
 """
 import os, shutil, subprocess, sys, tempfile, time
 

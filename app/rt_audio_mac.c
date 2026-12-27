@@ -10,6 +10,7 @@
 typedef struct {
     AudioUnit unit;
     AudioDeviceID id;
+    int silent; // RETAKE_AUDIO=null: the device runs, and gets only silence (tests)
 } rt_device;
 typedef semaphore_t rt_wake;
 
@@ -40,6 +41,7 @@ static OSStatus render_cb(void *ctx, AudioUnitRenderActionFlags *flags, const Au
     uint64_t now = now_ns();
     uint64_t present = (ts->mFlags & kAudioTimeStampHostTimeValid) ? host_to_ns(ts->mHostTime) : now;
     device_callback(ctx, io->mBuffers[0].mData, n, now, present);
+    if (((rt_audio *)ctx)->dev.silent) memset(io->mBuffers[0].mData, 0, (size_t)n * 2 * sizeof(float));
     return noErr;
 }
 
@@ -99,6 +101,8 @@ static void device_close(rt_audio *a) {
 
 // Opens the unit that plays on the system default device.
 static int32_t device_open(rt_audio *a) {
+    const char *want = getenv("RETAKE_AUDIO");
+    a->dev.silent = want && strcmp(want, "null") == 0;
     AudioComponentDescription desc = {kAudioUnitType_Output, kAudioUnitSubType_DefaultOutput,
                                       kAudioUnitManufacturer_Apple, 0, 0};
     AudioComponent comp = AudioComponentFindNext(NULL, &desc);
