@@ -113,3 +113,7 @@ A song folder contains code that runs on your computer. Retake builds only the e
 - Takes are measured, not heard.
 - The whole song renders after each change.
 - There is no rules measurement yet.
+
+## License
+
+MIT, see [LICENSE](LICENSE). Two parts have their own license: miniaudio (`app/vendor/miniaudio-LICENSE.txt`) and the fonts of the page (`docs/fonts/OFL.txt`).
