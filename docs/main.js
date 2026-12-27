@@ -38,6 +38,22 @@ if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
   setTimeout(() => { sign.textContent = "✓"; hero.classList.remove("working"); }, 5100);
 }
 
+// ---- the launch video: it loads on the click and plays with sound ----
+const film = $("#film");
+$("a", film).addEventListener("click", (event) => {
+  if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+  event.preventDefault();
+  const square = matchMedia("(max-width: 860px)").matches;
+  const video = Object.assign(document.createElement("video"), {
+    src: `video/launch${square ? "-square" : ""}.mp4`, controls: true, playsInline: true, autoplay: true,
+  });
+  // One sound at a time.
+  video.addEventListener("play", () => { stopVoice(); codePause(); });
+  film.replaceChildren(video);
+  video.focus({ preventScroll: true });
+});
+const filmPause = () => $("video", film)?.pause();
+
 const LOOP = 6.857142857; // four bars at 140 BPM
 const LEAD = 0.5;         // the files start this much before the first bar
 
@@ -218,6 +234,7 @@ for (const b of all("[data-hear]")) b.addEventListener("click", async () => {
   const again = b.classList.contains("on");
   stopVoice();
   if (again) return;
+  filmPause();
   const me = ++run, near = daw.classList.contains("zoom");
   end();
   daw.classList.add("zoom");
@@ -312,6 +329,7 @@ $("#codeplay").addEventListener("click", async () => {
   codeLoading = true;
   codeStatus.textContent = "";
   stopVoice();
+  filmPause();
   try {
     if (!codeGains) await codeLoad();
     await codeAudio.resume();

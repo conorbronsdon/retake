@@ -1,10 +1,10 @@
 # Retake
 
-[![Code-first music studio written in Blood](docs/img/og.png)](https://nodetool.ai/retake/)
+[![Watch the launch video: this song compiles](docs/img/launch-play.jpg)](https://nodetool.ai/retake/#film)
 
 Code-first music studio written in [Blood](https://blood-lang.org), for macOS and Linux (Windows is experimental). Your agent writes every song as a program. The notes, the instruments and even the singing voice are code, with no samples. You listen and mark a moment, your coding agent changes the code behind it, and you hear the change while the song plays. `B` plays the version from before, `X` takes the change back.
 
-[Hear a real mark, before and after](https://nodetool.ai/retake/#hear)
+[Watch the launch video (35 s)](https://nodetool.ai/retake/#film) · [Hear a real mark, before and after](https://nodetool.ai/retake/#hear)
 
 ## Install
 
