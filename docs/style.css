@@ -49,7 +49,7 @@ h1 { font-size: clamp(2.35rem, 9.1vw, 9.25rem); }
 .pitch { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: clamp(1.5rem, 5vw, 5rem); align-items: start; margin: clamp(2rem, 4.5vw, 4rem) 0 clamp(2.5rem, 5vw, 4.5rem); }
 .pitch > p { font-size: clamp(1.2rem, 1.75vw, 1.6rem); line-height: 1.38; max-width: 34ch; text-wrap: pretty; }
 .ways { display: inline-flex; gap: 2px; padding: 3px; border-radius: 10px; background: color-mix(in srgb, var(--ink) 14%, transparent); }
-.ways button { padding: .4rem .9rem; border-radius: 8px; font-weight: 600; font-size: 1rem; }
+.ways button { white-space: nowrap; padding: .4rem .9rem; border-radius: 8px; font-weight: 600; font-size: 1rem; }
 .ways button[aria-pressed=true] { background: var(--ink); color: var(--orange); }
 .line { display: flex; align-items: stretch; margin-top: .7rem; background: var(--ink); color: var(--text); border-radius: 14px; overflow: hidden; }
 .line code { flex: 1; min-width: 0; padding: 1.05rem 1.2rem; font-size: clamp(.85rem, 1.1vw, 1rem); line-height: 1.5; overflow-wrap: anywhere; }
@@ -135,6 +135,7 @@ h1 { font-size: clamp(2.35rem, 9.1vw, 9.25rem); }
 .install h2 { font-size: clamp(2.35rem, 8vw, 8rem); }
 .both { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2rem clamp(1.5rem, 3vw, 3rem); margin: clamp(2.5rem, 5vw, 4.5rem) 0; }
 h3 { font-size: 1.4rem; font-weight: 600; }
+.next { margin-top: 1.8rem; }
 .both p { margin-top: .8rem; }
 dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2rem clamp(1.5rem, 4vw, 4rem); }
 dt { font-weight: 600; font-size: 1.25rem; margin-bottom: .3rem; }

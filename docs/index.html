@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Retake: point at what bothers you</title>
-<meta name="description" content="A music studio for the Mac that you direct by listening. Mark the part that sounds wrong. Your coding agent changes the code behind it, and the new take plays at once.">
+<meta name="description" content="A music studio that you direct by listening, for macOS, Linux and Windows. Mark the part that sounds wrong. Your coding agent changes the code behind it, and the new take plays at once.">
 <meta name="theme-color" content="#ff9f43">
 <link rel="canonical" href="https://nodetool-ai.github.io/retake/">
 <meta property="og:type" content="website">
@@ -31,14 +31,15 @@
 <section class="hero">
   <h1>Point at what <span class="mark" id="heromark"><b class="badge" aria-hidden="true">✓</b>bothers&nbsp;you.</span></h1>
   <div class="pitch">
-    <p>Retake is a music studio for the Mac that you direct by listening. Mark the part that sounds wrong. Your coding agent changes the code behind it, and the new take plays while the song runs.</p>
+    <p>Retake is a music studio that you direct by listening. Mark the part that sounds wrong. Your coding agent changes the code behind it, and the new take plays while the song runs.</p>
     <div class="get" data-copybox>
       <div class="ways" role="group" aria-label="How to install">
         <button type="button" aria-pressed="true" data-way="agent">Tell your agent</button>
         <button type="button" aria-pressed="false" data-way="shell">Terminal</button>
+        <button type="button" aria-pressed="false" data-way="power">PowerShell</button>
       </div>
       <div class="line"><code>Install Retake from <span class="nb">https://github.com/nodetool-ai/retake</span> and open it.</code><button type="button" class="copy">Copy</button></div>
-      <p class="fine">macOS 15 or newer on Apple silicon.</p>
+      <p class="fine">For macOS, Linux and Windows.</p>
     </div>
   </div>
   <!-- LAUNCH VIDEO: replace this picture with a <video poster="img/retake.webp"> when it exists. -->
@@ -123,15 +124,17 @@
       <div class="line"><code>Install Retake from <span class="nb">https://github.com/nodetool-ai/retake</span> and open it.</code><button type="button" class="copy">Copy</button></div>
     </div>
     <div>
-      <h3>Or use the terminal</h3>
+      <h3>Or use the terminal on macOS and Linux</h3>
       <div class="line"><code>curl -fsSL <span class="nb">https://nodetool-ai.github.io/retake/install.sh</span> | sh</code><button type="button" class="copy">Copy</button></div>
+      <h3 class="next">Or PowerShell on Windows</h3>
+      <div class="line"><code>irm <span class="nb">https://nodetool-ai.github.io/retake/install.ps1</span> | iex</code><button type="button" class="copy">Copy</button></div>
       <p>Then start a new session with your agent and say “open Retake”.</p>
     </div>
   </div>
   <dl>
-    <div><dt>You need</dt><dd>A Mac with Apple silicon, macOS 15 or newer, the Xcode Command Line Tools, and a coding agent that can run commands. We build and test with Claude Code.</dd></div>
-    <div><dt>It installs</dt><dd>The source in <code>~/retake</code>, the <a href="https://blood-lang.org">Blood</a> compiler in <code>~/.blood</code>, and a skill for your agent. No account and no server of ours. <a href="install.sh">Read the script.</a></dd></div>
-    <div><dt>It is early</dt><dd>This is the first release. You start with the song <em>How Low</em> and make it yours. Tell us <a href="https://github.com/nodetool-ai/retake/issues">what bothers you</a>.</dd></div>
+    <div><dt>You need</dt><dd>macOS 15 on Apple silicon with the Xcode Command Line Tools, or Linux with Clang 19 and a Vulkan driver, or Windows 10 or 11 on x86-64 with Clang and the Visual Studio Build Tools. And a coding agent that can run commands. We work with Claude Code.</dd></div>
+    <div><dt>It installs</dt><dd>The source in <code>~/retake</code>, the <a href="https://blood-lang.org">Blood</a> compiler in <code>~/.blood</code>, and a skill for your agent. No account and no server of ours. Read the script: <a href="install.sh">macOS and Linux</a>, <a href="install.ps1">Windows</a>.</dd></div>
+    <div><dt>It is early</dt><dd>This is the first release, and Windows support is experimental. You start with the song <em>How Low</em> and make it yours. Tell us <a href="https://github.com/nodetool-ai/retake/issues">what bothers you</a>.</dd></div>
   </dl>
 </section>
 </main>

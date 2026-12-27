@@ -2,7 +2,7 @@
 
 [![Point at what bothers you](docs/img/og.png)](https://nodetool-ai.github.io/retake/)
 
-A music studio for the Mac that you direct by listening. Mark a moment, let your coding agent change the code behind it, and hear the change while the song plays. `B` plays the version from before, `X` takes the change back.
+A music studio that you direct by listening, for macOS, Linux and Windows. Mark a moment, let your coding agent change the code behind it, and hear the change while the song plays. `B` plays the version from before, `X` takes the change back.
 
 [Hear a real mark, before and after](https://nodetool-ai.github.io/retake/#hear)
 
@@ -15,16 +15,23 @@ Tell your coding agent:
 Or use the terminal, then start a new agent session and say "open Retake":
 
 ```sh
-curl -fsSL https://nodetool-ai.github.io/retake/install.sh | sh
+curl -fsSL https://nodetool-ai.github.io/retake/install.sh | sh   # macOS, Linux
+irm https://nodetool-ai.github.io/retake/install.ps1 | iex        # Windows, in PowerShell
 ```
 
-You need macOS 15 or newer on Apple silicon, and the Xcode Command Line Tools. The [script](docs/install.sh) puts the source in `~/retake` and builds it there. It installs the [Blood](https://blood-lang.org) compiler 0.0.25 in `~/.blood` if you do not have it, and links the skill for your agent. Run it again to update.
+| System | You need |
+|---|---|
+| macOS 15 or newer, Apple silicon | Xcode Command Line Tools |
+| Linux, x86-64 or arm64 | Clang 19 or newer, a Vulkan driver, `wgpu-native`, desktop development packages. The script says what is missing and how to get it |
+| Windows 10 or 11, x86-64 (experimental) | Git, Clang, Visual Studio Build Tools with the C++ workload |
+
+The script ([macOS and Linux](docs/install.sh), [Windows](docs/install.ps1)) puts the source in `~/retake` and builds it there. It installs the [Blood](https://blood-lang.org) compiler 0.0.25 in `~/.blood` if you do not have it, and links the skill for your agent. Run it again to update.
 
 This is the first release: playback, mixer, lanes and marks. There is no account, server or built-in AI. We build and test it with Claude Code.
 
 ### Build it by hand
 
-With Blood 0.0.25:
+With Blood 0.0.25 on macOS (on Linux and Windows, use the script):
 
 ```sh
 blood pkg fetch
@@ -32,6 +39,8 @@ blood build --release retake.cli.main -o build/retake
 blood build --release retake.app.main -o build/retake-app
 build/retake open songs/how-low-60s
 ```
+
+On Linux and Windows, use `Ctrl` where this page says `Cmd`. To zoom, hold `Ctrl` and turn the wheel, or pinch.
 
 ## Mark a moment
 
@@ -92,13 +101,12 @@ Press `Cmd+Z` to take back the newest change.
 | `song/` | File formats of a song folder |
 | `cli/` | The `retake` command |
 | `songs/how-low-60s/` | The example song, 35 bars |
-| `songs/how-low/` | A short version with takes and marks. The tests use it |
 | `references/` | Guides for the agent |
-| `tests/` | End-to-end tests without the window: `python3 tests/e2e.py` |
+| `tests/` | End-to-end tests (`python3 tests/e2e.py`), a test of the real start (`python3 tests/smoke.py OUT`), and the short song that they use |
 
 ## Trust
 
-A song folder contains code that runs on your computer. Retake builds only the two example songs and the songs you trust with `build/retake trust SONG`. An untrusted song with a finished render opens for playback only.
+A song folder contains code that runs on your computer. Retake builds only the example song and the songs you trust with `build/retake trust SONG`. An untrusted song with a finished render opens for playback only.
 
 ## Limits
 

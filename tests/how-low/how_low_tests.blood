@@ -3,8 +3,8 @@ namespace song.how_low
 // Tests of the real song. The test runs from the workspace folder or the song folder.
 
 priv fn folder() -> str needs { std.sys.Fs } {
-    if retake.song.file_exists("songs/how-low/song.json") { "songs/how-low" }
-    else if retake.song.file_exists("retake/songs/how-low/song.json") { "retake/songs/how-low" }
+    if retake.song.file_exists("tests/how-low/song.json") { "tests/how-low" }
+    else if retake.song.file_exists("retake/tests/how-low/song.json") { "retake/tests/how-low" }
     else { "." }
 }
 
@@ -178,8 +178,8 @@ test "every curve of the song is within the stated error of what was recorded" {
 
 test "every event maps back to exactly one note, repeats and swing included" {
     provide { std.sys.Host } {
-        let dir = if retake.song.file_exists("songs/how-low/song.json") { "songs/how-low" }
-            else if retake.song.file_exists("retake/songs/how-low/song.json") { "retake/songs/how-low" }
+        let dir = if retake.song.file_exists("tests/how-low/song.json") { "tests/how-low" }
+            else if retake.song.file_exists("retake/tests/how-low/song.json") { "retake/tests/how-low" }
             else { "." }
         let loaded = retake.song.load_song(dir)?
         let hits = retake.engine.plan(loaded, retake.engine.Kit.sounds(Band {}), retake.engine.instrument_sources(dir, retake.engine.Kit.sounds(Band {})))?

@@ -61,7 +61,7 @@ A note with `"hand": true` belongs to the person.
 
 ## Render
 
-    blood run --release song.how_low.main -- songs/how-low songs/how-low/cache/001
+    blood run --release song.how_low_60s.main -- songs/how-low-60s songs/how-low-60s/cache/001
 
 The output is `<lane>.f32`, `curves.json`, `events.json`, and then `render.json`.
 `render.json` exists only after a complete render.

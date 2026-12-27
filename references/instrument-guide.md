@@ -102,9 +102,9 @@ pub fn cowbell(t: retake.engine.Trigger) -> retake.engine.Sound {
 6. Run these commands:
 
 ```sh
-blood check songs/how-low
-blood test songs/how-low
-blood run --release song.how_low.main -- songs/how-low songs/how-low/cache/001
+blood check songs/how-low-60s
+blood test songs/how-low-60s
+blood run --release song.how_low_60s.main -- songs/how-low-60s songs/how-low-60s/cache/001
 ```
 
 To change an existing sound, edit only its function. All notes of that sound change.

@@ -50,35 +50,40 @@ check_linux() {
   [ -z "$missing" ] || die "Some packages are missing:$missing
 On Debian or Ubuntu, run: sudo apt-get install $LINUX_PACKAGES
 On another system, install the packages with the same content."
-}
-
-# The GPU library of the window. Sets BLOOD_CC to a Clang that finds it.
-linux_gpu() {
-  gpu=$DIR/build/wgpu-$WGPU_VERSION
-  if [ ! -e "$gpu/lib/libwgpu_native.so" ]; then
-    case "$(uname -m)" in
-      x86_64) sum=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a ;;
-      *) sum=015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a ;;
-    esac
-    rm -rf "$gpu.new"
-    mkdir -p "$gpu.new"
-    curl -fsSL -o "$gpu.new/wgpu.zip" "https://github.com/gfx-rs/wgpu-native/releases/download/$WGPU_VERSION/wgpu-linux-$(uname -m)-release.zip"
-    echo "$sum  $gpu.new/wgpu.zip" | sha256sum -c - >/dev/null || die "The GPU library has a wrong checksum."
-    unzip -q "$gpu.new/wgpu.zip" -d "$gpu.new"
-    rm -rf "$gpu.new/wgpu.zip" "$gpu.new/lib/libwgpu_native.a" "$gpu"
-    mv "$gpu.new" "$gpu"
+  if [ ! -e /usr/local/lib/libwgpu_native.so ] || [ ! -e /usr/local/include/webgpu/wgpu.h ]; then
+    die "The GPU library wgpu-native is missing. This command puts it in /usr/local:
+  curl -fsSL https://nodetool-ai.github.io/retake/install.sh | sudo sh -s -- --gpu-library
+Then run this script again."
   fi
-  cat > "$DIR/build/wgpu-cc" <<END
-#!/bin/sh
-exec "$CLANG" -DUI_LINUX_HAS_WGPU=1 "-I$gpu/include" "-L$gpu/lib" "-Wl,-rpath,$gpu/lib" "\$@"
-END
-  chmod +x "$DIR/build/wgpu-cc"
-  BLOOD_CC=$DIR/build/wgpu-cc
+  # The window needs Clang 19 or newer, and \`clang\` can be older.
+  BLOOD_CC=$CLANG
   export BLOOD_CC
 }
 
+# Puts the GPU library of the window in /usr/local, the place where Blood accepts it. Needs root.
+gpu_library() {
+  [ "$(uname -s)" = Linux ] || die "Only Linux needs the GPU library."
+  case "$(uname -m)" in
+    x86_64) sum=95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a ;;
+    aarch64) sum=015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a ;;
+    *) die "There is no GPU library for $(uname -m)." ;;
+  esac
+  gpu=$(mktemp -d)
+  trap 'rm -rf "$gpu"' EXIT
+  curl -fsSL -o "$gpu/wgpu.zip" "https://github.com/gfx-rs/wgpu-native/releases/download/$WGPU_VERSION/wgpu-linux-$(uname -m)-release.zip"
+  echo "$sum  $gpu/wgpu.zip" | sha256sum -c - >/dev/null || die "The GPU library has a wrong checksum."
+  unzip -q "$gpu/wgpu.zip" -d "$gpu"
+  mkdir -p /usr/local/include/webgpu /usr/local/lib
+  install -m 644 "$gpu"/include/webgpu/*.h /usr/local/include/webgpu/
+  install -m 755 "$gpu/lib/libwgpu_native.so" /usr/local/lib/
+  say "The GPU library wgpu-native $WGPU_VERSION is in /usr/local."
+}
+
 main() {
-  if [ "${1:-}" = --linux-packages ]; then echo "$LINUX_PACKAGES"; return; fi
+  case "${1:-}" in
+    --linux-packages) echo "$LINUX_PACKAGES"; return ;;
+    --gpu-library) gpu_library; return ;;
+  esac
   case "$(uname -sm)" in
     "Darwin arm64")
       [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 15 ] || die "Retake needs macOS 15 or newer."
@@ -120,7 +125,6 @@ main() {
   say "Building (less than a minute)"
   cd "$DIR"
   mkdir -p build
-  if [ "$(uname -s)" = Linux ]; then linux_gpu; fi
   "$blood" pkg fetch >/dev/null
   "$blood" build --release retake.cli.main -o build/retake >/dev/null
   # A window that is open keeps its old program.

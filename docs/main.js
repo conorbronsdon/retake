@@ -5,6 +5,7 @@ const all = (q, el = document) => [...el.querySelectorAll(q)];
 const INSTALL = {
   agent: "Install Retake from https://github.com/nodetool-ai/retake and open it.",
   shell: "curl -fsSL https://nodetool-ai.github.io/retake/install.sh | sh",
+  power: "irm https://nodetool-ai.github.io/retake/install.ps1 | iex",
 };
 for (const button of all(".copy")) {
   button.addEventListener("click", async () => {

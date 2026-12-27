@@ -11,7 +11,7 @@ This file fixes the seams between packages. The lead owns it: report a needed ch
 | `checks/` | `retake.checks` | Loudness (BS.1770), true peak, clipping, silence, NaN, held-value check | mixer |
 | `app/` | `retake.app` | The window (Blood UI) and audio device bridge | song, mixer |
 | `cli/` | `retake.cli` | `retake open/next/check/offer/ask` | song, engine, checks |
-| `songs/how-low/` | `song.how_low` | Example song: data + instruments, `main` renders its lanes | song, engine |
+| `songs/how-low-60s/` | `song.how_low_60s` | Example song: data + instruments, `main` renders its lanes | song, engine |
 
 ## Audio
 48 000 Hz, stereo, interleaved f32 little-endian. Lanes are DRY: no level, pan, reverb, echo, pump or limiter from the song.

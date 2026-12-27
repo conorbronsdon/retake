@@ -1,6 +1,6 @@
 ---
 name: retake
-description: Retake is a native macOS music tool that a person directs by listening. They mix by hand and mark moments; you change the song code and the new take plays at once. Use when the user says "open Retake", asks to work on a Retake song or mark, or wants a song changed with Retake.
+description: Retake is a native music tool for macOS, Linux and Windows that a person directs by listening. They mix by hand and mark moments; you change the song code and the new take plays at once. Use when the user says "open Retake", asks to work on a Retake song or mark, or wants a song changed with Retake.
 ---
 
 # Retake
@@ -10,9 +10,9 @@ Run every command from this folder. If you see it through a link in a skills fol
 
 ## First run
 
-1. Check the platform. Retake needs macOS 15 or newer on Apple silicon: `uname -sm` must say `Darwin arm64`.
+1. Check the platform. Retake runs on macOS 15 or newer (Apple silicon), Linux (x86-64, arm64) and Windows 10 or 11 (x86-64, experimental). On Windows the programs are `build/retake.exe` and `build/retake-app.exe`.
 2. If `build/retake` and `build/retake-app` exist, go to step 4.
-3. Run `sh docs/install.sh` from this folder, or see "Install" below. It installs the Blood compiler 0.0.25 in `~/.blood` if it is missing, builds both programs and links this skill. If the user did not ask you to install Retake, ask before you run it.
+3. Run `sh docs/install.sh` from this folder (Windows: `pwsh docs/install.ps1`), or see "Install" below. It installs the Blood compiler 0.0.25 in `~/.blood` if it is missing, builds both programs and links this skill. If the user did not ask you to install Retake, ask before you run it.
 4. Open the example song. The window stays open, so run this in the background:
 
 ```sh
@@ -30,8 +30,11 @@ The first start renders the song. This takes some seconds.
 If you read this on GitHub and there is no local copy, run the installer. It puts Retake in `~/retake` and prints the folder. Then change to that folder and continue with step 4.
 
 ```sh
-curl -fsSL https://nodetool-ai.github.io/retake/install.sh | sh
+curl -fsSL https://nodetool-ai.github.io/retake/install.sh | sh   # macOS, Linux
+irm https://nodetool-ai.github.io/retake/install.ps1 | iex        # Windows, in PowerShell
 ```
+
+If the installer names missing packages, show its command to the user. Do not run `sudo` without their yes.
 
 ## The loop
 

@@ -384,8 +384,10 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
         let _ = sh.present(mut w, kind, true)
         // Only on a change: a text field sets its own shape. A hand or a cross goes on top of
         // the arrow, and again each frame, because the system may put the arrow back.
-        if s.cursor != cursor {
-            cursor = s.cursor
+        // The hands and the cross exist on macOS and Windows. Linux shows its pointing hand.
+        let shape = if std.os.target() is .Linux && (s.grab.raw() == 1 || s.grab.raw() == 2) { ui.PointerCursor.Pointer } else { s.cursor }
+        if shape != cursor {
+            cursor = shape
             let _ = sh.set_cursor(cursor)
         }
         if s.grab != .None && !background { Gestures.cursor(s.grab.raw()) } else if grabbed && s.cursor == .Default && !background { Gestures.cursor(0) }

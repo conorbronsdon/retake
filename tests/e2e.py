@@ -42,6 +42,8 @@ def make_template(base):
     for part in ["song", "engine", "mixer", "checks", "cli", "songs", "tests/appsim"]:
         shutil.copytree(os.path.join(ROOT, part), os.path.join(t, part),
                         ignore=shutil.ignore_patterns("cache", ".retake", ".blood"))
+    shutil.copytree(os.path.join(ROOT, "tests/how-low"), os.path.join(t, "songs/how-low"),
+                    ignore=shutil.ignore_patterns("cache", ".retake"))
     write(os.path.join(t, "workspace.blood"), 'Workspace { members: ["song", "mixer", "engine", '
           '"checks", "cli", "songs/how-low", "tests/appsim"], toolchain: "0.0.25" }\n')
     for entry, out in [("retake.cli.main", "retake"), ("retake.appsim.main", "appsim")]:
@@ -59,7 +61,7 @@ def open_scenario(c):
     # A song from before changes went live by themselves: two takes, one mark
     # that waits for a decision, no renders.
     shutil.rmtree(c.song)
-    shutil.copytree(os.path.join(ROOT, "songs/how-low"), c.song,
+    shutil.copytree(os.path.join(ROOT, "tests/how-low"), c.song,
                     ignore=shutil.ignore_patterns("cache", ".retake"))
     waiting = c.load("marks/001.json")
     check(waiting["offered_take"] == 2, waiting)
@@ -109,6 +111,8 @@ class Copy:
                 shutil.copy2(src, dst)
         self.song = os.path.join(self.root, "songs/how-low")
         self.env = dict(os.environ, RETAKE_HOME=os.path.join(base, name + "-home"))
+        # The test song is not the bundled one, so it needs trust.
+        write(os.path.join(self.env["RETAKE_HOME"], "trusted"), self.song + "\n")
         self.times = {}
 
     def path(self, *p):
@@ -804,7 +808,7 @@ def main():
             except Exception:
                 return name, traceback.format_exc(), time.time() - began, c.times
 
-        with concurrent.futures.ThreadPoolExecutor(len(names)) as pool:
+        with concurrent.futures.ThreadPoolExecutor(min(len(names), 2 * (os.cpu_count() or 2))) as pool:
             for name, error, took, times in pool.map(run, names):
                 print(f"{'FAIL' if error else 'ok  '}  {name}  {took:.1f} s")
                 if name == "flow":
