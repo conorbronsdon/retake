@@ -88,6 +88,7 @@ pub fn add_track(mut s: State, base_id: str, base_name: str, sounds: Vec<str>) {
     let lane = retake.song.Lane { id: id.clone(), name: name.clone(), sounds: [x.clone() for x in sounds] }
     let edit = retake.song.TrackEdit { add: true, lane, index: t.lane_ids.len() }
     s.seq += 1
+    s.track_pending.push(s.seq)
     s.auto_arm_lane = .Some(id)
     s.out.push(.Io { cmd: .Track { hand: TrackHand { seq: s.seq, restores: .None, edit: retake.song.track_edit_copy(edit) } } })
     remember_change(mut s, .Track { seq: s.seq, edit })
@@ -104,7 +105,7 @@ pub fn delete_track(mut s: State, lane: u64) {
         s.notice = "A song needs at least one track."
         return
     }
-    if s.recording is .Some(rec) && rec.lane == lane {
+    if s.recording is .Some(rec) && rec.lane >= lane {
         cancel_recording(mut s)
     }
     if s.armed == .Some(lane) {
@@ -112,8 +113,6 @@ pub fn delete_track(mut s: State, lane: u64) {
         s.prep_status = .None
         s.out.push(.MidiLive { ev: .Panic })
         s.out.push(.DisarmPrep)
-    } else if s.armed is .Some(al) && al > lane {
-        s.armed = .Some(al - 1)
     }
     if lane < s.open.len() { s.open[lane] = false }
     if s.select is .Some(sel) && sel.lane == .Some(lane) {
@@ -121,7 +120,14 @@ pub fn delete_track(mut s: State, lane: u64) {
         s.picked = .None
         s.group = .None
     }
+    if s.learn_target is .Some(tgt) && tgt.control.spec().scope == .Lane && tgt.lane == lane {
+        s.learn_target = .None
+    }
+    if s.field is .Some(f) && f.sel.lane == .Some(lane) {
+        leave_field(mut s)
+    }
     let id = t.lane_ids[lane].clone()
+    if s.auto_arm_lane is .Some(aid) && aid == id { s.auto_arm_lane = .None }
     let name = t.lane_names[lane].clone()
     let sounds: Vec<str> = if lane < t.lane_sounds.len() && !t.lane_sounds[lane].is_empty() {
         [x.clone() for x in t.lane_sounds[lane]]
@@ -140,6 +146,7 @@ pub fn delete_track(mut s: State, lane: u64) {
         clips,
     }
     s.seq += 1
+    s.track_pending.push(s.seq)
     s.out.push(.Io { cmd: .Track { hand: TrackHand { seq: s.seq, restores: .None, edit: retake.song.track_edit_copy(edit) } } })
     remember_change(mut s, .Track { seq: s.seq, edit })
     s.notice = "Deleted track ${name}"
@@ -159,6 +166,7 @@ pub fn track_back(mut s: State, seq: u64, e: retake.song.TrackEdit) {
     back.add = !e.add
     back.restore = .None
     s.seq += 1
+    s.track_pending.push(s.seq)
     s.out.push(.Io { cmd: .Track { hand: TrackHand { seq: s.seq, restores: .Some(seq), edit: back } } })
     s.select = .None
     s.picked = .None

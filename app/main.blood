@@ -190,12 +190,14 @@ pub fn forward(mut s: State, cmds: std.sync.Channel<IoCmd>) -> Vec<Action> {
 priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Controls, link: Link,
     cmds: std.sync.Channel<IoCmd>, events: std.sync.Channel<IoEvent>,
     midi_live: std.sync.Channel<LiveMidi>, reconfig: std.sync.Channel<AudioReconfig>,
+    cc_filters: std.sync.Channel<CcFilter>,
     prep_cmds: std.sync.Channel<PrepCmd>, prep_status: std.sync.Channel<PrepStatus>,
     initial_settings: AudioMidiSettings, mut sh: ui.Window,
 ) -> u8 needs { ui.WindowHost, Background, Gestures, Menus, MidiInput, retake.audio.Device, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } {
     let s = new_state(o.dir)
     s.settings = settings_copy(initial_settings)
     s.devices = snapshot_devices(out)
+    let last_cc_filter = CcFilter {}
     s.join = join_of(o)
     let show_rack = o.master_fx
     s.win_w = o.width
@@ -444,6 +446,11 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
         link.armed_lane.store(match s.armed { .Some(l) => l, .None => NO_ARMED }, std.sync.Ordering.Release)
         link.midi_channel.store(s.settings.midi_channel, std.sync.Ordering.Release)
         link.midi_monitor.store(s.settings.midi_monitor, std.sync.Ordering.Release)
+        let cur_cc_filter = active_cc_filter(s)
+        if cur_cc_filter != last_cc_filter {
+            last_cc_filter = cur_cc_filter
+            let _ = cc_filters.try_send(cur_cc_filter)
+        }
         link.click.store(s.recording.is_some() && s.settings.rec_click, std.sync.Ordering.Release)
         if s.cur is .Some(t) {
             link.tempo_x100.store((t.tempo * 100.0).round().to_u64(), std.sync.Ordering.Release)
@@ -484,12 +491,18 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
         if follow(mut s, was) { w.invalidate() }
         let running = controls.is_playing()
         if s.playing != running {
+            if !running && s.recording is .Some(_) {
+                finish_recording(mut s)
+            }
             s.playing = running
             w.invalidate()
         }
         if link.lost.load(std.sync.Ordering.Acquire) && !link.reopen.load(std.sync.Ordering.Acquire) && s.lost is .None {
             let name = out.device_name()
             s.lost = .Some(if name.is_empty() { "the output device" } else { name })
+            if s.recording is .Some(_) {
+                finish_recording(mut s)
+            }
             s.playing = false
             w.invalidate()
         }
@@ -637,6 +650,7 @@ priv fn start(o: Options) -> u8 needs { ui.WindowHost, Background, Gestures, Men
     let retired = std.sync.Channel<retake.mixer.LaneSet>.new(0)
     let midi_live = std.sync.Channel<LiveMidi>.new(0)
     let reconfig = std.sync.Channel<AudioReconfig>.new(0)
+    let cc_filters = std.sync.Channel<CcFilter>.new(0)
     let prep_cmds = std.sync.Channel<PrepCmd>.new(0)
     let prep_urgent = std.sync.Channel<u8>.new(0)
     let prep_to_audio = std.sync.Channel<PrepUpdate>.new(0)
@@ -644,10 +658,10 @@ priv fn start(o: Options) -> u8 needs { ui.WindowHost, Background, Gestures, Men
     let prep_status = std.sync.Channel<PrepStatus>.new(0)
     let code: u8 = 0
     scope {
-        let audio = fork { produce(out, controls, link, sets, retired, midi_live, reconfig, prep_to_audio, prep_retired, prep_urgent) }
+        let audio = fork { produce(out, controls, link, sets, retired, midi_live, reconfig, cc_filters, prep_to_audio, prep_retired, prep_urgent) }
         let files = fork { io_task(o.dir, cmds, events, sets, retired, o.dark is .None) }
         let prep = fork { prep_task(prep_cmds, prep_urgent, prep_to_audio, prep_retired, prep_status) }
-        code = run(o, out, controls, link, cmds, events, midi_live, reconfig, prep_cmds, prep_status, saved, mut sh)
+        code = run(o, out, controls, link, cmds, events, midi_live, reconfig, cc_filters, prep_cmds, prep_status, saved, mut sh)
         let _ = cmds.try_send(.Quit)
         let _ = prep_cmds.try_send(.Stop)
         std.tasks.Task.join_ok(move files)
@@ -662,6 +676,7 @@ priv fn start(o: Options) -> u8 needs { ui.WindowHost, Background, Gestures, Men
     std.sync.Channel.close_drain(move retired) { move item => let _ = item }
     std.sync.Channel.close_drain(move midi_live) { move item => let _ = item }
     std.sync.Channel.close_drain(move reconfig) { move item => let _ = item }
+    std.sync.Channel.close_drain(move cc_filters) { move item => let _ = item }
     std.sync.Channel.close_drain(move prep_cmds) { move item => let _ = item }
     std.sync.Channel.close_drain(move prep_urgent) { move item => let _ = item }
     std.sync.Channel.close_drain(move prep_to_audio) { move item => let _ = item }

@@ -302,7 +302,9 @@ priv fn select_clip(mut s: State, t: TakeView, d: ClipDrag, by: i64) {
     s.group = .None
     if d.clips.len() > 1 && d.range is .Some(r) {
         let off = by.to_f32() * t.bar_s()
-        s.select = .Some(Select { start: r.start + off, end: r.end + off, lane: r.lane })
+        let start = std.f32.max(r.start + off, 0.0)
+        let end = std.f32.max(r.end + off, start)
+        s.select = .Some(Select { start, end, lane: r.lane })
         return
     }
     let now = view_of_place(t, shifted(d.clips[0].clip, d.zone, by), 1)

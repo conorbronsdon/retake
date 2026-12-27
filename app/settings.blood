@@ -267,8 +267,8 @@ pub fn settings_panel(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
                         v.text("lbl", "Live MIDI monitor", text_st(mut v, 13.0, p.text))
                         v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
                         v.row("tog", ui.Box { w: .Hug, gap: 2.0, style: groove(mut v, p) }) { mut v =>
-                            segment(mut v, "on", "On", 48.0, s.settings.midi_monitor, p, Msg.ToggleMidiMonitor)
-                            segment(mut v, "off", "Off", 48.0, !s.settings.midi_monitor, p, Msg.ToggleMidiMonitor)
+                            segment(mut v, "on", "On", 48.0, s.settings.midi_monitor, p, Msg.SetMidiMonitor { on: true })
+                            segment(mut v, "off", "Off", 48.0, !s.settings.midi_monitor, p, Msg.SetMidiMonitor { on: false })
                         }
                     }
                     // Recording click toggle
@@ -276,8 +276,8 @@ pub fn settings_panel(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
                         v.text("lbl", "Recording click", text_st(mut v, 13.0, p.text))
                         v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
                         v.row("tog", ui.Box { w: .Hug, gap: 2.0, style: groove(mut v, p) }) { mut v =>
-                            segment(mut v, "on", "On", 48.0, s.settings.rec_click, p, Msg.ToggleRecClick)
-                            segment(mut v, "off", "Off", 48.0, !s.settings.rec_click, p, Msg.ToggleRecClick)
+                            segment(mut v, "on", "On", 48.0, s.settings.rec_click, p, Msg.SetRecClick { on: true })
+                            segment(mut v, "off", "Off", 48.0, !s.settings.rec_click, p, Msg.SetRecClick { on: false })
                         }
                     }
                     // MIDI Learn & Mappings entry point

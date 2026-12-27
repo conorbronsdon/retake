@@ -22,7 +22,7 @@ pub struct Pending { pub seq: u64, pub note: u64, pub after: retake.song.Note }
 /// One change that Cmd+Z can take back, oldest first.
 pub enum Change {
     Band { band: u64, hz: retake.mixer.Entry, db: retake.mixer.Entry }
-    Mix { lane: u64, control: retake.mixer.Control, entry: retake.mixer.Entry }
+    Mix { lane_id: str, control: retake.mixer.Control, entry: retake.mixer.Entry }
     /// The edits of one gesture, in the order they were made.
     Notes { edits: Vec<HandEdit> }
     Clips { seq: u64, edit: retake.song.ClipEdit }
@@ -296,7 +296,7 @@ priv fn reshaped(t: TakeView, b: Block, to: retake.song.Note) -> Block {
     out.start = std.f32.max(b.start + moved * six, 0.0)
     let was = from.len.to_f32() * six
     let now = to.len.to_f32() * six
-    out.len = b.len + now - was
+    out.len = std.f32.max(b.len + now - was, 0.01)
     let up: f32 = if from.pitch is .Some(a) && to.pitch is .Some(c) {
         std.f32.exp((lowest_midi(c) - lowest_midi(a)).to_f32() * 0.05776227)
     } else {
@@ -580,7 +580,9 @@ pub fn cancel_drag(mut s: State) {
 
 /// The notes of the drag are the selection: the range they had, `by` seconds later.
 priv fn choose_group(mut s: State, d: NoteDrag, range: Select, by: f32) {
-    let sel = Select { start: range.start + by, end: range.end + by, lane: range.lane }
+    let start = std.f32.max(range.start + by, 0.0)
+    let end = std.f32.max(range.end + by, start)
+    let sel = Select { start, end, lane: range.lane }
     let notes: Vec<u64> = [d.note]
     for o in d.others { notes.push(o.note) }
     s.group = .Some(Group { notes, sel })
@@ -754,9 +756,13 @@ pub fn drop_note(mut s: State) -> bool {
         return true
     }
     if !retake.song.same_note(d.after, d.base) {
-        commit(mut s, t, d.note, d.base, d.after)
-        let moved = (step_of(d.after, t.beats_per_bar) - step_of(d.base, t.beats_per_bar)) * t.beat_s() / 4.0
-        if instance(s, t, d.lane, d.note, d.at + moved) is .Some(b) { pick(mut s, d.lane, d.note, b.start, b.len) }
+        let one: Vec<Member> = [Member { note: d.note, lane: d.lane, base: retake.song.note_copy(d.base), after: retake.song.note_copy(d.after) }]
+        if commit_all(mut s, t, one) {
+            let moved = (step_of(d.after, t.beats_per_bar) - step_of(d.base, t.beats_per_bar)) * t.beat_s() / 4.0
+            if instance(s, t, d.lane, d.note, d.at + moved) is .Some(b) { pick(mut s, d.lane, d.note, b.start, b.len) }
+        } else if instance(s, t, d.lane, d.note, d.at) is .Some(b) {
+            pick(mut s, d.lane, d.note, b.start, b.len)
+        }
     }
     refresh_source(mut s)
     true
@@ -870,21 +876,48 @@ pub fn hand_done(mut s: State, upto: u64, error: str) {
         let left: Vec<Pending> = [Pending { seq: p.seq, note: p.note, after: retake.song.note_copy(p.after) } for p in s.pending if p.seq > upto]
         s.pending = left
         s.clip_pending = [ClipPending { seq: p.seq, edit: clip_edit_copy(p.edit) } for p in s.clip_pending if p.seq > upto]
+        s.track_pending = [seq for seq in s.track_pending if seq > upto]
         if s.clip_pending.is_empty() { s.rec_patterns = [] }
         return
     }
-    // The notes go back. Later edits were built on this one, so they go with it.
+    // Only failed edits up to `upto` go back; still-queued jobs (seq > upto) stay.
     let failed: Set<u64> = Set.new()
-    for p in s.pending { let _ = failed.insert(p.seq) }
-    for p in s.clip_pending { let _ = failed.insert(p.seq) }
+    for p in s.pending { if p.seq <= upto { let _ = failed.insert(p.seq) } }
+    for p in s.clip_pending { if p.seq <= upto { let _ = failed.insert(p.seq) } }
+    for seq in s.track_pending { if seq <= upto { let _ = failed.insert(seq) } }
+    let failed_rec_names: Set<str> = Set.new()
     let k: u64 = 0
     while k < s.undo.len() {
-        let gone = match s.undo[k] { .Notes { edits } => !edits.is_empty() && failed.contains(edits[0].seq), .Clips { seq, edit: _ } | .Record { seq, edit: _ } | .Track { seq, edit: _ } => failed.contains(seq), _ => false }
+        let gone = match s.undo[k] {
+            .Notes { edits } => {
+                let hit = false
+                for e in edits { if failed.contains(e.seq) { hit = true; break } }
+                hit
+            },
+            .Clips { seq, edit: _ } => failed.contains(seq),
+            .Record { seq, edit } => {
+                if failed.contains(seq) { let _ = failed_rec_names.insert(edit.pattern.name.clone()); true } else { false }
+            },
+            .Track { seq, edit } => {
+                if failed.contains(seq) {
+                    if edit.add && s.auto_arm_lane is .Some(aid) && aid == edit.lane.id { s.auto_arm_lane = .None }
+                    true
+                } else {
+                    false
+                }
+            },
+            _ => false,
+        }
         if gone { try { let _ = s.undo.remove(k)? } catch { _ => {} } } else { k += 1 }
     }
-    s.pending = []
-    s.clip_pending = []
-    s.rec_patterns = []
+    s.pending = [Pending { seq: p.seq, note: p.note, after: retake.song.note_copy(p.after) } for p in s.pending if p.seq > upto]
+    s.clip_pending = [ClipPending { seq: p.seq, edit: clip_edit_copy(p.edit) } for p in s.clip_pending if p.seq > upto]
+    s.track_pending = [seq for seq in s.track_pending if seq > upto]
+    if s.clip_pending.is_empty() {
+        s.rec_patterns = []
+    } else if !failed_rec_names.is_empty() {
+        s.rec_patterns = [PatternInfo { name: p.name.clone(), lane: p.lane.clone(), bars: p.bars } for p in s.rec_patterns if !failed_rec_names.contains(p.name)]
+    }
     s.picked = .None
     s.select = .None
     s.notice = "The edit did not work. ${error}"

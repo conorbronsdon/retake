@@ -100,7 +100,9 @@ pub enum Msg {
     SetMidiDevice { name: str }
     SetMidiChannel { channel: u64 }
     ToggleMidiMonitor
+    SetMidiMonitor { on: bool }
     ToggleRecClick
+    SetRecClick { on: bool }
     Devices { info: DeviceSnapshot }
     /// Enter, Space or the screen reader on a lane name. Focus goes into the strip.
     OpenLane { lane: u64 }
@@ -246,6 +248,7 @@ pub struct State {
     pub pending: Vec<Pending> = []
     pub clip_drag: Option<ClipDrag> = .None
     pub clip_pending: Vec<ClipPending> = []
+    pub track_pending: Vec<u64> = []
     /// Clips copied with Cmd+C / Cmd+X, ready for Cmd+V.
     pub clip_board: Vec<CopiedClip> = []
     /// Record-armed lane index, active MIDI recording pass, and pending recorded patterns.
@@ -456,8 +459,10 @@ pub fn sources_in(s: State, sel: Select, most: u64) -> Vec<str> {
 // ---- mixer ----
 
 priv fn remember(mut s: State, lane: u64, control: retake.mixer.Control) {
-    let e = s.mix.entry(lane_id(s, lane), control)
-    remember_change(mut s, .Mix { lane, control, entry: e })
+    let id = if control.spec().scope == .Master { "" } else { lane_id(s, lane) }
+    if control.spec().scope != .Master && id.is_empty() { return }
+    let e = s.mix.entry(id, control)
+    remember_change(mut s, .Mix { lane_id: id, control, entry: e })
 }
 
 priv fn changed(mut s: State) { s.out.push(.Mix { proposals_done: false }) }
@@ -541,12 +546,15 @@ pub fn undo(mut s: State) {
         let change = try { s.undo.remove(last)? } catch { _ => return }
         match move change {
             .Band { band, hz, db } => {
-                put_back(mut s, 0, rack_band(band,1), hz)
-                put_back(mut s, 0, rack_band(band,0), db)
+                put_back_id(mut s, "", rack_band(band,1), hz)
+                put_back_id(mut s, "", rack_band(band,0), db)
                 return
             },
-            .Mix { lane, control, entry } => {
-                put_back(mut s, lane, control, entry)
+            .Mix { lane_id, control, entry } => {
+                if control.spec().scope != .Master && (lane_id.is_empty() || (s.cur is .Some(t) && !t.lane_ids.contains(lane_id))) {
+                    continue
+                }
+                put_back_id(mut s, lane_id, control, entry)
                 return
             },
             .Notes { edits } => {
@@ -584,19 +592,24 @@ pub fn undo(mut s: State) {
     }
 }
 
-/// Puts back the entry from before a hand move.
-priv fn put_back(mut s: State, lane: u64, control: retake.mixer.Control, entry: retake.mixer.Entry) {
+/// Puts back the entry from before a hand move. Keyed by lane id so track deletion never targets the wrong track.
+priv fn put_back_id(mut s: State, id: str, control: retake.mixer.Control, entry: retake.mixer.Entry) {
     let spec = control.spec()
     if spec.scope == .Master {
         s.mix.master.insert(spec.key.clone(), entry)
-    } else {
-        let id = lane_id(s, lane)
-        let strip = s.mix.lanes.lookup(id) ?? Map.new()
-        strip.insert(spec.key.clone(), entry)
-        s.mix.lanes.insert(id, strip)
+        s.grip = .None
+        s.out.push(.Io { cmd: .Claim { lane: "", control, entry: s.mix.entry("", control) } })
+        changed(mut s)
+        return
     }
+    if id.is_empty() { return }
+    if s.cur is .Some(t) && !t.lane_ids.contains(id) { return }
+    let strip = s.mix.lanes.lookup(id) ?? Map.new()
+    strip.insert(spec.key.clone(), entry)
+    s.mix.lanes.insert(id.clone(), strip)
     s.grip = .None
-    touched(mut s, lane, control)
+    s.out.push(.Io { cmd: .Claim { lane: id.clone(), control, entry: s.mix.entry(id, control) } })
+    changed(mut s)
 }
 
 /// A typed value: a number in the control's unit, "off", "center" or a note such as "1/8".
@@ -658,9 +671,11 @@ priv fn toggle_loop(mut s: State) {
     } else {
         Select { start: 0.0, end: v.seconds(), lane: .None }
     }
-    if range.end - range.start < 0.05 { return }
-    s.loop_on = .Some(range)
-    s.out.push(.Loop { start: (range.start * 48000.0).to_u64(), end: (range.end * 48000.0).to_u64() })
+    let start = std.f32.max(range.start, 0.0)
+    let end = std.f32.max(range.end, 0.0)
+    if end - start < 0.05 { return }
+    s.loop_on = .Some(Select { start, end, lane: range.lane, param: range.param })
+    s.out.push(.Loop { start: (start * 48000.0).to_u64(), end: (end * 48000.0).to_u64() })
 }
 
 // ---- marks ----
@@ -953,23 +968,24 @@ pub fn follow(mut s: State, was: f32) -> bool {
     true
 }
 
-/// Where each pin stands. Pins closer than 20 pt become one with a count.
+/// Where each pin stands. Pins closer than 24 pt become one with a count, matching `mark_rail`.
 pub struct Pin { pub x: f32, pub first: u64, pub count: u64 }
 
 pub fn pins(s: State, w: f32) -> Vec<Pin> {
     let span = shown_span(s)
     let at: Vec<(f32, u64)> = []
+    let max_x = std.f32.max(w - 24.0, 0.0)
     for i in 0..s.marks.len() {
         let m = s.marks[i]
         if m.range.seconds.len() != 2 || (m.state == .Rejected && !s.show_rejected) { continue }
         let x = span.x(m.range.seconds[0].s.to_f32(), w)
         if x < 0.0 || x > w { continue }
-        at.push((std.f32.min(x, w - 24.0), i))
+        at.push((std.f32.clamp(x, 0.0, max_x), i))
     }
     at.sort_by { a, b => (a.0 * 16.0).to_u64().cmp((b.0 * 16.0).to_u64()) }
     let out: Vec<Pin> = []
     for p in at {
-        if out.len() > 0 && p.0 - out[out.len() - 1].x < 20.0 {
+        if out.len() > 0 && p.0 - out[out.len() - 1].x < 24.0 {
             out[out.len() - 1].count += 1
         } else {
             out.push(Pin { x: p.0, first: p.1, count: 1 })
@@ -1160,6 +1176,8 @@ pub fn update(mut s: State, move msg: Msg) {
         .SetMidiDevice { name } => {
             if s.settings.midi_device != name {
                 s.settings.midi_device = name.clone()
+                if s.recording is .Some(_) { close_held_notes(mut s, s.pos) }
+                s.out.push(.MidiLive { ev: .Panic })
                 s.out.push(.ApplyMidi { device: name })
                 s.out.push(.SaveSettings { settings: settings_copy(s.settings) })
             }
@@ -1168,6 +1186,8 @@ pub fn update(mut s: State, move msg: Msg) {
             let clean = std.num.min(channel, 16u64)
             if s.settings.midi_channel != clean {
                 s.settings.midi_channel = clean
+                if s.recording is .Some(_) { close_held_notes(mut s, s.pos) }
+                s.out.push(.MidiLive { ev: .Panic })
                 s.out.push(.SaveSettings { settings: settings_copy(s.settings) })
             }
         },
@@ -1176,9 +1196,22 @@ pub fn update(mut s: State, move msg: Msg) {
             if !s.settings.midi_monitor { s.out.push(.MidiLive { ev: .Panic }) }
             s.out.push(.SaveSettings { settings: settings_copy(s.settings) })
         },
+        .SetMidiMonitor { on } => {
+            if s.settings.midi_monitor != on {
+                s.settings.midi_monitor = on
+                if !on { s.out.push(.MidiLive { ev: .Panic }) }
+                s.out.push(.SaveSettings { settings: settings_copy(s.settings) })
+            }
+        },
         .ToggleRecClick => {
             s.settings.rec_click = !s.settings.rec_click
             s.out.push(.SaveSettings { settings: settings_copy(s.settings) })
+        },
+        .SetRecClick { on } => {
+            if s.settings.rec_click != on {
+                s.settings.rec_click = on
+                s.out.push(.SaveSettings { settings: settings_copy(s.settings) })
+            }
         },
         .Devices { info } => s.devices = move info,
         .OpenLane { lane } => {
@@ -1192,6 +1225,7 @@ pub fn update(mut s: State, move msg: Msg) {
             s.master_open = !s.master_open
         },
         .FxPage { master, page } => {
+            s.grip = .None
             s.typing = .None
             s.band_drag = .None
             s.fx_master = master
@@ -1303,6 +1337,9 @@ pub fn update(mut s: State, move msg: Msg) {
             for i in 0..s.open.len() { s.open[i] = false }
             s.fx_page = 0
             s.master_open = false
+            s.grip = .None
+            s.curve_drag = .None
+            s.drag = .None
             s.typing = .None
             s.drawer = false
             s.select = .None
@@ -1522,6 +1559,16 @@ pub fn update(mut s: State, move msg: Msg) {
     }
 }
 
+priv fn remap_lane(s: State, prev_ids: Vec<str>, old_lane: u64) -> Option<u64> {
+    if old_lane >= prev_ids.len() { return .None }
+    let .Some(v) = s.cur else { return .None }
+    let want = prev_ids[old_lane]
+    for i in 0..v.lane_ids.len() {
+        if v.lane_ids[i] == want { return .Some(i) }
+    }
+    .None
+}
+
 /// What the io task found.
 pub fn apply_event(mut s: State, move ev: IoEvent) {
     match move ev {
@@ -1531,6 +1578,7 @@ pub fn apply_event(mut s: State, move ev: IoEvent) {
         },
         .Takes { cur, offer, viewing } => {
             let first = s.cur is .None
+            let prev_ids: Vec<str> = match s.cur { .Some(v) => [x.clone() for x in v.lane_ids], .None => [] }
             let was_offer: u64 = match s.offer { .Some(v) => v.take, .None => 0 }
             s.cur = move cur
             s.offer = move offer
@@ -1541,7 +1589,81 @@ pub fn apply_event(mut s: State, move ev: IoEvent) {
             if viewing != 0 && now_offer == viewing && was_offer != viewing { s.b_on = true }
             let n = lane_count(s)
             if s.open.len() != n { s.open = [false for _ in 0..n] }
-            if s.armed is .Some(al) && al >= n { s.armed = .None }
+            // Re-resolve lane-indexed state against previous lane ids so deletions/reorders never point at the wrong track.
+            if !prev_ids.is_empty() {
+                if s.recording.take() is .Some(rec) {
+                    let found: Option<u64> = .None
+                    if s.cur is .Some(v) {
+                        for i in 0..v.lane_ids.len() {
+                            if v.lane_ids[i] == rec.lane_id { found = .Some(i); break }
+                        }
+                    }
+                    match found {
+                        .Some(nl) => {
+                            rec.lane = nl
+                            s.recording = .Some(rec)
+                        },
+                        .None => {
+                            s.out.push(.MidiLive { ev: .Panic })
+                            s.notice = "Recording discarded."
+                        },
+                    }
+                }
+                if s.armed is .Some(al) {
+                    if remap_lane(s, prev_ids, al) is .Some(nl) {
+                        s.armed = .Some(nl)
+                    } else {
+                        s.armed = .None
+                        s.prep_status = .None
+                        s.out.push(.MidiLive { ev: .Panic })
+                        s.out.push(.DisarmPrep)
+                    }
+                }
+                if s.select is .Some(sel) && sel.lane is .Some(sl) {
+                    match remap_lane(s, prev_ids, sl) {
+                        .Some(nl) => {
+                            s.select = .Some(Select { lane: .Some(nl), ..sel })
+                            if s.picked is .Some(pk) && pk.lane == sl { s.picked = .Some(Picked { lane: nl, ..pk }) }
+                            if s.group is .Some(g) && g.sel.lane == .Some(sl) { s.group = .Some(Group { notes: [x for x in g.notes], sel: Select { lane: .Some(nl), ..g.sel } }) }
+                        },
+                        .None => {
+                            s.select = .None
+                            s.picked = .None
+                            s.group = .None
+                        },
+                    }
+                }
+                if s.learn_target is .Some(tgt) && tgt.control.spec().scope == .Lane {
+                    match remap_lane(s, prev_ids, tgt.lane) {
+                        .Some(nl) => s.learn_target = .Some(LearnTarget { lane: nl, control: tgt.control }),
+                        .None => s.learn_target = .None,
+                    }
+                }
+                if s.field is .Some(f) && f.sel.lane is .Some(fl) {
+                    match remap_lane(s, prev_ids, fl) {
+                        .Some(nl) => s.field = .Some(Field { mark: f.mark, words: f.words.clone(), sel: Select { lane: .Some(nl), ..f.sel } }),
+                        .None => leave_field(mut s),
+                    }
+                }
+            } else {
+                if s.armed is .Some(al) && al >= n {
+                    s.armed = .None
+                    s.prep_status = .None
+                    s.out.push(.MidiLive { ev: .Panic })
+                    s.out.push(.DisarmPrep)
+                }
+                if s.select is .Some(sel) && sel.lane is .Some(sl) && sl >= n {
+                    s.select = .None
+                    s.picked = .None
+                    s.group = .None
+                }
+                if s.learn_target is .Some(tgt) && tgt.control.spec().scope == .Lane && tgt.lane >= n {
+                    s.learn_target = .None
+                }
+                if s.field is .Some(f) && f.sel.lane is .Some(fl) && fl >= n {
+                    leave_field(mut s)
+                }
+            }
             // Auto-arm a newly added track once its take arrives.
             if s.auto_arm_lane is .Some(want_id) && s.cur is .Some(v) {
                 for li in 0..v.lane_ids.len() {

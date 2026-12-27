@@ -1505,3 +1505,80 @@ test "keyboard shortcuts copy, paste, duplicate, split, select all and delete cl
     w.input_with(mut s, ui.Input.Key { key: ch('t'), mods: cmd }, draw, on)
     assert sent(s) == before
 }
+
+test "Change.Mix undoes by lane id and never overwrites another track or inserts empty id after deletion" {
+    let s = loaded()
+    update(mut s, Msg.Slide { lane: 1, control: .Level, ev: .Step { dir: -1, fine: false } })
+    let kick_val = s.mix.value("kick", .Level)
+    assert kick_val != 0.0
+    // Simulate lane 0 ("bass") deleted so "kick" shifts to index 0.
+    if s.cur is .Some(t) {
+        let shrunk = t.clone()
+        shrunk.lane_ids = ["kick"]
+        shrunk.lane_names = ["Kick"]
+        shrunk.blocks = [shrunk.blocks[1].clone()]
+        apply_event(mut s, .Takes { cur: .Some(shrunk), offer: .None, viewing: 0 })
+    }
+    update(mut s, Msg.Undo)
+    assert s.mix.value("kick", .Level) == 0.0
+    assert s.mix.lanes.lookup("").is_none()
+
+    // Deleting a track that had a mix change skips the stale mix undo without inserting "".
+    let s2 = loaded()
+    update(mut s2, Msg.Slide { lane: 0, control: .Level, ev: .Step { dir: -1, fine: false } })
+    if s2.cur is .Some(t) {
+        let shrunk2 = t.clone()
+        shrunk2.lane_ids = ["kick"]
+        shrunk2.lane_names = ["Kick"]
+        shrunk2.blocks = [shrunk2.blocks[1].clone()]
+        apply_event(mut s2, .Takes { cur: .Some(shrunk2), offer: .None, viewing: 0 })
+    }
+    update(mut s2, Msg.Undo)
+    assert s2.mix.value("kick", .Level) == 0.0
+    assert s2.mix.lanes.lookup("").is_none()
+}
+
+test "Close clears grip, curve_drag and drag; FxPage clears grip; toggle_loop clamps negative start" {
+    let s = loaded()
+    s.grip = .Some(Grip { lane: 0, control: .Level, x: 10.0, pos: 0.5 })
+    update(mut s, Msg.FxPage { master: false, page: 1 })
+    assert s.grip is .None
+
+    s.grip = .Some(Grip { lane: 0, control: .Level, x: 10.0, pos: 0.5 })
+    s.curve_drag = .Some(CurveDrag { lane: 0, param: 0, x: 1.0, y: 1.0, t: 0.0, moved: true })
+    s.drag = .Some(Drag { x: 1.0, t: 0.0, lane: .Some(0), moved: true })
+    update(mut s, Msg.Close)
+    assert s.grip is .None && s.curve_drag is .None && s.drag is .None
+
+    s.select = .Some(Select { start: -2.0, end: 3.0, lane: .None })
+    update(mut s, Msg.ToggleLoop)
+    assert s.loop_on is .Some(lp) && lp.start == 0.0 && lp.end == 3.0
+}
+
+test "pins cluster at 24 pt matching mark_rail and clamp to [0, w - 24]" {
+    let s = loaded()
+    let m1 = told(1, .Working)
+    m1.range = retake.song.MarkRange { from: "1.1.1", to: "1.2.1", seconds: [retake.song.Seconds { s: 0.0 }, retake.song.Seconds { s: 1.0 }] }
+    let m2 = told(2, .Working)
+    m2.range = retake.song.MarkRange { from: "1.1.1", to: "1.2.1", seconds: [retake.song.Seconds { s: 0.08 }, retake.song.Seconds { s: 1.1 }] }
+    s.marks = [m1, m2]
+    // With 1000 px and 4 s span, 0.08 s is 20 pt (< 24 pt -> clustered!).
+    s.span = Span { t0: 0.0, dur: 4.0 }
+    let ps = pins(s, 1000.0)
+    assert ps.len() == 1 && ps[0].count == 2 && ps[0].x == 0.0
+    // Tiny width clamps safely to 0.0.
+    let ps_small = pins(s, 10.0)
+    assert ps_small.len() == 1 && ps_small[0].x == 0.0
+}
+
+test "startup removes unreadable proposals.taking so future proposals are not blocked" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = temp()
+        song_fixture(dir)
+        let taking = taking_path(dir)
+        put(taking, "{not valid json")
+        let _ = session(dir) { s, events, cmds => }
+        assert !retake.song.file_exists(taking)
+        drop_dir(dir)
+    }
+}

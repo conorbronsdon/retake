@@ -173,6 +173,26 @@ priv fn resolve_mapping(s: State, m: MidiMapping) -> Option<(u64, retake.mixer.C
     .None
 }
 
+/// Builds the channel-exact CC filter sent to the audio producer thread so MIDI-learned CCs
+/// (and all CCs 0..119 during Learn mode) never trigger `MonitorSynth`.
+pub fn active_cc_filter(s: State) -> CcFilter {
+    let f = CcFilter { learning: s.midi_learn }
+    for m in s.settings.midi_mappings {
+        if m.cc >= 120 { continue }
+        if resolve_mapping(s, m) is .None { continue }
+        let bit: u64 = if m.cc < 64 { 1u64 << m.cc } else { 1u64 << (m.cc - 64) }
+        if m.channel == 0 {
+            for ch in 0..16u64 {
+                if m.cc < 64 { f.lo[ch] = f.lo[ch] | bit } else { f.hi[ch] = f.hi[ch] | bit }
+            }
+        } else if m.channel <= 16 {
+            let ch = m.channel - 1
+            if m.cc < 64 { f.lo[ch] = f.lo[ch] | bit } else { f.hi[ch] = f.hi[ch] | bit }
+        }
+    }
+    f
+}
+
 /// Processes an incoming MIDI CC message for MIDI Learn or live mapped parameter control.
 /// Returns `true` if the CC was consumed by MIDI Learn or an active mapping.
 pub fn handle_midi_learn_cc(mut s: State, msg: MidiMsg) -> bool {
@@ -186,6 +206,11 @@ pub fn handle_midi_learn_cc(mut s: State, msg: MidiMsg) -> bool {
     // 1. Actively learning a selected parameter: bind this CC -> target and persist immediately.
     if s.midi_learn && s.learn_target is .Some(tgt) {
         let lane_key = target_lane_key(s, tgt.lane, tgt.control)
+        if tgt.control.spec().scope == .Lane && lane_key.is_empty() {
+            s.learn_target = .None
+            s.notice = "That track is no longer available."
+            return true
+        }
         let ctrl_key = tgt.control.spec().key
         // 1-to-1 clean rebind: drop any prior mapping on this exact CC/channel or on this same target.
         let kept: Vec<MidiMapping> = []
@@ -208,8 +233,8 @@ pub fn handle_midi_learn_cc(mut s: State, msg: MidiMsg) -> bool {
     for m in maps {
         if m.cc != cc { continue }
         if m.channel != 0 && m.channel != ch { continue }
-        matched = true
         let .Some((lane, control)) = resolve_mapping(s, m) else { continue }
+        matched = true
         let raw_pos = norm7(msg.d2).to_f32()
         let pos = if m.invert { 1.0 - raw_pos } else { raw_pos }
         let spec = slider_spec(s, control)

@@ -92,7 +92,7 @@ pub fn choose_armed_sound(mut s: State, sound: str) {
 pub fn arm_lane(mut s: State, lane: u64) {
     if lane >= lane_count(s) { return }
     s.sound_menu = false
-    if s.recording is .Some(rec) && rec.lane == lane {
+    if s.recording is .Some(_) {
         finish_recording(mut s)
     }
     if s.armed == .Some(lane) {
@@ -143,6 +143,20 @@ pub fn cancel_recording(mut s: State) {
     if s.recording.take() is .None { return }
     s.out.push(.MidiLive { ev: .Panic })
     s.notice = "Recording discarded."
+}
+
+/// Closes all currently held recording notes (and releases sustain) at `at_s`, e.g. when MIDI input changes.
+pub fn close_held_notes(mut s: State, at_s: f32) {
+    let .Some(rec) = s.recording.take() else { return }
+    let t = std.f32.max(at_s, 0.0)
+    for h in rec.held {
+        let note_end = if t >= h.start_s { std.f32.max(t, h.start_s + 0.02) } else { h.start_s + 0.02 }
+        rec.done.push(RecordedNote { pitch: h.pitch, vel: h.vel, start_s: h.start_s, end_s: note_end })
+    }
+    rec.held = []
+    rec.sustain = false
+    s.notice = rec_status(s, rec)
+    s.recording = .Some(rec)
 }
 
 /// Updates connected MIDI hardware status when devices are plugged or unplugged.
@@ -305,13 +319,27 @@ priv fn next_rec_name(s: State, t: TakeView, lane_id: str) -> str {
 priv fn simplify_ctrl(ctrl: RecordedCtrl, origin_s: f32, beat_s: f64, total_beats: f64) -> Option<retake.song.Controller> {
     if ctrl.times.is_empty() { return .None }
     let lo_v: f64 = if ctrl.name == "pitch_bend" { -1.0 } else { 0.0 }
-    let raw: Vec<retake.song.ControlPoint> = []
+    // Sort chronologically by beat, preserving arrival order on ties so loop pass 2 overwrites pass 1.
+    let pts: Vec<(f64, u64, f64)> = []
     for i in 0..ctrl.times.len() {
         let b = std.f64.clamp((ctrl.times[i] - origin_s).to_f64() / beat_s, 0.0, total_beats)
         let v = std.f64.clamp(ctrl.values[i], lo_v, 1.0)
-        // Enforce non-decreasing beats; merge identical-beat points by keeping the latest value.
+        pts.push((b, i, v))
+    }
+    pts.sort_by { a, b =>
+        let ba = (a.0 * 1000000.0).round().to_u64()
+        let bb = (b.0 * 1000000.0).round().to_u64()
+        match ba.cmp(bb) {
+            .Equal => a.1.cmp(b.1),
+            other => other,
+        }
+    }
+    let raw: Vec<retake.song.ControlPoint> = []
+    for p in pts {
+        let b = p.0
+        let v = p.2
         if !raw.is_empty() && b <= raw[raw.len() - 1].beat + 0.0005 {
-            raw[raw.len() - 1].value = v
+            raw[raw.len() - 1].value = round3(v)
         } else {
             raw.push(retake.song.ControlPoint { beat: round3(b), value: round3(v) })
         }
@@ -467,7 +495,7 @@ priv fn preserve_existing_notes(s: State, t: TakeView, lane: u64, start_bar: u64
                 let copy = retake.song.note_copy(n)
                 copy.at = step_text(rel_step, bpb)
                 copy.len = round2(std.f64.clamp(copy.len, 0.25, std.f64.max(total_steps - rel_step.to_f64(), 0.25)))
-                let snd = copy.sound ?? ""
+                let snd = t.notes[ni].sound
                 let sh = copy.shift ?? 0.0
                 if taken.insert("${snd}@${copy.at}+${sh}") { out.push(copy) }
             }
@@ -483,9 +511,18 @@ pub fn finish_recording(mut s: State) {
     let .Some(t) = s.cur else { return }
     let last_bar = song_bars(t)
     if last_bar == 0 { return }
-    let end_s = std.f32.max(s.pos, std.f32.max(rec.end, rec.start + 0.1))
+    let hold_end = std.f32.max(s.pos, 0.0)
     for h in rec.held {
-        rec.done.push(RecordedNote { pitch: h.pitch, vel: h.vel, start_s: h.start_s, end_s: std.f32.max(end_s, h.start_s + 0.02) })
+        let note_end = if hold_end >= h.start_s {
+            std.f32.max(hold_end, h.start_s + 0.02)
+        } else if s.loop_on is .Some(lp) && lp.end > h.start_s {
+            // Playhead wrapped past the loop end while the key stayed down.
+            std.f32.max(lp.end, h.start_s + 0.02)
+        } else {
+            // Playhead rewound before note onset; keep a minimal note instead of stretching across bars.
+            h.start_s + 0.02
+        }
+        rec.done.push(RecordedNote { pitch: h.pitch, vel: h.vel, start_s: h.start_s, end_s: note_end })
     }
     if rec.done.is_empty() && rec.controllers.is_empty() {
         s.notice = "Nothing recorded."
@@ -493,8 +530,8 @@ pub fn finish_recording(mut s: State) {
     }
 
     // Span whole bars covering every recorded note and controller event.
-    let min_s = end_s
-    let max_s = rec.start
+    let min_s: f32 = 1.0e9
+    let max_s: f32 = 0.0
     for n in rec.done {
         if n.start_s < min_s { min_s = n.start_s }
         if n.end_s > max_s { max_s = n.end_s }
@@ -505,6 +542,7 @@ pub fn finish_recording(mut s: State) {
             if ts > max_s { max_s = ts }
         }
     }
+    if min_s > max_s { min_s = std.f32.max(rec.start, 0.0); max_s = min_s }
     let bar_s = t.bar_s()
     let start_bar = std.num.clamp(std.f32.floor(std.f32.max(min_s, 0.0) / bar_s).to_u64() + 1, 1, last_bar)
     let end_bar = std.num.clamp(std.f32.ceil(std.f32.max(max_s, min_s + 0.05) / bar_s).to_u64(), start_bar, last_bar)

@@ -443,3 +443,46 @@ test "a note that was not selected does not join a group that moved over it" {
     assert hands(s) == 2 && only_notes(s).len() == 2
     if s.select is .Some(sel) { assert (sel.start - 1.325).abs() < 0.001 }
 }
+
+test "hand_done clears failed track undo and auto_arm_lane while preserving queued jobs after upto" {
+    let s = with_notes(4.0)
+    update(mut s, Msg.AddTrack { id: "synth_bass", name: "Synth Bass", sounds: ["rt_moog_bass"] })
+    assert s.seq == 1 && s.track_pending.len() == 1 && s.auto_arm_lane == .Some("synth_bass")
+    // Queue a later note edit (seq 2) after the add-track (seq 1).
+    let .Some(t) = s.cur else { assert false; return }
+    let before = value_of(s, t, 0)
+    let after = moved(before, 1.0, true, 16.0, 4)
+    commit(mut s, t, 0, before, after)
+    assert s.seq == 2 && s.pending.len() == 1 && s.undo.len() == 2
+
+    // Fail only upto seq 1: Track 1 and auto_arm_lane are cleared, queued Note 2 stays!
+    hand_done(mut s, 1, "Track render failed.")
+    assert s.auto_arm_lane is .None
+    assert s.track_pending.is_empty()
+    assert s.pending.len() == 1 && s.pending[0].seq == 2
+    assert s.undo.len() == 1
+    assert s.undo[0] is .Notes { .. }
+}
+
+test "drop_note keeps original selection when commit_all rejects a collision" {
+    let s = with_notes(4.0)
+    if s.cur is .Some(t) {
+        let next = t.clone()
+        next.notes.push(NoteInfo { pattern: "p", lane: "bass", sound: "sub", value: note("1.4.1", 1.0, .Some("F1")), swing: 0.0, total: 16.0 })
+        s.cur = .Some(next)
+    }
+    drag(mut s, middle(at_note(s, 0, 0)), wide(s, 0.5), 0.0)
+    assert s.notice == "Another note starts there."
+    assert s.picked is .Some(pk) && (pk.at - 1.0).abs() < 0.001
+}
+
+test "reshaped clamps block length to positive minimum" {
+    let s = with_notes(4.0)
+    let .Some(t) = s.cur else { assert false; return }
+    let short = retake.song.note_copy(t.notes[0].value)
+    short.len = 0.01
+    let b = block_copy(t.blocks[0][0])
+    b.len = 0.1
+    let out = reshaped(t, b, short)
+    assert out.len >= 0.01
+}

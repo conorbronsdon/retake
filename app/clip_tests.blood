@@ -291,3 +291,15 @@ test "Option+drag on a clip name bar copies the clip instead of moving it" {
     update(mut s, Msg.Undo)
     assert clip_lines(s, 0) == "p@1+0x4 q@5+0x2" && sent(s) == 2
 }
+
+test "select_clip clamps negative range start to zero" {
+    let s = with_clips()
+    let .Some(t) = s.cur else { assert false; return }
+    let d = ClipDrag {
+        zone: .Head, x: 0.0, t: 0.0,
+        clips: [MovedClip { lane: 0, clip: view_copy(t.clips[0][1]) }, MovedClip { lane: 1, clip: view_copy(t.clips[1][0]) }],
+        range: .Some(Select { start: 0.5, end: 4.0, lane: .None }),
+    }
+    select_clip(mut s, t, d, -2)
+    assert s.select is .Some(sel) && sel.start == 0.0 && sel.end >= 0.0
+}

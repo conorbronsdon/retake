@@ -11,6 +11,24 @@ pub const DEVICE: u32 = 64
 /// Sentinel value in `Link.armed_lane` when no track is armed.
 pub const NO_ARMED: u64 = 18446744073709551615
 
+/// Channel-exact bitmask of active MIDI-learned CCs (0..119) for the audio thread.
+@derive(Copy, Eq)
+pub struct CcFilter {
+    pub learning: bool = false
+    pub lo: [u64; 16] = [0u64; 16]
+    pub hi: [u64; 16] = [0u64; 16]
+}
+
+pub fn CcFilter.blocks(f: CcFilter, msg: MidiMsg) -> bool {
+    if !msg.is_cc() { return false }
+    let cc = msg.d1.to_u64()
+    if cc >= 120 { return false }
+    if f.learning { return true }
+    let ch = (msg.status & 0x0Fu8).to_u64()
+    if ch >= 16 { return false }
+    if cc < 64 { (f.lo[ch] & (1u64 << cc)) != 0 } else { (f.hi[ch] & (1u64 << (cc - 64))) != 0 }
+}
+
 /// Shared with the window loop. Atomics only.
 pub struct Link {
     pub stop: std.sync.Atomic<bool>
@@ -74,11 +92,13 @@ pub fn midi_song_seconds(
 pub fn produce(o: retake.audio.Output, controls: retake.mixer.Controls, link: Link,
     sets: std.sync.Channel<SetMsg>, retired: std.sync.Channel<retake.mixer.LaneSet>,
     midi_live: std.sync.Channel<LiveMidi>, reconfig: std.sync.Channel<AudioReconfig>,
+    cc_filters: std.sync.Channel<CcFilter>,
     prep_in: std.sync.Channel<PrepUpdate>, prep_retired: std.sync.Channel<RetiredBuf>,
     prep_urgent: std.sync.Channel<u8>,
 ) needs { retake.audio.Device, MidiInput, std.tasks.Tasks } {
     let mixer = retake.mixer.Mixer.new(retake.mixer.LaneSet.empty())
     let synth = MonitorSynth.new()
+    let cc_filter = CcFilter {}
     let block: Vec<f32> = Vec.filled(BLOCK * 2, 0.0f32)
     let live_buf: Vec<f32> = Vec.filled(BLOCK * 2, 0.0f32)
     let midi_msgs: Vec<u32> = Vec.filled(64u64, 0u32)
@@ -125,7 +145,8 @@ pub fn produce(o: retake.audio.Output, controls: retake.mixer.Controls, link: Li
             link.lost.store(true, std.sync.Ordering.Release)
             continue
         }
-        // Poll UI control commands (e.g. Panic) and hardware MIDI directly on the audio thread!
+        // Poll UI control commands (e.g. Panic), CC filter updates, and hardware MIDI directly on the audio thread!
+        while cc_filters.try_recv() is .Ok(cf) { cc_filter = cf }
         while midi_live.try_recv() is .Ok(ev) {
             if synth.handle(ev) is .Some(missing) { let _ = prep_urgent.try_send(missing) }
         }
@@ -137,6 +158,7 @@ pub fn produce(o: retake.audio.Output, controls: retake.mixer.Controls, link: Li
             for mi in 0..mn {
                 let m = unpack_midi(midi_msgs[mi])
                 if ch_filter > 0 && (m.status & 0x0Fu8).to_u64() + 1 != ch_filter { continue }
+                if cc_filter.blocks(m) { continue }
                 if synth.handle(.Msg { msg: m }) is .Some(missing) { let _ = prep_urgent.try_send(missing) }
             }
         }

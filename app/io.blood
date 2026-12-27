@@ -694,7 +694,88 @@ priv fn run_hand(dir: str, file: retake.song.HandFile) -> str needs { std.sys.Fs
     } catch { _ => "retake hand did not finish" }
 }
 
-/// One run at a time. Edits that arrive during a run go together into the next one.
+priv fn job_cat(job: HandJob) -> u8 {
+    match job {
+        .Edit { .. } => 1u8,
+        .Clip { .. } => 2u8,
+        .Rec { .. } => 3u8,
+        .Trk { .. } => 4u8,
+        _ => 0u8,
+    }
+}
+
+priv fn flush_hand(
+    dir: str,
+    cat: u8,
+    move edits: Vec<HandEdit>,
+    move clips: Vec<ClipHand>,
+    move recordings: Vec<RecordHand>,
+    move tracks: Vec<TrackHand>,
+    move keep: Vec<u64>,
+    mut texts: Map<u64, str>,
+    done: std.sync.Channel<HandResult>,
+) needs { std.sys.Fs, std.sys.Process } {
+    if cat == 0u8 { return }
+    let upto: u64 = 0
+    for e in edits { upto = std.num.max(upto, e.seq) }
+    for c in clips { upto = std.num.max(upto, c.seq) }
+    for r in recordings { upto = std.num.max(upto, r.seq) }
+    for tr in tracks { upto = std.num.max(upto, tr.seq) }
+    let now = ""
+    try {
+        now = retake.song.read_file_text(retake.song.song_path(retake.song.take_dir(dir, retake.song.current_take(dir)?)))?
+    } catch { _ => {} }
+    let file = retake.song.HandFile { edits: [], keep }
+    let saved: Vec<(u64, str)> = []
+    for h in move edits {
+        let HandEdit { seq, restores, edit } = move h
+        if restores is .Some(k) { edit.restore = texts.lookup(k) }
+        try {
+            let applied = retake.song.apply_edit(now, edit)?
+            saved.push((seq, applied.old.clone()))
+            now = applied.text.clone()
+        } catch { _ => {} }
+        file.edits.push(move edit)
+    }
+    for h in move clips {
+        let ClipHand { seq, restores, edit } = move h
+        if restores is .Some(k) { edit.restore = texts.lookup(k) }
+        try {
+            let applied = retake.song.apply_clips(now, edit)?
+            saved.push((seq, applied.old.clone()))
+            now = applied.text.clone()
+        } catch { _ => {} }
+        file.clips.push(move edit)
+    }
+    for h in move recordings {
+        let RecordHand { seq, restores, edit } = move h
+        if restores is .Some(k) { edit.restore = texts.lookup(k) }
+        try {
+            let applied = retake.song.apply_record(now, edit)?
+            saved.push((seq, applied.old.clone()))
+            now = applied.text.clone()
+        } catch { _ => {} }
+        file.recordings.push(move edit)
+    }
+    for h in move tracks {
+        let TrackHand { seq, restores, edit } = move h
+        if restores is .Some(k) { edit.restore = texts.lookup(k) }
+        try {
+            let applied = retake.song.apply_track(now, edit)?
+            saved.push((seq, applied.old.clone()))
+            now = applied.text.clone()
+        } catch { _ => {} }
+        file.tracks.push(move edit)
+    }
+    let error = run_hand(dir, file)
+    if error.is_empty() {
+        for pair in move saved { texts.insert(pair.0, pair.1) }
+    }
+    let _ = done.try_send(HandResult { upto, error })
+}
+
+/// One run at a time. Only consecutive jobs of the same category are batched so submission
+/// order is strictly preserved across both `hand_runner` and `cli/hand.blood`.
 priv fn hand_runner(dir: str, jobs: std.sync.Channel<HandJob>, done: std.sync.Channel<HandResult>)
     needs { std.sys.Fs, std.sys.Process }
 {
@@ -705,13 +786,34 @@ priv fn hand_runner(dir: str, jobs: std.sync.Channel<HandJob>, done: std.sync.Ch
         let first = try { jobs.recv()? } catch { _ => return }
         let batch: Vec<HandJob> = [first]
         while jobs.try_recv() is .Ok(more) { batch.push(move more) }
+        let cur_cat: u8 = 0u8
         let edits: Vec<HandEdit> = []
         let clips: Vec<ClipHand> = []
         let recordings: Vec<RecordHand> = []
         let tracks: Vec<TrackHand> = []
         let keep: Vec<u64> = []
+        let ran_any = false
         let warm = false
         for job in move batch {
+            let c = job_cat(job)
+            if c == 0u8 {
+                match move job {
+                    .Warm => warm = true,
+                    .Stop => stop = true,
+                    _ => {},
+                }
+                continue
+            }
+            if cur_cat != 0u8 && c != cur_cat {
+                let e_out = std.mem.take(mut edits)
+                let c_out = std.mem.take(mut clips)
+                let r_out = std.mem.take(mut recordings)
+                let t_out = std.mem.take(mut tracks)
+                let k_out = std.mem.take(mut keep)
+                flush_hand(dir, cur_cat, move e_out, move c_out, move r_out, move t_out, move k_out, mut texts, done)
+                ran_any = true
+            }
+            cur_cat = c
             match move job {
                 .Edit { edits: more, keep: k } => {
                     for one in move more { edits.push(move one) }
@@ -729,66 +831,16 @@ priv fn hand_runner(dir: str, jobs: std.sync.Channel<HandJob>, done: std.sync.Ch
                     tracks.push(move hand)
                     if k != 0 { keep.push(k) }
                 },
-                .Warm => warm = true,
-                .Stop => stop = true,
+                _ => {},
             }
         }
-        if edits.is_empty() && clips.is_empty() && recordings.is_empty() && tracks.is_empty() {
-            if warm && !stop { let _ = run_hand(dir, retake.song.HandFile { edits: [] }) }
-            continue
+        if cur_cat != 0u8 {
+            flush_hand(dir, cur_cat, move edits, move clips, move recordings, move tracks, move keep, mut texts, done)
+            ran_any = true
         }
-        let upto: u64 = 0
-        for e in edits { upto = std.num.max(upto, e.seq) }
-        for c in clips { upto = std.num.max(upto, c.seq) }
-        for r in recordings { upto = std.num.max(upto, r.seq) }
-        for tr in tracks { upto = std.num.max(upto, tr.seq) }
-        let now = ""
-        try {
-            now = retake.song.read_file_text(retake.song.song_path(retake.song.take_dir(dir, retake.song.current_take(dir)?)))?
-        } catch { _ => {} }
-        let file = retake.song.HandFile { edits: [], keep }
-        for h in move edits {
-            let HandEdit { seq, restores, edit } = move h
-            if restores is .Some(k) { edit.restore = texts.lookup(k) }
-            try {
-                let applied = retake.song.apply_edit(now, edit)?
-                texts.insert(seq, applied.old.clone())
-                now = applied.text.clone()
-            } catch { _ => {} }
-            file.edits.push(move edit)
+        if !ran_any && warm && !stop {
+            let _ = run_hand(dir, retake.song.HandFile { edits: [] })
         }
-        for h in move clips {
-            let ClipHand { seq, restores, edit } = move h
-            if restores is .Some(k) { edit.restore = texts.lookup(k) }
-            try {
-                let applied = retake.song.apply_clips(now, edit)?
-                texts.insert(seq, applied.old.clone())
-                now = applied.text.clone()
-            } catch { _ => {} }
-            file.clips.push(move edit)
-        }
-        for h in move recordings {
-            let RecordHand { seq, restores, edit } = move h
-            if restores is .Some(k) { edit.restore = texts.lookup(k) }
-            try {
-                let applied = retake.song.apply_record(now, edit)?
-                texts.insert(seq, applied.old.clone())
-                now = applied.text.clone()
-            } catch { _ => {} }
-            file.recordings.push(move edit)
-        }
-        for h in move tracks {
-            let TrackHand { seq, restores, edit } = move h
-            if restores is .Some(k) { edit.restore = texts.lookup(k) }
-            try {
-                let applied = retake.song.apply_track(now, edit)?
-                texts.insert(seq, applied.old.clone())
-                now = applied.text.clone()
-            } catch { _ => {} }
-            file.tracks.push(move edit)
-        }
-        let error = run_hand(dir, file)
-        let _ = done.try_send(HandResult { upto, error })
     }
 }
 
@@ -904,7 +956,10 @@ pub fn io_task(dir: str, cmds: std.sync.Channel<IoCmd>, events: std.sync.Channel
     if retake.song.file_exists(taking_path(dir)) {
         try {
             let _ = events.try_send(IoEvent.Proposals { proposals: retake.mixer.load_proposals(taking_path(dir))? })
-        } catch { _ => {} }
+        } catch { _ => {
+            notice(events, "proposals.json was not readable")
+            try { std.sys.Fs.remove(taking_path(dir))? } catch { _ => {} }
+        } }
     }
     let ticks: u64 = 0
     let dark: Option<bool> = .None

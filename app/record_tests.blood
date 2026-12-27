@@ -600,3 +600,194 @@ test "mono MonitorSynth chokes earlier voice when a later note plays" {
     assert end_amp > 0.35 && end_amp < 0.65
     std.sync.Channel.close_drain(move retired) { move item => let _ = item }
 }
+
+test "arm_lane stops active recording even when arming a different lane" {
+    let s = with_clips()
+    update(mut s, Msg.Arm { lane: 0 })
+    s.pos = 12.0
+    update(mut s, Msg.ToggleRecord)
+    update(mut s, Msg.MidiAt { msg: midi_note_on(60u8, 100u8), at_s: 12.0 })
+    update(mut s, Msg.MidiAt { msg: midi_note_off(60u8), at_s: 12.5 })
+    s.pos = 13.0
+    update(mut s, Msg.Arm { lane: 1 })
+    assert s.recording.is_none() && s.armed == .Some(1)
+    assert last_record(s) is .Some(rh) && rh.edit.pattern.lane == "bass"
+}
+
+test "simplify_ctrl sorts loop-wrapped automation chronologically and rounds equal-beat merges" {
+    let s = with_clips()
+    update(mut s, Msg.Arm { lane: 0 })
+    s.pos = 12.0
+    update(mut s, Msg.ToggleRecord)
+    // Pass 1 across bar 7 (12.0..14.0 s, 0..4 beats at 120 BPM).
+    update(mut s, Msg.MidiAt { msg: midi_cc(74u8, 20u8), at_s: 12.0 })
+    update(mut s, Msg.MidiAt { msg: midi_cc(74u8, 100u8), at_s: 13.5 })
+    // Loop wrap back to bar 7: pass 2 writes a new point at 12.0 and 12.5.
+    update(mut s, Msg.MidiAt { msg: midi_cc(74u8, 64u8), at_s: 12.0 })
+    update(mut s, Msg.MidiAt { msg: midi_cc(74u8, 127u8), at_s: 12.5 })
+    s.pos = 13.8
+    update(mut s, Msg.ToggleRecord)
+    let .Some(rh) = last_record(s) else { assert false; return }
+    assert rh.edit.pattern.controllers.len() == 1
+    let pts = rh.edit.pattern.controllers[0].points
+    assert pts.len() >= 3
+    // Chronologically sorted, with pass 2 overwriting beat 0.0 and preserved at beat 1.0.
+    assert pts[0].beat == 0.0 && (pts[0].value - round3(norm7(64u8))).abs() < 0.0001
+    assert pts[1].beat == 1.0 && (pts[1].value - round3(norm7(127u8))).abs() < 0.0001
+    assert pts[pts.len() - 1].beat >= 2.9
+}
+
+test "finish_recording closes held notes at current playhead or loop end instead of stale rec.end" {
+    let s = with_clips()
+    update(mut s, Msg.Arm { lane: 0 })
+    s.loop_on = .Some(Select { start: 12.0, end: 16.0, lane: .None })
+    s.pos = 12.0
+    update(mut s, Msg.ToggleRecord)
+    // High-water rec.end reaches 15.8 s via an earlier CC, then playhead wraps to 12.5 s.
+    update(mut s, Msg.MidiAt { msg: midi_cc(1u8, 50u8), at_s: 15.8 })
+    update(mut s, Msg.MidiAt { msg: midi_note_on(60u8, 100u8), at_s: 12.0 })
+    s.pos = 12.5
+    update(mut s, Msg.ToggleRecord)
+    let .Some(rh) = last_record(s) else { assert false; return }
+    assert rh.edit.pattern.notes.len() == 1
+    // 0.5 s at 120 BPM = 4 sixteenths (NOT 3.8 s = ~30 sixteenths!).
+    assert rh.edit.pattern.notes[0].len >= 3.5 && rh.edit.pattern.notes[0].len <= 4.5
+
+    // Held note starting at 15.5 s inside loop 12..16 wraps to s.pos = 12.2 s -> closes at loop end 16.0 s.
+    let s2 = with_clips()
+    update(mut s2, Msg.Arm { lane: 0 })
+    s2.loop_on = .Some(Select { start: 12.0, end: 16.0, lane: .None })
+    s2.pos = 15.5
+    update(mut s2, Msg.ToggleRecord)
+    update(mut s2, Msg.MidiAt { msg: midi_note_on(64u8, 100u8), at_s: 15.5 })
+    s2.pos = 12.2
+    update(mut s2, Msg.ToggleRecord)
+    let .Some(rh2) = last_record(s2) else { assert false; return }
+    assert rh2.edit.pattern.notes.len() == 1
+    assert rh2.edit.pattern.notes[0].len >= 3.5 && rh2.edit.pattern.notes[0].len <= 4.5
+}
+
+test "preserve_existing_notes deduplicates using resolved sound name" {
+    let s = with_clips()
+    if s.cur is .Some(t) {
+        let next = t.clone()
+        // Note 0 has sound: None (defaults to "bass"), Note 1 has explicit sound: Some("bass").
+        next.notes = [
+            NoteInfo { pattern: "q", lane: "bass", sound: "bass", swing: 0.0, total: 32.0,
+                value: retake.song.Note { at: "1.1.1", len: 2.0, sound: .None, pitch: .Some("C2"), level: .None, from: .None, vowel: .None, shift: .None } },
+            NoteInfo { pattern: "q", lane: "bass", sound: "bass", swing: 0.0, total: 32.0,
+                value: retake.song.Note { at: "1.1.1", len: 2.0, sound: .Some("bass"), pitch: .Some("D2"), level: .None, from: .None, vowel: .None, shift: .None } },
+        ]
+        s.cur = .Some(next)
+    }
+    let .Some(t) = s.cur else { assert false; return }
+    let kept = preserve_existing_notes(s, t, 0, 5, 2)
+    assert kept.len() == 1
+}
+
+test "delete_track cancels recording on later lanes, preserves armed id until Takes, and clears stale state" {
+    let s = with_clips()
+    update(mut s, Msg.Arm { lane: 1 })
+    update(mut s, Msg.MidiLearn)
+    s.learn_target = .Some(LearnTarget { lane: 0, control: .Tone })
+    s.select = .Some(Select { start: 0.0, end: 2.0, lane: .Some(0) })
+    s.pos = 4.0
+    update(mut s, Msg.ToggleRecord) // recording on lane 1 ("kick")
+    assert s.recording.is_some()
+    delete_track(mut s, 0) // delete earlier lane 0 ("bass")
+    assert s.recording.is_none()
+    // s.armed is NOT prematurely shifted before .Takes arrives; still points to lane 1 ("kick").
+    assert s.armed == .Some(1)
+    assert s.learn_target is .None && s.select is .None
+    // When .Takes arrives with only ["kick"], s.armed remaps cleanly to 0.
+    if s.cur is .Some(t) {
+        let shrunk = t.clone()
+        shrunk.lane_ids = ["kick"]
+        shrunk.lane_names = ["Kick"]
+        shrunk.blocks = [shrunk.blocks[1].clone()]
+        shrunk.clips = [shrunk.clips[1].clone()]
+        shrunk.info = [shrunk.info[1].clone()]
+        apply_event(mut s, .Takes { cur: .Some(shrunk), offer: .None, viewing: 0 })
+    }
+    assert s.armed == .Some(0)
+
+    // When .Takes shrinks away the armed lane entirely, emit Panic + DisarmPrep and clear prep_status.
+    s.prep_status = .Some(PrepStatus { lane_id: "kick", sound: "kick", ready: 1, total: 1, pitched: false, drum_sounds: ["kick"] })
+    s.out = []
+    if s.cur is .Some(t) {
+        let other = t.clone()
+        other.lane_ids = ["lead"]
+        other.lane_names = ["Lead"]
+        apply_event(mut s, .Takes { cur: .Some(other), offer: .None, viewing: 0 })
+    }
+    assert s.armed is .None && s.prep_status is .None
+    let panicked = false
+    let disarmed = false
+    for a in s.out {
+        if a is .MidiLive { ev } && ev is .Panic { panicked = true }
+        if a is .DisarmPrep { disarmed = true }
+    }
+    assert panicked && disarmed
+}
+
+test "MIDI Learn rejects empty lane key, ignores unresolved mappings, and builds exact CcFilter" {
+    let s = with_clips()
+    // Stale learn_target pointing past lane_ids must not save a "" lane-scope mapping.
+    s.midi_learn = true
+    s.learn_target = .Some(LearnTarget { lane: 9, control: .Tone })
+    assert handle_midi_learn_cc(mut s, midi_cc(74u8, 64u8))
+    assert s.settings.midi_mappings.is_empty() && s.learn_target is .None
+
+    // In Learn mode, CcFilter blocks CCs 0..119 while allowing channel mode CC 123.
+    let lf = active_cc_filter(s)
+    assert lf.blocks(midi_cc(74u8, 64u8)) && !lf.blocks(midi_cc(123u8, 0u8))
+    s.midi_learn = false
+
+    // Mapping for a lane from a different song does not swallow CCs and is not added to CcFilter.
+    s.settings.midi_mappings = [MidiMapping { cc: 74, channel: 0, lane: "other_song_lane", control: "tone" }]
+    assert !handle_midi_learn_cc(mut s, midi_cc(74u8, 100u8))
+    assert !active_cc_filter(s).blocks(midi_cc(74u8, 100u8))
+
+    // Valid channel-specific mapping blocks ONLY that channel and CC.
+    s.settings.midi_mappings = [MidiMapping { cc: 74, channel: 2, lane: "bass", control: "tone" }]
+    let cf = active_cc_filter(s)
+    assert !cf.blocks(MidiMsg { status: 0xB0u8, d1: 74u8, d2: 64u8 }) // ch 1
+    assert cf.blocks(MidiMsg { status: 0xB1u8, d1: 74u8, d2: 64u8 })  // ch 2
+    assert !cf.blocks(MidiMsg { status: 0xB1u8, d1: 75u8, d2: 64u8 }) // different CC
+}
+
+test "SetMidiDevice and SetMidiChannel emit Panic and close held recording notes" {
+    let s = with_clips()
+    update(mut s, Msg.Arm { lane: 0 })
+    s.pos = 12.0
+    update(mut s, Msg.ToggleRecord)
+    update(mut s, Msg.MidiAt { msg: midi_note_on(60u8, 100u8), at_s: 12.0 })
+    s.pos = 12.4
+    s.out = []
+    update(mut s, Msg.SetMidiDevice { name: "Keystep" })
+    let panicked = false
+    for a in s.out { if a is .MidiLive { ev } && ev is .Panic { panicked = true } }
+    assert panicked
+    if s.recording is .Some(rec) { assert rec.held.is_empty() && rec.done.len() == 1 } else { assert false }
+
+    update(mut s, Msg.MidiAt { msg: midi_note_on(64u8, 100u8), at_s: 12.5 })
+    s.pos = 12.9
+    s.out = []
+    update(mut s, Msg.SetMidiChannel { channel: 3u64 })
+    let panicked2 = false
+    for a in s.out { if a is .MidiLive { ev } && ev is .Panic { panicked2 = true } }
+    assert panicked2
+    if s.recording is .Some(rec) { assert rec.held.is_empty() && rec.done.len() == 2 } else { assert false }
+}
+
+test "settings On/Off buttons do not invert when clicking the already-selected option" {
+    let s = with_clips()
+    assert s.settings.midi_monitor && s.settings.rec_click
+    s.out = []
+    update(mut s, Msg.SetMidiMonitor { on: true })
+    update(mut s, Msg.SetRecClick { on: true })
+    assert s.settings.midi_monitor && s.settings.rec_click && s.out.is_empty()
+    update(mut s, Msg.SetMidiMonitor { on: false })
+    update(mut s, Msg.SetRecClick { on: false })
+    assert !s.settings.midi_monitor && !s.settings.rec_click
+}
