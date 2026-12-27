@@ -72,8 +72,8 @@ priv fn program(ns: str) -> str {
 
 priv fn sources(root: str, song: str) -> Vec<Source> needs { std.sys.Fs } fails { Stop } {
     let out: Vec<Source> = []
-    out.push(Source { name: "workspace.blood", text: "Workspace { members: [\"song\", \"engine\", \"s\"], toolchain: \"0.0.25\" }\n" })
-    for package in ["song", "engine"] {
+    out.push(Source { name: "workspace.blood", text: "Workspace { members: [\"song\", \"engine\", \"instruments\", \"s\"], toolchain: \"0.0.25\" }\n" })
+    for package in ["song", "engine", "instruments"] {
         let folder = std.path.join(root, package)
         out.push(Source { name: "${package}/package.blood", text: read(std.path.join(folder, "package.blood"))? })
         for name in names(folder)? {
@@ -85,7 +85,7 @@ priv fn sources(root: str, song: str) -> Vec<Source> needs { std.sys.Fs } fails 
     let ns = song_namespace(read(std.path.join(folder, "band.blood"))?)?
     out.push(Source {
         name: "s/package.blood",
-        text: "Package {\n    name: \"${ns}\"\n    deps: [Dep { name: \"retake.song\" }, Dep { name: \"retake.engine\" }]\n}\n",
+        text: "Package {\n    name: \"${ns}\"\n    deps: [Dep { name: \"retake.song\" }, Dep { name: \"retake.engine\" }, Dep { name: \"retake.instruments\" }]\n}\n",
     })
     out.push(Source { name: "s/main.blood", text: program(ns) })
     for name in names(folder)? {
@@ -144,7 +144,7 @@ pub fn build_song(root: str, song: str) -> Built needs { std.sys.Fs, std.sys.Pro
     if retake.song.file_exists(program) && retake.song.file_exists(mark) && read(mark)? == fingerprint {
         return Built { program, fresh: false }
     }
-    for part in ["song", "engine", "s", "fingerprint"] {
+    for part in ["song", "engine", "instruments", "s", "fingerprint"] {
         try { std.sys.Fs.remove_tree(std.path.join(work, part))? } catch {
             e => { fail stop("cannot clear the build folder (${e.kind})") }
         }

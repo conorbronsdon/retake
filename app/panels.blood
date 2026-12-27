@@ -59,12 +59,23 @@ pub fn top_bar(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
 pub fn lower(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
     let pad = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 0.0 } })
     v.col("lower", ui.Box { w: .Fill, h: .Fixed { pt: lay.lower_h } }) { mut v =>
-        channel(mut v, s, p, lay)
+        if s.fx_page == 0 { channel(mut v, s, p, lay) }
+        else { fx_strip(mut v, s, p, lay) }
         let (held, suggested, note) = hidden(s, 0, true)
         v.row("head", ui.Box { h: .Fixed { pt: 40.0 }, gap: 16.0, align: .Center, style: pad }) { mut v =>
             let lufs = if s.lufs > -100.0 { "${number1(s.lufs)} LUFS" } else { "-" }
             opener(mut v, "m", "Master", lufs, note, 200.0, held, suggested, p, Msg.OpenMaster)
-            if s.select is .Some(sel) && sel.lane is .Some(l) && s.cur is .Some(t) {
+            if s.fx_page != 0 {
+                fx_tabs(mut v, s, p)
+            } else {
+                if strip_lane(s) is .Some(lane) {
+                    let (la, lh, ls, ln) = hidden_lane_fx(s, lane)
+                    opener(mut v, "lane_fx", "${lane_name(s, lane)} FX", if la { "On" } else { "" }, ln, 128.0, lh, ls, p, Msg.FxPage { master: false, page: 1 })
+                }
+                let (ma, mh, ms, mn) = hidden_master_fx(s)
+                opener(mut v, "master_fx", "Master FX", if ma { "On" } else { "" }, mn, 112.0, mh, ms, p, Msg.FxPage { master: true, page: 1 })
+            }
+            if s.fx_page == 0 && s.select is .Some(sel) && sel.lane is .Some(l) && s.cur is .Some(t) {
                 let bar = std.f32.floor(sel.start / t.bar_s()).to_u64() + 1
                 let source = if s.source.is_empty() { "" } else { s.source[0].at.clone() }
                 v.text("x", "${lane_name(s, l)}, bar ${bar}", text_st(mut v, 13.0, p.text))
@@ -73,7 +84,7 @@ pub fn lower(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
                 }
             }
         }
-        if s.master_open {
+        if s.master_open && s.fx_page == 0 {
             let cell = std.f32.min(160.0, std.f32.floor((strip_width(lay, s.drawer) - 32.0 - 80.0) / 6.0))
             v.row("mstrip", ui.Box { h: .Fixed { pt: 56.0 }, gap: 16.0, style: pad }) { mut v =>
                 for k in 0..6u64 {
@@ -403,15 +414,19 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         top_bar(mut v, s, p, lay)
         v.stack("body", ui.Box { w: .Fill, h: .Fixed { pt: lay.body_h } }) { mut v =>
             if s.scope_menu is .Some(_) { scope_backdrop(mut v) }
-            v.row("row", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                v.col("main", ui.Box { w: .Fixed { pt: lay.main_w }, h: .Fill }) { mut v =>
-                    upper(mut v, s, p, lay)
-                    hline(mut v, "below", p)
-                    lower(mut v, s, p, lay)
-                }
-                if lay.side_inline {
-                    vline(mut v, "split", p)
-                    side_panel(mut v, s, p, lay.body_h)
+            if s.fx_master && s.fx_page != 0 {
+                master_rack(mut v, s)
+            } else {
+                v.row("row", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.col("main", ui.Box { w: .Fixed { pt: lay.main_w }, h: .Fill }) { mut v =>
+                        upper(mut v, s, p, lay)
+                        hline(mut v, "below", p)
+                        lower(mut v, s, p, lay)
+                    }
+                    if lay.side_inline {
+                        vline(mut v, "split", p)
+                        side_panel(mut v, s, p, lay.body_h)
+                    }
                 }
             }
             if s.take_menu { take_menu(mut v, s, p, lay) }

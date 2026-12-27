@@ -13,11 +13,14 @@ fn show_chord(mut e: Eng, t: retake.engine.Trigger) {
     }
 }
 
-/// The saw pad of the intro.
+/// A warm saw bed with a slower, brighter pulse layer above it.
 pub fn pad(t: retake.engine.Trigger) -> retake.engine.Sound {
     let dur = t.gate.to_f32()
     let e = start(t, dur + 0.5, CHORDS_GAIN)
-    for m in notes_of(t) { tone(mut e, Patch { wave: 1, uni: 3, det: 0.12, wide: 1.0, cut: 700.0, a: 0.06, s: 1.0, r: 0.10, g: 0.15 }, 0.0, m, dur, 1.0) }
+    for m in notes_of(t) {
+        tone(mut e, Patch { wave: 1, uni: 3, det: 0.12, wide: 1.0, cut: 820.0, lfo: 0.5 / BEAT, lfod: 0.48, a: 0.06, s: 1.0, r: 0.10, g: 0.13 }, 0.0, m, dur, 1.0)
+        tone(mut e, Patch { wave: 2, pw: 0.32, uni: 2, det: 0.055, wide: 0.85, cut: 1650.0, env: -2.0, ed: 0.18, a: 0.17, s: 0.72, r: 0.10, g: 0.039 }, 0.0, m + 12.0, dur, 1.0)
+    }
     show_chord(mut e, t)
     for i in 0..e.snd.frames() {
         let x = i.to_f32() / SR
@@ -25,7 +28,12 @@ pub fn pad(t: retake.engine.Trigger) -> retake.engine.Sound {
         show(mut e, "level", "", i, amp * e.vel)
     }
     bands(mut e, 0.45, true)
-    finish(move e)
+    let strings = retake.instruments.junox.play(t, retake.instruments.junox.warm_strings())
+    let glass = retake.instruments.grainy.play(t, retake.instruments.grainy.Patch {
+        env_attack: 0.21, env_release: 0.36, sub_level: 0.0, ..retake.instruments.grainy.glass_cathedral()
+    })
+    let bed = layer(finish(move e), strings, 0.55, 0.39)
+    layer(move bed, glass, 1.0, 0.45)
 }
 
 /// Electric piano chord.
@@ -36,7 +44,10 @@ pub fn keys(t: retake.engine.Trigger) -> retake.engine.Sound {
     for k in 0..notes.len() {
         let pan = k.to_f32() * 0.35 - 0.55
         tone(mut e, Patch { wave: 4, ratio: 1.0, index: 1.1, fd: 0.25, d: 0.5, s: 0.35, a: 0.002, r: 0.06, g: 0.15, pan }, 0.0, notes[k], dur, 1.0)
-        tone(mut e, Patch { wave: 4, ratio: 14.0, index: 0.5, fd: 0.04, d: 0.05, s: 0.0, a: 0.0005, r: 0.02, g: 0.045, pan: -pan }, 0.0, notes[k], 0.1, 1.0)
+        // Harder strikes excite more of the tine. The pickup rings on after the click.
+        let bite = e.vel * e.vel
+        tone(mut e, Patch { wave: 4, ratio: 6.93, index: 0.4 + bite, fd: 0.034, d: 0.066, s: 0.0, a: 0.0007, r: 0.02, g: 0.052, cut: 5400.0, pan: -pan }, 0.0, notes[k], 0.1, 1.0)
+        tone(mut e, Patch { wave: 0, d: 0.17, s: 0.08, a: 0.009, r: 0.048, g: 0.042, pan: -pan }, 0.0, notes[k] + 12.07, dur, 1.0)
     }
     show_chord(mut e, t)
     for i in 0..e.snd.frames() {
@@ -46,18 +57,31 @@ pub fn keys(t: retake.engine.Trigger) -> retake.engine.Sound {
         show(mut e, "brightness", "", i, 1.1 * std.f32.exp(-x / 0.25))
     }
     bands(mut e, 0.45, true)
-    finish(move e)
+    let piano = retake.instruments.dxxx.play(t, retake.instruments.dxxx.epiano1())
+    let organ = retake.instruments.hammondx.play(t, retake.instruments.hammondx.funky_click_stabs())
+    let tine = layer(finish(move e), piano, 0.44, 0.61)
+    layer(move tine, organ, 1.0, 0.20)
 }
 
-/// A glass bell.
+/// Glass bell. Two close modes beat against each other while the higher ones die away.
 pub fn bell(t: retake.engine.Trigger) -> retake.engine.Sound {
     let dur = t.gate.to_f32()
     let e = start(t, dur + 0.5, CHORDS_GAIN)
     let m = hz_midi(t.frequency(523.25))
-    tone(mut e, Patch { wave: 4, ratio: 3.5, index: 1.7, fd: 0.14, d: 0.45, s: 0.05, a: 0.001, r: 0.10, g: 0.32, draw: true }, 0.0, m, dur, 1.0)
-    tone(mut e, Patch { wave: 0, d: 0.3, s: 0.1, a: 0.001, r: 0.10, g: 0.16 }, 0.0, m, dur, 1.0)
+    tone(mut e, Patch { wave: 4, ratio: 2.71, index: 1.24, fd: 0.052, d: 0.46, s: 0.08, a: 0.001, r: 0.10, g: 0.34, draw: true }, 0.0, m, dur, 1.0)
+    let ratios = [1.006f32, 2.01, 2.72, 4.13, 6.79]
+    let decay = [0.39f32, 0.26, 0.18, 0.095, 0.038]
+    let gains = [0.105f32, 0.104, 0.088, 0.062, 0.038]
+    for k in 0..ratios.len() {
+        let pitch = m + 12.0 * std.f32.log2(ratios[k])
+        let pan: f32 = if k % 2 == 0 { -0.48 } else { 0.48 }
+        tone(mut e, Patch { wave: 0, a: 0.002, d: decay[k], s: 0.0, r: 0.085, g: gains[k], pan }, 0.0, pitch, dur, 1.0)
+    }
     bands(mut e, 0.45, true)
-    finish(move e)
+    let strike = retake.instruments.prophetx.play(t, retake.instruments.prophetx.Patch {
+        amp_release: 0.22, ..retake.instruments.prophetx.poly_mod_bell()
+    })
+    layer(finish(move e), strike, 0.84, 0.89)
 }
 
 /// Saw walls that breathe. `rate` is the swells per beat; the filter moves between two cutoffs.
@@ -124,7 +148,8 @@ fn saws(mut e: Eng, t: f32, dur: f32, notes: [f32], rate: f32, lo: f32, hi: f32,
         let x = i.to_f32() / SR
         if i % 16 == 0 {
             w = 0.5 - 0.5 * std.f32.cos(TAU * (x / BEAT * rate + 0.18))
-            gc = svg(lo * std.f32.pow(hi / lo, w))
+            let top = std.f32.min(hi, 8200.0)
+            gc = svg(lo * std.f32.pow(top / lo, w))
             am = 0.22 + 0.78 * w
         }
         let l: f32 = 0.0
@@ -133,7 +158,12 @@ fn saws(mut e: Eng, t: f32, dur: f32, notes: [f32], rate: f32, lo: f32, hi: f32,
             let q = ph[k] + dt[k]
             if q >= 1.0 { q -= 1.0 }
             ph[k] = q
+            // Keep the centre solid. The two outside voices bloom an octave up.
             let y = saw(q, dt[k])
+            if k % 7 == 0 || k % 7 == 6 {
+                let shimmer = 0.36 * w * w
+                y = y * (1.0 - shimmer) + saw(wrap1(q * 2.0), dt[k] * 2.0) * shimmer
+            }
             l += y * gl[k]
             r += y * gr[k]
         }

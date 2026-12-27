@@ -6,6 +6,7 @@
 ///   --size WxH        window size
 ///   --dark / --light  do not follow the system
 ///   --probe-pinch     post one real pinch event to this app each second
+///   --master-fx       open on the stereo rack
 ///   --trace           print each mark, mixer and transport action
 namespace retake.app
 
@@ -15,6 +16,7 @@ pub struct Options {
     pub width: f32 = 1440.0
     pub height: f32 = 900.0
     pub dark: Option<bool> = .None
+    pub master_fx: bool = false
     pub trace: bool = false
     pub pinch: bool = false
     /// The lane the probe opens.
@@ -82,6 +84,8 @@ pub fn parse_options(args: Vec<str>) -> Option<Options> {
             o.pinch = true
         } else if a == "--few-triangles" {
             o.few = true
+        } else if a == "--master-fx" {
+            o.master_fx = true
         } else if a == "--trace" {
             o.trace = true
         } else if o.dir.is_empty() {
@@ -188,6 +192,7 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
 ) -> u8 needs { ui.WindowHost, Background, Gestures, retake.audio.Device, std.sys.Stdio, std.sys.Process } {
     let s = new_state(o.dir)
     s.join = join_of(o)
+    let show_rack = o.master_fx
     s.win_w = o.width
     s.win_h = o.height
     s.dark = o.dark ?? system_dark()
@@ -199,6 +204,8 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
     let heard_slot: u32 = 0
     let mix_due = false
     let second: u64 = 0
+    let last_meter = 0u64
+    let metering = false
     let last_lufs: u64 = 0
     let last_hold: u64 = 0
     s.still = Gestures.less_motion() == 1
@@ -262,6 +269,10 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
 
         while events.try_recv() is .Ok(item) {
             apply_event(mut s, move item)
+            if show_rack && s.cur.is_some() {
+                show_rack = false
+                update(mut s, Msg.FxPage { master: true, page: 1 })
+            }
             w.invalidate()
         }
 
@@ -283,7 +294,7 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
             if !probing {
                 probing = true
                 update(mut s, Msg.TogglePlay)
-                update(mut s, Msg.OpenLane { lane: o.open })
+                if !o.master_fx { update(mut s, Msg.OpenLane { lane: o.open }) }
                 probe_at = now + 1000000000
                 w.invalidate()
             }
@@ -381,6 +392,26 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
         let sec = if s.cur is .Some(t) { std.f32.floor(s.pos / t.beat_s() + 0.001).to_u64() } else { 0 }
         if sec != second {
             second = sec
+            w.invalidate()
+        }
+        let active = s.playing && s.fx_master && s.fx_page != 0
+        if active != metering {
+            metering = active
+            controls.monitor_rack(active)
+            s.meters = retake.mixer.RackMeters {}
+            s.comp_history = [0.0;90]
+            s.limit_history = [0.0;90]
+            last_meter = 0
+        }
+        if active && now-last_meter >= 33000000 {
+            last_meter = now
+            controls.read_rack(mut s.meters)
+            let i = s.history_pos
+            s.comp_history[i] = if controls.get(0,.MasterCompOn) > 0.5 { s.meters.comp } else { 0.0 }
+            s.limit_history[i] = s.meters.limiter
+            s.history_pos = (i+1)%90
+            s.rack_levels = [controls.momentary_lufs(),controls.integrated_lufs(),
+                retake.mixer.gain_to_db(controls.master_peak()),s.meters.limiter]
             w.invalidate()
         }
         if s.playing && now - last_lufs > 250000000 {

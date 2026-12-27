@@ -16,7 +16,8 @@ pub fn organ(t: retake.engine.Trigger) -> retake.engine.Sound {
     tone(mut e, Patch { wave: 4, ratio: 2.0, index: 1.5, fd: 0.09, d: 0.16, s: 0.35, a: 0.002, r: 0.018, g: 0.34, cut: 2600.0 }, 0.0, m + 12.0, dur, 1.0)
     tone(mut e, Patch { wave: 4, ratio: 3.0, index: 1.0, fd: 0.02, d: 0.02, s: 0.0, a: 0.0005, r: 0.01, g: 0.22 }, 0.0, m + 24.0, 0.05, 1.0)
     bands(mut e, 0.45, false)
-    finish(move e)
+    let ladder = retake.instruments.moogx.play(t, retake.instruments.moogx.funky_worm_bass())
+    layer(finish(move e), ladder, 0.94, 1.24)
 }
 
 /// Phaser bass. The three differ in how fast the phaser moves: sweeps per beat.
@@ -56,11 +57,14 @@ pub fn eight(t: retake.engine.Trigger) -> retake.engine.Sound {
     finish(move e)
 }
 
-/// The plain sine floor under the future bass chords.
+/// A centred fundamental under the octave, with a short third harmonic at the attack.
 pub fn floor(t: retake.engine.Trigger) -> retake.engine.Sound {
     let dur = t.gate.to_f32()
     let e = start(t, dur + 0.1, BASS_GAIN)
-    tone(mut e, Patch { wave: 0, a: 0.004, d: 0.5, s: 0.8, r: 0.02, g: 0.50, draw: true }, 0.0, midi(t) + 12.0, dur, 1.0)
+    let m = midi(t)
+    tone(mut e, Patch { wave: 0, a: 0.008, d: 0.5, s: 0.8, r: 0.02, g: 0.37, draw: true }, 0.0, m, dur, 1.0)
+    tone(mut e, Patch { wave: 0, a: 0.004, d: 0.33, s: 0.62, r: 0.02, g: 0.29 }, 0.0, m + 12.0, dur, 1.0)
+    tone(mut e, Patch { wave: 0, a: 0.002, d: 0.085, s: 0.12, r: 0.02, g: 0.115 }, 0.0, m + 19.02, dur, 1.0)
     bands(mut e, 0.45, false)
     finish(move e)
 }
@@ -99,6 +103,7 @@ fn bass(mut e: Eng, t: f32, dur: f32, b: Bass) {
     let f = mtof(b.m + up)
     let sp: f32 = 0.0
     let fm: f32 = 0.0
+    let mouth: f32 = 0.0
     let l = Phaser {}
     let r = Phaser {}
     let al: f32 = 0.0
@@ -136,7 +141,8 @@ fn bass(mut e: Eng, t: f32, dur: f32, b: Bass) {
             dt = f * bend / SR
             sdt = mtof(b.m) * std.f32.exp2(12.0 * std.f32.exp(-x / 0.010) / 12.0) / SR
             // Mouth: "oo" to "ee" and back for the yoi, along the wobble for the growl.
-            let mo = if b.kind == 2 { std.f32.sin(3.14159 * std.f32.pow(u, 0.7)) } else { w }
+            mouth = if b.kind == 2 { std.f32.sin(3.14159 * std.f32.pow(u, 0.7)) } else { w }
+            let mo = mouth
             g1 = svg(300.0 + 520.0 * mo)
             g2 = svg(720.0 + 1900.0 * mo)
             gc = svg(if b.kind == 0 { 2600.0 * std.f32.exp2(w * 1.7) } else if b.kind == 3 { 9000.0 } else { 420.0 * std.f32.exp2(mo * 4.4) })
@@ -155,7 +161,9 @@ fn bass(mut e: Eng, t: f32, dur: f32, b: Bass) {
         if b.kind == 1 || b.kind == 2 {
             // FM grit from an operator two octaves up, driven harder as the mouth opens.
             fm = wrap1(fm + dt * 0.5)
-            let q = std.f32.sin(TAU * fm + (0.6 + 2.0 * w) * std.f32.sin(TAU * wrap1(fm * 4.0)))
+            // Let the upper partials bite on the opening of each vowel.
+            let modulator = std.f32.sin(TAU * fm * 4.0 + 0.82 * mouth * std.f32.sin(TAU * fm * 3.0))
+            let q = std.f32.sin(TAU * fm + (0.42 + 2.65 * mouth) * modulator)
             sl = sl * 0.6 + q * 0.35
             sr = sr * 0.6 + q * 0.35
         }
@@ -187,7 +195,7 @@ fn bass(mut e: Eng, t: f32, dur: f32, b: Bass) {
         show(mut e, "wobble", "", i, w)
         sp = wrap1(sp + sdt)
         // One clean mono sine holds the floor while everything above it moves.
-        let sub = std.f32.sin(TAU * sp) * 0.27 * b.sub * (0.78 + 0.22 * am)
+        let sub = std.f32.sin(TAU * sp) * 0.315 * b.sub * (0.78 + 0.22 * am)
         let o = en * b.g
         e.put(i0 + i, (hpl.hp * am * 0.80 + sub) * o, (hpr.hp * am * 0.80 + sub) * o)
     }
@@ -205,10 +213,17 @@ fn slide808(mut e: Eng, t: f32, dur: f32, m: f32, to: f32, when: f32) {
     let gh = svg(140.0)
     for i in 0..n {
         let x = i.to_f32() / SR
-        let f = mtof(m + (to - m) * ss(when, when + 0.09, x) + 12.0 * std.f32.exp(-x / 0.014))
+        let travel = ss(when, when + 0.09, x)
+        let f = mtof(m + (to - m) * travel + 12.0 * std.f32.exp(-x / 0.014))
         p = wrap1(p + f / SR)
         let y = std.f32.sin(TAU * p)
-        h.tick(c.tick(y * 3.2 + 0.25), gh, 1.4)
+        // A second burst of harmonics follows the slide without bending the sub twice.
+        let accent = 4.0 * travel * (1.0 - travel) * std.f32.min(1.0, std.f32.abs(to - m) * 0.5)
+        let bite = std.f32.exp(-x / 0.12) + accent
+        let drive = 2.4 + 2.6 * bite
+        let edge = std.f32.sin(TAU * p * 3.0 + 1.6 * bite * std.f32.sin(TAU * p * 2.0))
+        h.tick(c.tick(y * drive + edge * (0.28 + 0.64 * bite) + 0.18), gh, 1.4)
+        show(mut e, "drive", "", i, drive)
         let en = std.f32.min(1.0, std.f32.min(x / 0.003, (dur - x) / 0.018)) * std.f32.exp(-x / 1.3)
         show(mut e, "pitch", "Hz", i, f)
         show(mut e, "level", "", i, en * e.vel)

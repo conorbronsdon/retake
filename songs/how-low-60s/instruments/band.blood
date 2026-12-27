@@ -10,7 +10,7 @@ impl retake.engine.Kit for Band {
         let out: Vec<retake.engine.SoundInfo> = []
         for w in ["all", "we", "know", "is", "how", "low", "can", "go"] {
             out.push(info(w, "voice", "lead"))
-            for style in ["harm", "chop", "stop", "monster", "flow", "reverse", "clear"] { out.push(info("${w}_${style}", "voice", style)) }
+            for style in ["close", "harm", "chop", "stop", "monster", "flow", "reverse", "clear"] { out.push(info("${w}_${style}", "voice", style)) }
         }
         for s in ["pad", "keys", "bell", "swell", "swell_short", "swell_fast", "swell_even", "swell_soft", "swell_last", "build1", "build2", "riser"] { out.push(info(s, "chords", s)) }
         for s in ["organ", "sweep", "sweep_slow", "sweep_fast", "growl", "growl2", "growl3", "yoi", "eight", "floor"] { out.push(info(s, "bass", s)) }
@@ -57,6 +57,7 @@ impl retake.engine.Kit for Band {
         else if t.sound == "hat" { hat(t) }
         else if t.sound == "hat_open" { hat_open(t) }
         else if t.sound == "crash" { crash(t) }
+        else if t.sound.ends_with("_close") { close(t) }
         else if t.sound.ends_with("_harm") { harm(t) }
         else if t.sound.ends_with("_chop") { chop(t) }
         else if t.sound.ends_with("_clear") { clear(t) }

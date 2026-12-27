@@ -184,6 +184,59 @@ pub fn hidden(s: State, lane: u64, master: bool) -> (bool, bool, str) {
     (held, suggested, note)
 }
 
+/// Summary of the hidden Master FX rack controls: (any_active, held, suggested, words).
+pub fn hidden_master_fx(s: State) -> (bool, bool, bool, str) {
+    let active = s.mix.value("", .MasterEqOn) > 0.5 || s.mix.value("", .MasterOttOn) > 0.5
+        || s.mix.value("", .MasterCompOn) > 0.5 || s.mix.value("", .FinishOn) > 0.5
+        || s.mix.value("", .Plate) > 0.0
+    let held = false
+    let suggested = false
+    let note = ""
+    let start = retake.mixer.Control.MasterCompOn.index()
+    for i in start..retake.mixer.CONTROL_COUNT {
+        let control = retake.mixer.control_at(i)
+        let e = s.mix.entry("", control)
+        let spec = control.spec()
+        if e.held {
+            held = true
+            if !note.is_empty() { note = "${note}, " }
+            note = "${note}${spec.title} held at ${spec.format(e.value)}"
+        }
+        if e.suggested is .Some(x) {
+            suggested = true
+            if !note.is_empty() { note = "${note}, " }
+            note = "${note}${spec.title} suggested ${spec.format(x)}"
+        }
+    }
+    (active, held, suggested, note)
+}
+
+/// Summary of a lane's hidden insert FX controls: (any_active, held, suggested, words).
+pub fn hidden_lane_fx(s: State, lane: u64) -> (bool, bool, bool, str) {
+    let id = lane_id(s, lane)
+    let active = s.mix.value(id, .EqOn) > 0.5 || s.mix.value(id, .OttOn) > 0.5 || s.mix.value(id, .CompOn) > 0.5
+    let held = false
+    let suggested = false
+    let note = ""
+    let start = retake.mixer.Control.CompOn.index()
+    for i in start..retake.mixer.LANE_CONTROL_COUNT {
+        let control = retake.mixer.control_at(i)
+        let e = s.mix.entry(id, control)
+        let spec = control.spec()
+        if e.held {
+            held = true
+            if !note.is_empty() { note = "${note}, " }
+            note = "${note}${spec.title} held at ${spec.format(e.value)}"
+        }
+        if e.suggested is .Some(x) {
+            suggested = true
+            if !note.is_empty() { note = "${note}, " }
+            note = "${note}${spec.title} suggested ${spec.format(x)}"
+        }
+    }
+    (active, held, suggested, note)
+}
+
 /// A name that opens a strip: a clear button with the full label, under the visible text and marks.
 pub fn opener(mut v: ui.View<Msg>, key: str, name: str, extra: str, note: str, w: f32, held: bool, suggested: bool, p: Palette, move m: Msg, row: Option<u64> = .None, rows: u64 = 0) {
     v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 24.0 } }) { mut v =>
@@ -264,7 +317,7 @@ priv fn mixer(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, gaps: Vec<
 /// Name, value with its word, and the slider under them. A click on the value types one.
 pub fn slider_cell(mut v: ui.View<Msg>, s: State, p: Palette, lane: u64, control: retake.mixer.Control, width: f32, size: f32) {
     let e = s.mix.entry(lane_id(s, lane), control)
-    let spec = control.spec()
+    let spec = slider_spec(s, control)
     let typing: Option<str> = if s.typing is .Some(t) && t.control == control && (spec.scope == .Master || t.lane == lane) {
         .Some(t.text.clone())
     } else {
@@ -280,6 +333,10 @@ pub fn slider_cell(mut v: ui.View<Msg>, s: State, p: Palette, lane: u64, control
             // A narrow cell drops the plain word, so the number is never cut.
             let full = value_line(spec, e.value)
             let line = if full.len().to_f32() * size * 0.56 + 8.0 <= width - 56.0 { full } else { spec.format(e.value) }
+            if spec.kind == .Source && e.value >= 1.0 {
+                let key = e.value.to_u64() - 1
+                line = if key < lane_count(s) { lane_name(s, key) } else { "Missing" }
+            }
             let ink = if e.held { p.accent } else { p.text }
             let st = v.style(ui.Style { font: ui.Font.sized(size, 0u8), color: .Some(ink), bg: .Some(ui.Color.clear()), hover_bg: .Some(p.fill), pad: ui.Insets.zero(), radius: 4.0, focus_for: v.scope_id().child("value") })
             v.button_box("value", line.clone(), .Fixed { pt: std.f32.min(line.len().to_f32() * size * 0.56 + 8.0, width - 56.0) }, .Fixed { pt: 24.0 }, st, Msg.Type { lane, control })

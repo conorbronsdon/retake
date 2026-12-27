@@ -1,0 +1,123 @@
+{
+  "format": 1,
+  "name": "FableSynth WT-1 Showcase",
+  "engine_version": "0.1.0",
+  "tempo": 122,
+  "beats_per_bar": 4,
+  "sections": [
+    { "name": "Morph Intro", "bars": 4 },
+    { "name": "Warp Drop", "bars": 4 }
+  ],
+  "lanes": [
+    { "id": "drums", "name": "DRUMX", "sounds": ["kick", "snare", "clap", "hat", "hat_open"] },
+    { "id": "bass", "name": "WT-1 Bass", "sounds": ["wt_acid", "wt_talkbox"] },
+    { "id": "pad", "name": "WT-1 Pad", "sounds": ["wt_twin_sky", "wt_velvet"] },
+    { "id": "pluck", "name": "WT-1 Pluck", "sounds": ["wt_crystal", "wt_comb"] },
+    { "id": "lead", "name": "WT-1 Sync", "sounds": ["wt_sync"] },
+    { "id": "bell", "name": "WT-1 FM", "sounds": ["wt_fm_bell"] }
+  ],
+  "patterns": [
+    {
+      "name": "groove",
+      "lane": "drums",
+      "bars": 2,
+      "notes": [
+        { "at": "1.1.1", "len": 2, "sound": "kick" },
+        { "at": "1.1.3", "len": 1, "sound": "hat", "level": -5 },
+        { "at": "1.2.1", "len": 2, "sound": "snare" },
+        { "at": "1.2.1", "len": 2, "sound": "clap", "level": -5 },
+        { "at": "1.2.3", "len": 1, "sound": "hat", "level": -6 },
+        { "at": "1.3.1", "len": 2, "sound": "kick" },
+        { "at": "1.3.3", "len": 2, "sound": "hat_open", "level": -5 },
+        { "at": "1.4.1", "len": 2, "sound": "snare" },
+        { "at": "1.4.3", "len": 1, "sound": "kick", "level": -3 },
+        { "at": "2.1.1", "len": 2, "sound": "kick" },
+        { "at": "2.1.3", "len": 1, "sound": "hat", "level": -5 },
+        { "at": "2.2.1", "len": 2, "sound": "snare" },
+        { "at": "2.2.3", "len": 1, "sound": "hat", "level": -6 },
+        { "at": "2.3.1", "len": 2, "sound": "kick" },
+        { "at": "2.3.3", "len": 1, "sound": "hat", "level": -5 },
+        { "at": "2.4.1", "len": 2, "sound": "snare" },
+        { "at": "2.4.1", "len": 2, "sound": "clap", "level": -6 }
+      ]
+    },
+    {
+      "name": "acid_line",
+      "lane": "bass",
+      "bars": 4,
+      "notes": [
+        { "at": "1.1.1", "len": 4, "sound": "wt_acid", "pitch": "A1" },
+        { "at": "1.2.1", "len": 3, "sound": "wt_acid", "pitch": "A2", "from": "A1" },
+        { "at": "1.3.1", "len": 4, "sound": "wt_acid", "pitch": "A1" },
+        { "at": "1.4.1", "len": 3, "sound": "wt_acid", "pitch": "C2", "from": "A1" },
+        { "at": "2.1.1", "len": 6, "sound": "wt_acid", "pitch": "F1" },
+        { "at": "2.3.1", "len": 6, "sound": "wt_talkbox", "pitch": "G1" },
+        { "at": "3.1.1", "len": 4, "sound": "wt_acid", "pitch": "D2" },
+        { "at": "3.2.1", "len": 4, "sound": "wt_talkbox", "pitch": "C2", "from": "D2" },
+        { "at": "3.3.1", "len": 6, "sound": "wt_acid", "pitch": "E2" },
+        { "at": "4.1.1", "len": 6, "sound": "wt_acid", "pitch": "A1" },
+        { "at": "4.3.1", "len": 6, "sound": "wt_talkbox", "pitch": "G1", "from": "A1" }
+      ]
+    },
+    {
+      "name": "sky_pad",
+      "lane": "pad",
+      "bars": 4,
+      "notes": [
+        { "at": "1.1.1", "len": 14, "sound": "wt_twin_sky", "pitch": "A3 C4 E4 G4", "level": -3 },
+        { "at": "2.1.1", "len": 14, "sound": "wt_velvet", "pitch": "F3 A3 C4 E4", "level": -3 },
+        { "at": "3.1.1", "len": 14, "sound": "wt_twin_sky", "pitch": "D3 F3 A3 C4", "level": -3 },
+        { "at": "4.1.1", "len": 14, "sound": "wt_velvet", "pitch": "E3 G3 B3 D4", "level": -3 }
+      ]
+    },
+    {
+      "name": "crystal_arp",
+      "lane": "pluck",
+      "bars": 2,
+      "notes": [
+        { "at": "1.1.1", "len": 2, "sound": "wt_crystal", "pitch": "A4", "level": -3 },
+        { "at": "1.1.3", "len": 2, "sound": "wt_comb", "pitch": "E4", "level": -4 },
+        { "at": "1.2.1", "len": 2, "sound": "wt_crystal", "pitch": "C5", "level": -3 },
+        { "at": "1.2.3", "len": 2, "sound": "wt_comb", "pitch": "A4", "level": -4 },
+        { "at": "1.3.1", "len": 2, "sound": "wt_crystal", "pitch": "E5", "level": -3 },
+        { "at": "1.4.1", "len": 2, "sound": "wt_comb", "pitch": "G4", "level": -4 },
+        { "at": "2.1.1", "len": 2, "sound": "wt_crystal", "pitch": "F4", "level": -3 },
+        { "at": "2.2.1", "len": 2, "sound": "wt_comb", "pitch": "C4", "level": -4 },
+        { "at": "2.3.1", "len": 2, "sound": "wt_crystal", "pitch": "G4", "level": -3 },
+        { "at": "2.4.1", "len": 2, "sound": "wt_comb", "pitch": "B4", "level": -4 }
+      ]
+    },
+    {
+      "name": "sync_hook",
+      "lane": "lead",
+      "bars": 4,
+      "notes": [
+        { "at": "1.1.1", "len": 6, "sound": "wt_sync", "pitch": "E5", "level": -3 },
+        { "at": "1.3.1", "len": 4, "sound": "wt_sync", "pitch": "G5", "from": "E5", "level": -3 },
+        { "at": "2.1.1", "len": 8, "sound": "wt_sync", "pitch": "A5", "from": "G5", "level": -3 },
+        { "at": "3.1.1", "len": 6, "sound": "wt_sync", "pitch": "D5", "level": -3 },
+        { "at": "3.3.1", "len": 6, "sound": "wt_sync", "pitch": "C5", "from": "D5", "level": -3 },
+        { "at": "4.1.1", "len": 10, "sound": "wt_sync", "pitch": "B4", "from": "C5", "level": -3 }
+      ]
+    },
+    {
+      "name": "fm_shimmer",
+      "lane": "bell",
+      "bars": 4,
+      "notes": [
+        { "at": "1.1.1", "len": 8, "sound": "wt_fm_bell", "pitch": "A5", "level": -5 },
+        { "at": "2.1.1", "len": 8, "sound": "wt_fm_bell", "pitch": "F5", "level": -5 },
+        { "at": "3.1.1", "len": 8, "sound": "wt_fm_bell", "pitch": "D5", "level": -5 },
+        { "at": "4.1.1", "len": 8, "sound": "wt_fm_bell", "pitch": "E5", "level": -5 }
+      ]
+    }
+  ],
+  "arrangement": [
+    { "pattern": "groove", "bar": 1, "times": 4 },
+    { "pattern": "acid_line", "bar": 1, "times": 2 },
+    { "pattern": "sky_pad", "bar": 1, "times": 2 },
+    { "pattern": "crystal_arp", "bar": 1, "times": 4 },
+    { "pattern": "sync_hook", "bar": 5, "times": 1 },
+    { "pattern": "fm_shimmer", "bar": 5, "times": 1 }
+  ]
+}

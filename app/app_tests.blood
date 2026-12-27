@@ -1227,6 +1227,160 @@ test "tracks, selection and curves agree in the first frame after a lane opens" 
     }
 }
 
+test "FX pages target the selected lane or master, type a value and undo" {
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    let s = loaded()
+    update(mut s, Msg.OpenLane { lane: 1 })
+    update(mut s, Msg.FxPage { master: false, page: 1 })
+    update(mut s, Msg.FxToggle { lane: 1, control: .CompOn })
+    assert s.mix.value("kick", .CompOn) == 1.0 && s.mix.value("bass", .CompOn) == 0.0
+    update(mut s, Msg.Type { lane: 1, control: .Key })
+    step(mut w, mut sh, s)
+    assert w.rect_of(fx_field_id(.Key)).is_some()
+    update(mut s, Msg.TypeText { text: "Bass" })
+    update(mut s, Msg.TypeDone { apply: true })
+    assert s.mix.value("kick", .Key) == 1.0
+    update(mut s, Msg.Undo)
+    assert s.mix.value("kick", .Key) == 0.0
+    for page in 1..7u64 {
+        update(mut s, Msg.FxPage { master: true, page })
+        step(mut w, mut sh, s)
+    }
+    update(mut s, Msg.FxToggle { lane: 0, control: .FinishOn })
+    assert s.mix.value("", .FinishOn) == 1.0
+    update(mut s, Msg.Type { lane: 0, control: .Trim })
+    step(mut w, mut sh, s)
+    assert w.rect_of(fx_field_id(.Trim)).is_some()
+    update(mut s, Msg.TypeText { text: "-2 dB" })
+    update(mut s, Msg.TypeDone { apply: true })
+    assert s.mix.value("", .Trim) == -2.0
+    update(mut s, Msg.Undo)
+    assert s.mix.value("", .Trim) == 0.0
+    update(mut s, Msg.FxPage { master: true, page: 4 })
+    update(mut s, Msg.Type { lane: 0, control: .MasterBand4Gain })
+    step(mut w, mut sh, s)
+    assert w.rect_of(fx_field_id(.MasterBand4Gain)).is_some()
+    update(mut s, Msg.TypeText { text: "-3 dB" })
+    update(mut s, Msg.TypeDone { apply: true })
+    assert s.mix.value("", .MasterBand4Gain) == -3.0
+    update(mut s, Msg.Close)
+    assert s.fx_page == 0
+}
+
+test "rack handles EQ point and rotary gestures with one undo each" {
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    let s = loaded()
+    update(mut s, Msg.FxPage { master: true, page: 1 })
+    step(mut w, mut sh, s)
+    let top = ui.key("root").child("body").child("rack").child("list").index(0)
+    let node = top.index(0).child("graph").index(1).child("node")
+    let .Some(n) = w.rect_of(node) else { assert false
+        return }
+    let x = n.x+n.w*0.5
+    let y = n.y+n.h*0.5
+    w.input_with(mut s, ui.Input.Down { x,y }, draw, on)
+    w.input_with(mut s, ui.Input.Move { x: x+18.0,y: y-12.0 }, draw, on)
+    w.input_with(mut s, ui.Input.Up { x: x+18.0,y: y-12.0 }, draw, on)
+    assert s.band == 1
+    assert s.mix.value("",.MasterBand2Hz) > 900.0 && s.mix.value("",.MasterBand2Gain) > 0.0
+    update(mut s, Msg.Undo)
+    assert s.mix.value("",.MasterBand2Hz) == 900.0 && s.mix.value("",.MasterBand2Gain) == 0.0
+    step(mut w, mut sh, s)
+    let knob = top.index(1).index(0).index(retake.mixer.Control.MasterDepth.index()).child("dial").child("hit")
+    let .Some(k) = w.rect_of(knob) else { assert false
+        return }
+    x = k.x+k.w*0.5
+    y = k.y+k.h*0.5
+    w.input_with(mut s, ui.Input.Down { x,y }, draw, on)
+    w.input_with(mut s, ui.Input.Move { x,y: y-32.0 }, draw, on)
+    w.input_with(mut s, ui.Input.Up { x,y: y-32.0 }, draw, on)
+    assert s.mix.value("",.MasterDepth) == 55.0
+    update(mut s, Msg.Undo)
+    assert s.mix.value("",.MasterDepth) == 35.0
+}
+
+test "rack dials honor held release, agent suggestion accept, discrete controls, and fine EQ drag" {
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    let s = loaded()
+    update(mut s, Msg.FxPage { master: true, page: 1 })
+    step(mut w, mut sh, s)
+
+    // Panel order matches DSP chain: FINISH is panel 3, LIMITER is panel 4.
+    update(mut s, Msg.Type { lane: 0, control: .Trim })
+    step(mut w, mut sh, s)
+    assert w.rect_of(ui.key("root").child("body").child("rack").child("list").index(1).index(3).index(1).index(retake.mixer.Control.Trim.index()).child("field")).is_some()
+    update(mut s, Msg.TypeDone { apply: false })
+    update(mut s, Msg.Type { lane: 0, control: .Ceiling })
+    step(mut w, mut sh, s)
+    assert w.rect_of(ui.key("root").child("body").child("rack").child("list").index(1).index(4).index(0).index(retake.mixer.Control.Ceiling.index()).child("field")).is_some()
+    update(mut s, Msg.TypeDone { apply: false })
+
+    // Hold MasterDepth and verify hidden_master_fx reports it, then accept an agent suggestion on the dial.
+    update(mut s, Msg.Slide { lane: 0, control: .MasterDepth, ev: .Step { dir: 2, fine: false } })
+    assert s.mix.entry("", .MasterDepth).held && s.mix.value("", .MasterDepth) == 45.0
+    let (act0, h0, sug0, _) = hidden_master_fx(s)
+    assert !act0 && h0 && !sug0
+
+    let prop = retake.mixer.no_proposals()
+    prop.master.insert("ott_depth", 80.0f32)
+    apply_event(mut s, .Proposals { proposals: prop })
+    assert s.mix.entry("", .MasterDepth).suggested == .Some(80.0f32)
+    let (_, h1, sug1, _) = hidden_master_fx(s)
+    assert h1 && sug1
+
+    // Click the hollow suggestion ring on the MasterDepth dial to accept 80%.
+    step(mut w, mut sh, s)
+    let top = ui.key("root").child("body").child("rack").child("list").index(0)
+    let knob = top.index(1).index(0).index(retake.mixer.Control.MasterDepth.index()).child("dial").child("hit")
+    let .Some(k) = w.rect_of(knob) else { assert false; return }
+    let pos = retake.mixer.Control.MasterDepth.spec().to_position(80.0)
+    let ang = (pos - 0.5) * 4.712389
+    let sx = k.x + 21.0 + 17.5 * std.f32.sin(ang)
+    let sy = k.y + 21.0 - 17.5 * std.f32.cos(ang)
+    w.input_with(mut s, ui.Input.Down { x: sx, y: sy }, draw, on)
+    w.input_with(mut s, ui.Input.Up { x: sx, y: sy }, draw, on)
+    assert s.mix.value("", .MasterDepth) == 80.0 && s.mix.entry("", .MasterDepth).suggested is .None
+
+    // Double-click releases the hold (held = false, back to default 35%).
+    w.input_with(mut s, ui.Input.Down { x: k.x + 21.0, y: k.y + 21.0 }, draw, on)
+    w.input_with(mut s, ui.Input.Up { x: k.x + 21.0, y: k.y + 21.0 }, draw, on)
+    w.input_with(mut s, ui.Input.Down { x: k.x + 21.0, y: k.y + 21.0 }, draw, on)
+    w.input_with(mut s, ui.Input.Up { x: k.x + 21.0, y: k.y + 21.0 }, draw, on)
+    assert !s.mix.entry("", .MasterDepth).held && s.mix.value("", .MasterDepth) == 35.0
+    update(mut s, Msg.Undo)
+    assert s.mix.entry("", .MasterDepth).held && s.mix.value("", .MasterDepth) == 80.0
+
+    // Discrete SHAPE pill sets Bell in one click and SIDECHAIN steps to Lane 1.
+    let bell_id = top.index(0).index(0).index(retake.mixer.Control.MasterBand1Shape.index()).child("shape_box").child("pills").child("s1")
+    step(mut w, mut sh, s)
+    let .Some(b) = w.rect_of(bell_id) else { assert false; return }
+    w.input_with(mut s, ui.Input.Down { x: b.x + b.w * 0.5, y: b.y + b.h * 0.5 }, draw, on)
+    w.input_with(mut s, ui.Input.Up { x: b.x + b.w * 0.5, y: b.y + b.h * 0.5 }, draw, on)
+    assert s.mix.value("", .MasterBand1Shape) == 1.0 && s.mix.entry("", .MasterBand1Shape).held
+
+    let sc_next = top.index(2).index(1).index(retake.mixer.Control.MasterKey.index()).child("key_box").child("next")
+    let .Some(sn) = w.rect_of(sc_next) else { assert false; return }
+    w.input_with(mut s, ui.Input.Down { x: sn.x + sn.w * 0.5, y: sn.y + sn.h * 0.5 }, draw, on)
+    w.input_with(mut s, ui.Input.Up { x: sn.x + sn.w * 0.5, y: sn.y + sn.h * 0.5 }, draw, on)
+    assert s.mix.value("", .MasterKey) == 1.0 && s.mix.entry("", .MasterKey).held
+
+    // Slow fine (Shift) drag on an EQ node at 20 Hz accumulates instead of stalling.
+    update(mut s, Msg.RackSet { control: .MasterBand1Hz, value: 20.0 })
+    assert s.mix.value("", .MasterBand1Hz) == 20.0
+    update(mut s, Msg.BandStart { band: 0, x: 0.0, y: 0.5 })
+    for i in 1..25u64 {
+        update(mut s, Msg.BandMove { x: i.to_f32() * 0.005, y: 0.5, fine: true })
+    }
+    update(mut s, Msg.BandPick { band: 0 })
+    assert s.mix.value("", .MasterBand1Hz) > 20.0
+}
+
 test "a drag on a curve selects exactly what is under the pointer" {
     let s = curved()
     s.win_w = 1440.0

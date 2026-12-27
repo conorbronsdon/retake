@@ -406,7 +406,7 @@ pub fn mean_of(c: CurveLine, p: Param) -> f32 {
 }
 
 /// A joined line of constant width: both sides are offset along the normal.
-priv fn stroke(mut tris: Vec<ui.engine.TriInst>, xs: Vec<f32>, ys: Vec<f32>, half: f32, ink: ui.Color) {
+pub fn stroke(mut tris: Vec<ui.engine.TriInst>, xs: Vec<f32>, ys: Vec<f32>, half: f32, ink: ui.Color) {
     let n = xs.len()
     if n < 2 { return }
     let ax: f32 = 0.0
