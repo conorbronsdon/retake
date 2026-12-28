@@ -42,10 +42,10 @@ def hand(c, edits, code=0):
     """`retake hand`, as the window runs it."""
     file = c.path(".retake/hand.json")
     os.makedirs(os.path.dirname(file), exist_ok=True)
-    with open(file, "w") as f:
+    with open(file, "w", encoding="utf-8", newline="") as f:
         json.dump({"edits": edits, "keep": []}, f)
-    done = subprocess.run([os.path.join(c.root, "build/retake"), "hand", c.song, file],
-                          capture_output=True, text=True, env=c.env)
+    done = subprocess.run([c.cli, "hand", c.song, file],
+                          capture_output=True, text=True, encoding="utf-8", env=c.env)
     out = done.stdout + done.stderr
     check(done.returncode == code, f"retake hand: exit {done.returncode}, expected {code}\n{out}")
     return out
@@ -120,7 +120,7 @@ def hand_mark(c, agent_changes_same_note):
     if agent_changes_same_note:
         song = read(c.path("song.json")).decode()
         old = note_text(c, note)
-        with open(c.path("song.json"), "w") as f:
+        with open(c.path("song.json"), "w", encoding="utf-8", newline="") as f:
             f.write(song.replace(old, old.replace(f'"{note["pitch"]}"', '"A1"'), 1))
     hand(c, [change(name, note, pitch="G1")])
     person = next(p for p in song_json(c)["patterns"] if p["name"] == name)["notes"][0]
@@ -157,14 +157,14 @@ def hand_keeps_late_save(c):
     late = song.replace(old, old[:-1] + ', "vowel": "a"}' if '"vowel"' not in old else old, 1)
     check(late != song, "the late save must change something")
     file = c.path(".retake/hand.json")
-    with open(file, "w") as f:
+    with open(file, "w", encoding="utf-8", newline="") as f:
         json.dump({"edits": [change(name, note, pitch="G1")], "keep": []}, f)
-    run = subprocess.Popen([os.path.join(c.root, "build/retake"), "hand", c.song, file],
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=c.env)
+    run = subprocess.Popen([c.cli, "hand", c.song, file],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", env=c.env)
     while run.poll() is None and not os.path.exists(c.path("cache/hand")):
         time.sleep(0.002)
     check(run.poll() is None, "the render ended before the late save")
-    with open(c.path("song.json"), "w") as f:
+    with open(c.path("song.json"), "w", encoding="utf-8", newline="") as f:
         f.write(late)
     out = run.communicate()[0]
     check(run.returncode == 0, out)
@@ -199,12 +199,12 @@ def locked(c):
     }
     for what, text in attempts.items():
         check(text != old, what)
-        with open(c.path("song.json"), "w") as f:
+        with open(c.path("song.json"), "w", encoding="utf-8", newline="") as f:
             f.write(good.replace(old, text, 1))
         out = c.retake("check", code=1)
         check("FAIL  locked" in out and "retake ask" in out, what + "\n" + out)
         c.retake("offer", "1", "--summary", "x", code=1)
-    with open(c.path("song.json"), "w") as f:
+    with open(c.path("song.json"), "w", encoding="utf-8", newline="") as f:
         f.write(good)
     out = c.retake("check")
     check("ok    locked" in out or "All checks passed" in out, out)
@@ -283,9 +283,9 @@ def hand_clips(c):
     def clips(edit):
         file = c.path(".retake/hand.json")
         os.makedirs(os.path.dirname(file), exist_ok=True)
-        with open(file, "w") as f:
+        with open(file, "w", encoding="utf-8", newline="") as f:
             json.dump({"edits": [], "clips": [edit], "keep": []}, f)
-        done = subprocess.run([os.path.join(c.root, "build/retake"), "hand", c.song, file], capture_output=True, text=True, env=c.env)
+        done = subprocess.run([c.cli, "hand", c.song, file], capture_output=True, text=True, encoding="utf-8", env=c.env)
         check(done.returncode == 0, done.stdout + done.stderr)
 
     text = original["song.json"].decode()

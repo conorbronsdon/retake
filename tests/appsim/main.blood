@@ -5,6 +5,11 @@ namespace retake.appsim
 ///   mark SONG START END LANES WORDS   create a mark and send it (LANES: "snare" or "")
 ///   undo SONG ID    reply SONG ID TEXT    scope SONG ID SCOPE (the menu of the window)
 priv fn run(a: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { retake.song.SongError, std.Malformed } {
+    // When installed as retake-app, record the path passed by the real CLI.
+    if a.len() == 1 {
+        retake.song.atomic_write_text(std.path.join(a[0], ".retake/opened"), a[0])?
+        return
+    }
     let verb = a[0].clone()
     let song = a[1].clone()
     if verb == "mark" {

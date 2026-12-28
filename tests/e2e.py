@@ -15,11 +15,12 @@ import hand_scenarios
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # The CLI builds songs from these source packages in each isolated installation.
+EXE = ".exe" if os.name == "nt" else ""
 RENDER_PACKAGES = ["song", "engine", "instruments"]
 
 
 def sh(args, **kw):
-    return subprocess.run(args, capture_output=True, text=True, **kw)
+    return subprocess.run(args, capture_output=True, text=True, encoding="utf-8", timeout=240, **kw)
 
 
 def read(path):
@@ -29,7 +30,7 @@ def read(path):
 
 def write(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f:
+    with open(path, "w", encoding="utf-8", newline="") as f:
         f.write(text)
 
 
@@ -53,7 +54,7 @@ def make_template(base):
     if not build_env.get("BLOOD_CPU", "").strip():
         build_env["BLOOD_CPU"] = "native"
     for entry, out in [("retake.cli.main", "retake"), ("retake.appsim.main", "appsim")]:
-        done = sh(["blood", "build", "--release", entry, "-o", "build/" + out], cwd=t, env=build_env)
+        done = sh(["blood", "build", "--release", entry, "-o", "build/" + out + EXE], cwd=t, env=build_env)
         check(done.returncode == 0, done.stdout + done.stderr)
     pristine(os.path.join(t, "songs/how-low"))
     return t
@@ -61,9 +62,7 @@ def make_template(base):
 
 def open_scenario(c):
     """`retake open`, with a stand-in for the window that records its argument."""
-    stub = os.path.join(c.root, "build/retake-app")
-    write(stub, '#!/bin/sh\nprintf %s "$1" > "$0.arg"\n')
-    os.chmod(stub, 0o755)
+    c.install_window()
     # A song from before changes went live by themselves: two takes, one mark
     # that waits for a decision, no renders.
     shutil.rmtree(c.song)
@@ -75,7 +74,7 @@ def open_scenario(c):
     write(c.path("marks/001.json"), json.dumps(waiting))
     write(c.path("takes/current"), "1")
     c.retake("open")
-    check(read(stub + ".arg").decode() == c.song, "the window got another folder")
+    check(os.path.samefile(read(c.path(".retake/opened")).decode(), c.song), "the window got another folder")
     for take in ("001", "002"):
         check(os.path.exists(c.path("cache", take, "render.json")), "no render for " + take)
     check(read(c.path("cache/001/snare.f32")) != read(c.path("cache/002/snare.f32")), "same snare")
@@ -108,14 +107,16 @@ def pristine(song):
 class Copy:
     def __init__(self, base, template, name):
         self.root = os.path.join(base, name)
-        for part in [*RENDER_PACKAGES, "songs", "build/retake", "build/appsim"]:
+        for part in [*RENDER_PACKAGES, "songs", "build/retake" + EXE, "build/appsim" + EXE]:
             src, dst = os.path.join(template, part), os.path.join(self.root, part)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             if os.path.isdir(src):
                 shutil.copytree(src, dst)
             else:
                 shutil.copy2(src, dst)
-        self.song = os.path.join(self.root, "songs/how-low")
+        self.song = os.path.join(self.root, "songs", "how-low")
+        self.cli = os.path.join(self.root, "build", "retake" + EXE)
+        self.sim = os.path.join(self.root, "build", "appsim" + EXE)
         # Keep the compiler's scratch files and cache private to this copy.
         self.env = dict(os.environ, RETAKE_HOME=os.path.join(base, name + "-home"),
                         XDG_CACHE_HOME=os.path.join(self.root, ".cache"))
@@ -126,8 +127,11 @@ class Copy:
     def path(self, *p):
         return os.path.join(self.song, *p)
 
+    def install_window(self):
+        shutil.copy2(self.sim, os.path.join(self.root, "build", "retake-app" + EXE))
+
     def cmd(self, *args, song=None):
-        return [os.path.join(self.root, "build/retake"), *args, "--song", song or self.song]
+        return [self.cli, *args, "--song", song or self.song]
 
     def retake(self, *args, code=0, song=None):
         start = time.time()
@@ -142,7 +146,7 @@ class Copy:
         return json.loads(out[out.index("{"):out.rindex("}") + 1])
 
     def app(self, verb, *args):
-        done = sh([os.path.join(self.root, "build/appsim"), verb, self.song, *map(str, args)])
+        done = sh([self.sim, verb, self.song, *map(str, args)])
         check(done.returncode == 0, done.stderr)
         return done.stderr.strip().split(".")[-1]
 
@@ -224,7 +228,8 @@ def flow(c):
     out = c.retake("check")
     check("All checks passed" in out and "FAIL" not in out and "ok    reach: Changed: snare from " in out, out)
     program = [os.path.join(d, f) for d, _, fs in os.walk(os.path.join(c.root, "build/work"))
-               for f in fs if f == "render"]
+               for f in fs if f == "render" + EXE]
+    check(program, "missing compiled renderer")
     stamps = [os.stat(p).st_mtime_ns for p in program]
     c.retake("check")
     check([os.stat(p).st_mtime_ns for p in program] == stamps, "an unchanged song was built again")
@@ -400,14 +405,18 @@ def bad_takes(c):
 
 
 def killed(c):
-    """kill -9 in the middle of each step."""
+    """Terminate the whole process tree in the middle of each step."""
     def cut(delay, *args):
-        p = subprocess.Popen(c.cmd(*args), env=c.env, start_new_session=True,
+        p = subprocess.Popen(c.cmd(*args), env=c.env, start_new_session=os.name != "nt",
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(delay)
         if p.poll() is None:
-            os.killpg(p.pid, signal.SIGKILL)
-        p.wait()
+            if os.name == "nt":
+                # Terminate descendants too, including a compiler or renderer.
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True, timeout=30)
+            else:
+                os.killpg(p.pid, signal.SIGKILL)
+        p.wait(timeout=30)
 
     c.mark(22.9, 23.6, "snare", "shorter")
     for delay in (0.05, 0.6, 1.4):
@@ -472,7 +481,7 @@ def safety(c):
 
     secret = os.path.join(os.path.dirname(c.root), "secret.blood")
     write(secret, "namespace x\n")
-    os.symlink(secret, os.path.join(other, "instruments/extra.blood"))
+    os.symlink(secret, os.path.join(other, "instruments", "extra.blood"))
     out = c.retake("check", code=1, song=other)
     check("is a link" in out, out)
     out = c.retake("check", code=1, song="/nonexistent")
@@ -617,7 +626,7 @@ def reach_undo(c):
 
 def reach60(c):
     """The reach check on the 60 s song."""
-    c.song = os.path.join(c.root, "songs/how-low-60s")
+    c.song = os.path.join(c.root, "songs", "how-low-60s")
     c.retake("trust")
     c.mark(13.7, 14.2, "hats", "hats a bit louder here")
     c.next()
@@ -790,7 +799,27 @@ def scope_newer_change(c):
     check(c.choose(1, "sound") == "Same" and c.choose(1, "song") == "Wider", "wider stays possible")
 
 
-SCENARIOS = {"scope_in_work": scope_in_work, "scope_wider": scope_wider, "scope_hand_between": scope_hand_between,
+def new_song(c):
+    """From a name to playable audio. Scaffolding cannot grant trust or replace a song."""
+    c.install_window()
+    made = sh([c.cli, "new", "First Flight"], env=c.env)
+    check(made.returncode == 0, made.stdout + made.stderr)
+    c.song = os.path.join(c.root, "songs", "first-flight")
+    original = c.sources()
+    check(c.load("song.json")["name"] == "First Flight", made.stdout)
+    again = sh([c.cli, "new", "First Flight"], env=c.env)
+    check(again.returncode == 1 and c.sources() == original, "duplicate new changed a song")
+    check("not trusted" in c.retake("open", code=1), "new granted trust")
+    c.retake("trust")
+    c.retake("open")
+    check(c.takes() == ["001"] and current_take(c) == 1, c.takes())
+    for lane in ["keys", "bass"]:
+        audio = samples(c.path("cache/001", lane + ".f32"))
+        check(len(audio) > 96000 and max(map(abs, audio)) > 0.001, "silent starter " + lane)
+    check(os.path.samefile(read(c.path(".retake/opened")).decode(), c.song), "wrong window path")
+
+
+SCENARIOS = {"new_song": new_song, "scope_in_work": scope_in_work, "scope_wider": scope_wider, "scope_hand_between": scope_hand_between,
              "scope_narrower": scope_narrower, "scope_newer_change": scope_newer_change, "flow": flow, "held": held, "compile_error": compile_error,
              "bad_takes": bad_takes, "killed": killed, "safety": safety,
              "open": open_scenario, "live": live, "exact": exact, "reach": reach, "reach_scope": reach_scope,
@@ -805,7 +834,7 @@ def main():
     failed = []
     try:
         template = make_template(base)
-        print(f"built the tool in {time.time() - start:.1f} s")
+        print(f"built the tool in {time.time() - start:.1f} s", flush=True)
 
         def run(name):
             c = Copy(base, template, name)
@@ -822,7 +851,7 @@ def main():
         # in flight so the compiler has room to finish on small CI runners.
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             for name, error, took, times in pool.map(run, names):
-                print(f"{'FAIL' if error else 'ok  '}  {name}  {took:.1f} s")
+                print(f"{'FAIL' if error else 'ok  '}  {name}  {took:.1f} s", flush=True)
                 if name == "flow":
                     for verb, t in times.items():
                         print("      " + verb, " ".join(f"{x:.2f}" for x in t))

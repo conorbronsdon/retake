@@ -71,7 +71,8 @@ jobs:
         run: blood test
 
       - name: End-to-end tests
-        if: runner.os != 'Windows'
+        env:
+          PYTHONUTF8: '1'
         run: python3 tests/e2e.py
 
       - name: The window, the sound and the first start
