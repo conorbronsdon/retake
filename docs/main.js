@@ -36,6 +36,27 @@ if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
   setTimeout(() => { sign.textContent = "✓"; hero.classList.remove("working"); }, 5100);
 }
 
+// Only load the movie on demand. Pick the cut that fits the screen.
+const film = $("#film");
+const pauseFilm = () => $("video", film)?.pause();
+$("a", film).addEventListener("click", event => {
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  const square = matchMedia("(max-width: 860px)").matches;
+  const video = Object.assign(document.createElement("video"), {
+    src: square ? "video/launch-square.mp4" : "video/launch.mp4",
+    controls: true, playsInline: true,
+  });
+  video.setAttribute("aria-label", "Retake launch video");
+  video.addEventListener("play", () => {
+    stopVoice();
+    pauseMix();
+  });
+  film.replaceChildren(video);
+  video.focus({ preventScroll: true });
+  video.play().catch(() => { /* Native controls allow manual playback. */ });
+});
+
 const LOOP = 6.857142857; // four bars at 140 BPM
 const LEAD = 0.5;         // the files start this much before the first bar
 
@@ -216,6 +237,7 @@ for (const b of all("[data-hear]")) b.addEventListener("click", async () => {
   const again = b.classList.contains("on");
   stopVoice();
   if (again) return;
+  pauseFilm();
   const me = ++run, near = daw.classList.contains("zoom");
   end();
   daw.classList.add("zoom");
@@ -301,6 +323,7 @@ async function pauseMix() {
 play.addEventListener("click", async () => {
   if (play.disabled) return;
   if (player.classList.contains("playing")) return pauseMix();
+  pauseFilm();
   pending = true;
   play.disabled = true;
   mixStatus.textContent = "";

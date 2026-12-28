@@ -254,3 +254,38 @@ summary { cursor: pointer; font-weight: 600; }
 @media (max-width: 360px) {
   nav a[href="instruments.html"] { display: none; }
 }
+
+#film {
+  padding-inline: var(--pad);
+  background: linear-gradient(var(--orange) 50%, var(--ink) 50%);
+  scroll-margin-top: 1rem;
+}
+#film a, #film video {
+  display: block;
+  position: relative;
+  width: min(100%, 1400px, 150vh);
+  margin: auto;
+  border-radius: 1rem;
+  overflow: hidden;
+  outline-offset: -5px;
+  outline-color: var(--orange);
+  background: var(--ink);
+  color: var(--text);
+}
+#film img { display: block; width: 100%; height: auto; }
+#film span {
+  position: absolute;
+  bottom: 5%;
+  right: 4%;
+  padding: .8em 1.25em;
+  font-size: clamp(.95rem, 1.6vw, 1.4rem);
+  font-weight: 600;
+  color: var(--ink);
+  background: var(--orange);
+  border-radius: .6rem;
+}
+#film a:hover span { background: var(--text); }
+@media (max-width: 860px) {
+  #film a, #film video { max-width: 640px; }
+  #film img { aspect-ratio: 1; }
+}
