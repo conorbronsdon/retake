@@ -73,7 +73,7 @@ gpu_library() {
   esac
   gpu=$(mktemp -d)
   trap 'rm -rf "$gpu"' EXIT
-  curl -fsSL -o "$gpu/wgpu.zip" "https://github.com/gfx-rs/wgpu-native/releases/download/$WGPU_VERSION/wgpu-linux-$(uname -m)-release.zip"
+  curl -fsSL --retry 4 --connect-timeout 30 -o "$gpu/wgpu.zip" "https://github.com/gfx-rs/wgpu-native/releases/download/$WGPU_VERSION/wgpu-linux-$(uname -m)-release.zip"
   echo "$sum  $gpu/wgpu.zip" | sha256sum -c - >/dev/null || die "The GPU library has a wrong checksum."
   unzip -q "$gpu/wgpu.zip" -d "$gpu"
   mkdir -p /usr/local/include/webgpu /usr/local/lib
@@ -104,7 +104,7 @@ main() {
     say "Installing the Blood compiler $BLOOD_VERSION"
     tmp=$(mktemp -d)
     trap 'rm -rf "$tmp"' EXIT
-    curl -fsSL -o "$tmp/install.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
+    curl -fsSL --retry 4 --connect-timeout 30 -o "$tmp/install.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
     # A Blood that is already there stays the default.
     if [ -e "$HOME/.blood/bin/blood" ]; then
       sh "$tmp/install.sh" --version "$BLOOD_VERSION" --no-default >/dev/null
