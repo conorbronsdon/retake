@@ -2,11 +2,6 @@ const $ = (q, el = document) => el.querySelector(q);
 const all = (q, el = document) => [...el.querySelectorAll(q)];
 
 // ---- copy ----
-const INSTALL = {
-  agent: "Install Retake from https://github.com/nodetool-ai/retake and open it.",
-  shell: "curl -fsSL https://nodetool-ai.github.io/retake/install.sh | sh",
-  power: "irm https://nodetool-ai.github.io/retake/install.ps1 | iex",
-};
 for (const button of all(".copy")) {
   button.addEventListener("click", async () => {
     const code = $("code", button.parentElement);
@@ -15,17 +10,20 @@ for (const button of all(".copy")) {
       button.textContent = "Copied";
     } catch {
       getSelection().selectAllChildren(code);
-      button.textContent = "Press ⌘C";
+      button.textContent = navigator.platform.includes("Mac") ? "Press ⌘C" : "Press Ctrl+C";
     }
     setTimeout(() => (button.textContent = "Copy"), 1800);
   });
 }
-for (const way of all("[data-way]")) {
-  way.addEventListener("click", () => {
-    for (const other of all("[data-way]")) other.setAttribute("aria-pressed", other === way);
-    const [before, url, after] = INSTALL[way.dataset.way].split(/(https:\S+)/);
-    const link = Object.assign(document.createElement("span"), { className: "nb", textContent: url });
-    $("[data-copybox] code").replaceChildren(before, link, after);
+// Keep the selected feature visible, including in browsers without exclusive details.
+const tour = all(".tour details");
+for (const item of tour) {
+  $("summary", item).addEventListener("click", event => {
+    event.preventDefault();
+    for (const other of tour) other.open = other === item;
+    if (matchMedia("(max-width: 860px)").matches) {
+      item.scrollIntoView({ block: "start", behavior: "instant" });
+    }
   });
 }
 
@@ -38,22 +36,6 @@ if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
   setTimeout(() => { sign.textContent = "✓"; hero.classList.remove("working"); }, 5100);
 }
 
-// ---- the launch video: it loads on the click and plays with sound ----
-const film = $("#film");
-$("a", film).addEventListener("click", (event) => {
-  if (event.metaKey || event.ctrlKey || event.shiftKey) return;
-  event.preventDefault();
-  const square = matchMedia("(max-width: 860px)").matches;
-  const video = Object.assign(document.createElement("video"), {
-    src: `video/launch${square ? "-square" : ""}.mp4`, controls: true, playsInline: true, autoplay: true,
-  });
-  // One sound at a time.
-  video.addEventListener("play", () => { stopVoice(); codePause(); });
-  film.replaceChildren(video);
-  video.focus({ preventScroll: true });
-});
-const filmPause = () => $("video", film)?.pause();
-
 const LOOP = 6.857142857; // four bars at 140 BPM
 const LEAD = 0.5;         // the files start this much before the first bar
 
@@ -61,7 +43,7 @@ const LEAD = 0.5;         // the files start this much before the first bar
 const LEFT = 23.5, RIGHT = 51; // the zoomed timeline shows this part of the loop, in percent
 const daw = $("#daw"), ask = $("#ask"), card = $("#card"), said = $("#said"), doing = $("#doing");
 const pointer = $("#pointer"), head = $("#head"), clock = $("#clock"), status = $("#status");
-const steps = all(".steps li"), notes = all(".daw .notes i"), lines = all(".daw .diff code > *");
+const steps = all(".steps li"), notes = all(".daw .notes i"), lines = all(".daw .diff > *");
 const badges = [$("#boxbadge"), $("#cardbadge")];
 const WORDS = $("strong", card).textContent;
 const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -178,14 +160,14 @@ async function story() {
 
     step(3);
     sign("…");
-    doing.textContent = "Reads the notes and the code";
+    doing.textContent = "Checks the timing";
     daw.classList.add("busy");
     card.classList.remove("none");
     (async () => { while (me === run && daw.classList.contains("busy")) await pass(LEFT, RIGHT, LOOP * 10 * (RIGHT - LEFT)); })();
     await wait(1400);
-    doing.textContent = "Rewrites the singer";
+    doing.textContent = "Adjusts the vocal phrasing";
     for (const line of lines) { line.classList.remove("soon"); await wait(420); }
-    doing.textContent = "Builds and checks the song";
+    doing.textContent = "Checks the new take";
     await wait(1300);
 
     step(4);
@@ -234,7 +216,6 @@ for (const b of all("[data-hear]")) b.addEventListener("click", async () => {
   const again = b.classList.contains("on");
   stopVoice();
   if (again) return;
-  filmPause();
   const me = ++run, near = daw.classList.contains("zoom");
   end();
   daw.classList.add("zoom");
@@ -242,7 +223,7 @@ for (const b of all("[data-hear]")) b.addEventListener("click", async () => {
   b.classList.add("on");
   status.textContent = "";
   try {
-    await codePause();
+    await pauseMix();
     voice ??= new AudioContext();
     await voice.resume();
     voices ??= Object.fromEntries(await Promise.all([["before", "009"], ["after", "010"]].map(async ([name, take]) => {
@@ -267,86 +248,81 @@ for (const b of all("[data-hear]")) b.addEventListener("click", async () => {
   }
 });
 
-// ---- the code section: one track alone, and the line of the note that sounds ----
-const PARTS = ["bass", "kick", "voice"];
-const player = $("#player"), codeStatus = $("#codestatus");
-let codeAudio, codeGains, codeStarted = 0, part = "bass", codeLoading = false;
-
-const codePlaying = () => codeAudio?.state === "running" && player.classList.contains("playing");
-
-function codeMix() {
-  if (codeGains) for (const name of PARTS) codeGains[name].gain.setTargetAtTime(name === part ? 1 : 0, codeAudio.currentTime, 0.012);
+// The three tracks start on the same downbeat and loop together.
+const stems = all("[data-part]");
+const player = $("#player"), mixStatus = $("#mixstatus"), play = $("#mixplay");
+let mixAudio, mixGains, mixStarted, pending = false;
+function updateLevels() {
+  if (!mixGains) return;
+  for (const button of stems) {
+    const gain = button.getAttribute("aria-pressed") === "true" ? 0.6 : 0;
+    mixGains[button.dataset.part].gain.setTargetAtTime(gain, mixAudio.currentTime, 0.012);
+  }
 }
 
-async function codeLoad() {
-  codeAudio = new AudioContext();
-  const buffers = await Promise.all(PARTS.map(async (name) => {
+async function loadMix() {
+  mixAudio = new AudioContext();
+  const buffers = await Promise.all(stems.map(async (button) => {
+    const name = button.dataset.part;
     const file = await fetch(`audio/010-${name}.m4a`);
     if (!file.ok) throw new Error(name);
-    return [name, await codeAudio.decodeAudioData(await file.arrayBuffer())];
+    return [name, await mixAudio.decodeAudioData(await file.arrayBuffer())];
   }));
-  codeGains = {};
-  codeStarted = codeAudio.currentTime + 0.05;
+  mixGains = {};
+  mixStarted = mixAudio.currentTime + 0.05;
   for (const [name, buffer] of buffers) {
-    const source = new AudioBufferSourceNode(codeAudio, { buffer, loop: true, loopStart: LEAD, loopEnd: LEAD + LOOP });
-    codeGains[name] = new GainNode(codeAudio, { gain: 0 });
-    source.connect(codeGains[name]).connect(codeAudio.destination);
-    source.start(codeStarted, LEAD);
+    const source = new AudioBufferSourceNode(mixAudio, { buffer, loop: true, loopStart: LEAD, loopEnd: LEAD + LOOP });
+    mixGains[name] = new GainNode(mixAudio, { gain: 0 });
+    source.connect(mixGains[name]).connect(mixAudio.destination);
+    source.start(mixStarted, LEAD);
   }
-  codeMix();
+  updateLevels();
 }
 
-const STARTS = Object.fromEntries(PARTS.map((name) => [name,
-  all(`[data-source=${name}] [data-at]`).flatMap((line) => line.dataset.at.split(" ").map((at) => [Number(at), line])).sort((a, b) => a[0] - b[0])]));
-
-let lit;
-function codeFrame() {
-  if (!codePlaying()) return;
-  const at = (Math.max(codeAudio.currentTime - codeStarted, 0) % LOOP) / LOOP * 100;
-  const line = STARTS[part].findLast(([start]) => start <= at)?.[1];
-  if (line !== lit) {
-    lit?.classList.remove("now");
-    line?.classList.add("now");
-    lit = line;
-    if (line) {
-      // Scroll only the list, never the page.
-      const list = line.closest("pre");
-      list.scrollTop = line.offsetTop - list.clientHeight / 2;
-    }
-  }
-  requestAnimationFrame(codeFrame);
+function follow() {
+  if (!player.classList.contains("playing") || calm) return;
+  const fraction = Math.max(0, mixAudio.currentTime - mixStarted) % LOOP / LOOP;
+  $(".needle", player).style.transform = "translateX(" + fraction * 100 + "%)";
+  requestAnimationFrame(follow);
 }
 
-async function codePause() {
-  if (codePlaying()) await codeAudio.suspend();
-  player.classList.remove("playing");
-  $("#codeplay").setAttribute("aria-label", "Play this code");
+function showPlayback(playing) {
+  player.classList.toggle("playing", playing);
+  play.setAttribute("aria-label", playing ? "Pause How Low" : "Play How Low");
+  $("#mixlabel").textContent = playing ? "Pause loop" : "Play loop";
 }
 
-$("#codeplay").addEventListener("click", async () => {
-  if (codeLoading) return;
-  if (codePlaying()) { await codePause(); return; }
-  codeLoading = true;
-  codeStatus.textContent = "";
+async function pauseMix() {
+  pending = false;
+  showPlayback(false);
+  if (mixAudio) await mixAudio.suspend();
+}
+
+play.addEventListener("click", async () => {
+  if (play.disabled) return;
+  if (player.classList.contains("playing")) return pauseMix();
+  pending = true;
+  play.disabled = true;
+  mixStatus.textContent = "";
+  $("#mixlabel").textContent = "Loading…";
   stopVoice();
-  filmPause();
   try {
-    if (!codeGains) await codeLoad();
-    await codeAudio.resume();
-    player.classList.add("playing");
-    $("#codeplay").setAttribute("aria-label", "Pause");
-    requestAnimationFrame(codeFrame);
+    if (!mixGains) await loadMix();
+    if (!pending) return;
+    await mixAudio.resume();
+    if (!pending) return;
+    showPlayback(true);
+    follow();
   } catch {
-    codeAudio?.close();
-    codeAudio = codeGains = undefined;
-    codeStatus.textContent = "The sound did not load. Press play to try again.";
+    mixAudio?.close();
+    mixAudio = mixGains = undefined;
+    showPlayback(false);
+    mixStatus.textContent = "The loop didn’t load. Press play to try again.";
+  } finally {
+    play.disabled = false;
   }
-  codeLoading = false;
 });
-for (const b of all("[data-part]")) b.addEventListener("click", () => {
-  part = b.dataset.part;
-  for (const other of all("[data-part]")) other.setAttribute("aria-pressed", other === b);
-  for (const source of all("[data-source]")) source.hidden = source.dataset.source !== part;
-  $("#code h2").textContent = `This text is the ${part}.`;
-  codeMix();
+for (const button of stems) button.addEventListener("click", () => {
+  button.setAttribute("aria-pressed", button.getAttribute("aria-pressed") !== "true");
+  updateLevels();
 });

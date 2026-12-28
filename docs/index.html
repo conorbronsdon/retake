@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Retake: code-first music studio written in Blood</title>
-<meta name="description" content="Your agent writes every song as a program: the notes, the instruments, even the singing voice. You listen and mark what to change, and the agent rewrites the code.">
+<title>Retake · Make music with your agent</title>
+<meta name="description" content="Record MIDI, chop samples and loop a groove. Mark a moment, tell your coding agent what to change and compare takes in Retake, a free, open-source music studio.">
 <meta name="theme-color" content="#ff9f43">
 <link rel="canonical" href="https://nodetool.ai/retake/">
 <meta property="og:type" content="website">
-<meta property="og:title" content="Retake: code-first music studio written in Blood">
-<meta property="og:description" content="Your agent writes every song as a program. You listen and mark what to change, and the agent rewrites the code.">
+<meta property="og:title" content="Retake · Make music with your agent">
+<meta property="og:description" content="Record MIDI, chop samples and loop a groove. Mark a moment, tell your coding agent what to change and compare takes in Retake, a free, open-source music studio.">
 <meta property="og:url" content="https://nodetool.ai/retake/">
 <meta property="og:image" content="https://nodetool.ai/retake/img/og.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -21,8 +21,8 @@
 <header class="bar">
   <a class="logo" href="#top" aria-label="Retake">re<span class="mark"><b class="badge">✓</b>take</span></a>
   <nav>
-    <a href="#code">The code</a>
-    <a href="instruments.html">Listen</a>
+    <a href="#features">Features</a>
+    <a href="instruments.html">Instruments</a>
     <a href="#hear">Before &amp; after</a>
     <a href="#install">Install</a>
     <a href="https://github.com/nodetool-ai/retake">GitHub</a>
@@ -31,121 +31,92 @@
 
 <main id="top">
 <section class="hero">
-  <h1>Code-first music studio written <span class="mark" id="heromark"><b class="badge" aria-hidden="true">✓</b>in&nbsp;Blood.</span></h1>
-  <div class="pitch">
-    <div class="get" data-copybox>
-      <div class="ways" role="group" aria-label="How to install">
-        <button type="button" aria-pressed="true" data-way="shell">Terminal</button>
-        <button type="button" aria-pressed="false" data-way="agent">Tell your agent</button>
-        <button type="button" aria-pressed="false" data-way="power">PowerShell</button>
-      </div>
-      <div class="line"><code>curl -fsSL <span class="nb">https://nodetool-ai.github.io/retake/install.sh</span> | sh</code><button type="button" class="copy">Copy</button></div>
-      <p class="fine">For macOS and Linux. Windows is experimental. After the install, say “open Retake” to your agent.</p>
+  <div class="intro-copy">
+    <h1>Make music<br>with your<br><span class="mark" id="heromark"><b class="badge" aria-hidden="true">✓</b>agent.</span></h1>
+    <p>Retake is a free, open-source music studio. Record a part, loop it and tell your coding agent what you’d like to hear next.</p>
+    <div class="actions">
+      <a class="primary" href="#install">Get Retake ↓</a>
+      <a href="#hear">Hear before &amp; after</a>
     </div>
-    <p>Your agent writes every song as a program. The notes, the instruments, even the singing voice: all code, no samples. You listen and mark what to change. The agent rewrites the code, and the new take plays while the song runs.</p>
   </div>
-  <div class="film" id="film">
-    <a href="video/launch.mp4" aria-label="Play the launch video, 35 seconds, with sound and fast cuts">
-      <picture>
-        <source media="(max-width: 860px)" srcset="img/launch-square.jpg" width="960" height="960">
-        <img src="img/launch.jpg" width="1600" height="900" alt="First picture of the video: “this song compiles.” above four lines of song code.">
-      </picture>
-      <span class="watch"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.500v15l12.500-7.500z"/></svg>Play with sound <small>0:35</small></span>
-    </a>
+  <div id="player" aria-label="Interactive mix of How Low" role="group">
+    <div class="mix-title"><b>How Low</b><span>Take 10</span></div>
+    <div class="mix-tracks">
+      <div class="beats" aria-hidden="true"><span>5</span><span>6</span><span>7</span><span>8</span></div>
+      <button type="button" class="stem" data-part="voice" aria-pressed="true">
+        <span>Voice</span><i aria-hidden="true"></i>
+      </button>
+      <button type="button" class="stem" data-part="bass" aria-pressed="true">
+        <span>Bass</span><i aria-hidden="true"></i>
+      </button>
+      <button type="button" class="stem" data-part="kick" aria-pressed="true">
+        <span>Kick</span><i aria-hidden="true"></i>
+      </button>
+      <div class="needle" aria-hidden="true"></div>
+    </div>
+    <div class="mix-controls">
+      <button type="button" class="play" id="mixplay" aria-label="Play How Low"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="p" d="M7 4.5v15L20 12z"/><path class="s" d="M6 5h4.4v14H6zM13.6 5H18v14h-4.4z"/></svg></button>
+      <div><b id="mixlabel">Play loop</b><small>Tap a track to mute it</small></div>
+      <span>140 BPM</span>
+    </div>
+    <p class="status" id="mixstatus" role="status"></p>
   </div>
 </section>
 
-<section class="code" id="code">
-  <div class="story">
-    <h2>This text is the bass.</h2>
-    <p>A normal DAW keeps recordings and plugins. Retake keeps source files, and the sound is what they compute. So an agent can read a song, change one line and build it again.</p>
+<section id="features">
+  <h2>Inside the studio</h2>
+  <div class="tour">
+    <details name="tour" open>
+      <summary>Sample a sound</summary>
+      <p>Load a WAV into the sampler. Slice a vocal, reverse a hit or freeze a tiny fragment and play it across the keyboard.</p>
+      <img src="img/voice.png" width="1440" height="1320" loading="lazy" alt="A vocal track with pitched samples and controls for tone, drive and space">
+    </details>
+    <details name="tour">
+      <summary>Arrange audio</summary>
+      <p>On Mac, bring a recording onto an audio track and choose the start and end of each clip. Stretch it to the beat and change its pitch independently.</p>
+      <img src="img/bars12.png" width="1440" height="1320" loading="lazy" alt="Live drum hits arranged alongside bass, vocals and brass">
+    </details>
+    <details name="tour">
+      <summary>Loop and shuffle</summary>
+      <p>Drag across the ruler to loop a few bars. Move or resize the loop, then dial in global shuffle so the notes and audio slices swing together.</p>
+      <img src="img/loop.png" width="1440" height="1320" loading="lazy" alt="Two bars selected in orange with loop enabled and shuffle at 60 percent">
+    </details>
+    <details name="tour">
+      <summary>Record MIDI</summary>
+      <p>Capture chords, velocity, pitch bends and sustain. Use MIDI Learn to connect a knob on your controller to a control in Retake.</p>
+      <img src="img/map.png" width="1440" height="1320" loading="lazy" alt="MIDI Learn waiting for a controller to adjust the Space knob">
+    </details>
+    <details name="tour">
+      <summary>Edit the arrangement</summary>
+      <p>Add or remove tracks, drag a note to change its pitch, split a clip or extend it to repeat a pattern. Fit the whole song on screen at once.</p>
+      <img src="img/whole.png" width="1440" height="1320" loading="lazy" alt="Full arrangement of Slipstream with repeated patterns and audio clips">
+    </details>
+    <details name="tour">
+      <summary>Mix and export</summary>
+      <p>Give a vocal some plate reverb. Shape the mix with EQ and compression, then export a stereo WAV. Each take gets its own file.</p>
+      <img src="img/fx1.png" width="1440" height="1320" loading="lazy" alt="Master effects rack with EQ, compressors, limiter and plate reverb">
+    </details>
   </div>
-  <div class="player" id="player">
-    <div class="tools">
-      <button type="button" class="play" id="codeplay" aria-label="Play this code"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="p" d="M7 4.5v15L20 12z"/><path class="s" d="M6 5h4.4v14H6zM13.6 5H18v14h-4.4z"/></svg></button>
-      <div class="ways" role="group" aria-label="Track">
-        <button type="button" data-part="bass" aria-pressed="true">Bass</button>
-        <button type="button" data-part="kick" aria-pressed="false">Kick</button>
-        <button type="button" data-part="voice" aria-pressed="false">Voice</button>
-      </div>
-      <span class="hint">Real code from <em>How Low</em>, bars 5 to 8</span>
-    </div>
-    <div class="source bass" data-source="bass">
-      <figure><figcaption>The notes: <code>song.json</code></figcaption><pre class="list" tabindex="0"><code><span data-at="0.00">{"at": "1.1.1", "len": 1.8, "sound": <b>"organ"</b>, "pitch": <b>"C#2"</b>, "level": -6.9}</span><span data-at="5.16">{"at": "1.1.4", "len": 1.4, "sound": <b>"organ"</b>, "pitch": <b>"C#2"</b>, "level": -8.3}</span><span data-at="9.38">{"at": "1.2.3", "len": 1.6, "sound": <b>"organ"</b>, "pitch": <b>"C#3"</b>, "level": -8.8}</span><span data-at="15.62">{"at": "1.3.3", "len": 1.8, "sound": <b>"organ"</b>, "pitch": <b>"C#2"</b>, "level": -6.9}</span><span data-at="20.78">{"at": "1.4.2", "len": 1.2, "sound": <b>"organ"</b>, "pitch": <b>"Ab2"</b>, "level": -8.8}</span><span data-at="25.00">{"at": "2.1.1", "len": 1.8, "sound": <b>"organ"</b>, "pitch": <b>"Eb2"</b>, "level": -6.9}</span><span data-at="30.16">{"at": "2.1.4", "len": 1.4, "sound": <b>"organ"</b>, "pitch": <b>"Eb2"</b>, "level": -8.3}</span><span data-at="34.37">{"at": "2.2.3", "len": 1.6, "sound": <b>"organ"</b>, "pitch": <b>"Eb3"</b>, "level": -8.8}</span><span data-at="40.63">{"at": "2.3.3", "len": 1.8, "sound": <b>"organ"</b>, "pitch": <b>"Eb2"</b>, "level": -6.9}</span><span data-at="45.78">{"at": "2.4.2", "len": 1.2, "sound": <b>"organ"</b>, "pitch": <b>"Bb2"</b>, "level": -8.8}</span><span data-at="50.01">{"at": "3.1.1", "len": 1.8, "sound": <b>"organ"</b>, "pitch": <b>"F2"</b>, "level": -6.9}</span><span data-at="55.15">{"at": "3.1.4", "len": 1.4, "sound": <b>"organ"</b>, "pitch": <b>"F2"</b>, "level": -8.3}</span><span data-at="59.37">{"at": "3.2.3", "len": 1.6, "sound": <b>"organ"</b>, "pitch": <b>"F3"</b>, "level": -8.8}</span><span data-at="65.62">{"at": "3.3.3", "len": 1.8, "sound": <b>"organ"</b>, "pitch": <b>"F2"</b>, "level": -6.9}</span><span data-at="70.79">{"at": "3.4.2", "len": 1.2, "sound": <b>"organ"</b>, "pitch": <b>"C3"</b>, "level": -8.8}</span><span data-at="75.00">{"at": "4.1.1", "len": 1.8, "sound": <b>"organ"</b>, "pitch": <b>"C2"</b>, "level": -6.9}</span><span data-at="80.15">{"at": "4.1.4", "len": 1.4, "sound": <b>"organ"</b>, "pitch": <b>"C2"</b>, "level": -8.3}</span><span data-at="84.38">{"at": "4.2.3", "len": 1.6, "sound": <b>"organ"</b>, "pitch": <b>"C3"</b>, "level": -8.8}</span><span data-at="90.62">{"at": "4.3.3", "len": 1.8, "sound": <b>"organ"</b>, "pitch": <b>"C2"</b>, "level": -6.9}</span><span data-at="95.78">{"at": "4.4.2", "len": 1.2, "sound": <b>"organ"</b>, "pitch": <b>"G2"</b>, "level": -8.8}</span></code></pre></figure>
-      <figure><figcaption>The instrument: <code>instruments/bass.blood</code></figcaption><pre tabindex="0"><code><span class="c">/// The rubbery garage bass: an FM organ</span>
-<span class="c">/// with a soft knock at the front.</span>
-pub fn organ(t: Trigger) -&gt; Sound {
-    let dur = t.gate.to_f32()
-    let e = start(t, dur + <b>0.09</b>, BASS_GAIN)
-    let m = midi(t)
-    tone(mut e, Patch { wave: <b>0</b>, d: <b>0.25</b>, s: <b>0.7</b>,
-        a: <b>0.003</b>, r: <b>0.018</b>, g: <b>0.50</b>, draw: true }, <b>0.0</b>, m, dur, <b>1.0</b>)
-    tone(mut e, Patch { wave: <b>4</b>, ratio: <b>2.0</b>, index: <b>1.5</b>,
-        fd: <b>0.09</b>, d: <b>0.16</b>, s: <b>0.35</b>, … }, <b>0.0</b>, m + <b>12.0</b>, dur, <b>1.0</b>)
-    tone(mut e, Patch { wave: <b>4</b>, ratio: <b>3.0</b>, index: <b>1.0</b>,
-        fd: <b>0.02</b>, d: <b>0.02</b>, s: <b>0.0</b>, … }, <b>0.0</b>, m + <b>24.0</b>, <b>0.05</b>, <b>1.0</b>)
-    bands(mut e, <b>0.45</b>, false)
-    finish(move e)
-}</code></pre></figure>
-    </div>
-    <div class="source kick" data-source="kick" hidden>
-      <figure><figcaption>The notes: <code>song.json</code></figcaption><pre class="list" tabindex="0"><code><span data-at="0.00 50.01">{"at": "1.1.1", "len": 1, "sound": <b>"kick"</b>, "level": -2.1}</span><span data-at="15.62 65.62">{"at": "1.3.3", "len": 1, "sound": <b>"kick"</b>, "level": -2.5}</span><span data-at="25.00 75.00">{"at": "2.1.1", "len": 1, "sound": <b>"kick"</b>, "level": -2.1}</span><span data-at="36.40 86.41">{"at": "2.2.4", "len": 1, "sound": <b>"kick"</b>, "level": -3.0}</span><span data-at="40.63 90.62">{"at": "2.3.3", "len": 1, "sound": <b>"kick"</b>, "level": -2.5}</span></code></pre></figure>
-      <figure><figcaption>The instrument: <code>instruments/kick.blood</code></figcaption><pre tabindex="0"><code><span class="c">/// Sub thump, chest punch, beater click.</span>
-fn bigkick(mut e: Eng, t: f32, vel: f32) {
-    drum(mut e, Kick { f: <b>47.0</b>, up: <b>6.5</b>, pd: <b>0.022</b>,
-        ad: <b>0.15</b>, hold: <b>0.03</b>, drive: <b>1.5</b>, click: <b>0.55</b>,
-        g: <b>0.92</b>, len: <b>0.55</b> }, t, vel)
-    tone(mut e, Patch { wave: <b>0</b>, glide: <b>26.0</b>, gt: <b>0.014</b>,
-        d: <b>0.035</b>, s: <b>0.0</b>, a: <b>0.0004</b>, g: <b>0.30</b> }, t, <b>44.0</b>, <b>0.09</b>, vel)
-    tone(mut e, Patch { wave: <b>5</b>, ftype: <b>2</b>, cut: <b>5200.0</b>,
-        d: <b>0.006</b>, s: <b>0.0</b>, a: <b>0.0002</b>, g: <b>0.34</b> }, t, <b>60.0</b>, <b>0.03</b>, vel)
-}</code></pre></figure>
-    </div>
-    <div class="source voice" data-source="voice" hidden>
-      <figure><figcaption>The notes: <code>song.json</code></figcaption><pre class="list" tabindex="0"><code><span data-at="25.24">{"at": "2.1.1", "len": 2.2, "sound": <b>"how_clear"</b>, "pitch": <b>"Ab4"</b>, "level": -2.0, "shift": 0.16}</span><span data-at="28.70">{"at": "2.1.3", "len": 2.75, "sound": <b>"low_clear"</b>, "pitch": <b>"G4"</b>, "level": -2.0, "shift": 0.37}</span><span data-at="33.12">{"at": "2.2.2", "len": 2.1, "sound": <b>"we_clear"</b>, "pitch": <b>"Eb4"</b>, "level": -2.0, "shift": 0.2}</span><span data-at="36.25">{"at": "2.2.4", "len": 3.1, "sound": <b>"can_clear"</b>, "pitch": <b>"F4"</b>, "level": -2.0, "shift": 0.2}</span><span data-at="41.42">{"at": "2.3.4", "len": 1.99, "sound": <b>"go_clear"</b>, "pitch": <b>"Ab4"</b>, "level": -2.0, "shift": -0.49}</span><span data-at="44.55">{"at": "2.4.2", "len": 3.09, "sound": <b>"go_clear"</b>, "pitch": <b>"C5"</b>, "level": -2.0, "shift": -0.49}</span><span data-at="75.59">{"at": "4.1.1", "len": 2.33, "sound": <b>"low_chop"</b>, "pitch": <b>"C5"</b>, "level": -2.6, "shift": 0.37}</span><span data-at="78.71">{"at": "4.1.3", "len": 2.33, "sound": <b>"low_chop"</b>, "pitch": <b>"Bb4"</b>, "level": -2.6, "shift": 0.37}</span><span data-at="82.92">{"at": "4.2.2", "len": 3.33, "sound": <b>"low_chop"</b>, "pitch": <b>"G4"</b>, "level": -2.6, "shift": 0.07}</span><span data-at="89.31">{"at": "4.3.2", "len": 2.14, "sound": <b>"how_chop"</b>, "pitch": <b>"Ab4"</b>, "level": -2.6, "shift": 0.16}</span><span data-at="92.30">{"at": "4.3.4", "len": 4.33, "sound": <b>"low_chop"</b>, "pitch": <b>"F4"</b>, "level": -2.6, "shift": 0.07}</span></code></pre></figure>
-      <figure><figcaption>The instrument: <code>instruments/voice.blood</code></figcaption><pre tabindex="0"><code><span class="c">/// A chop that you can understand: hard-tuned,</span>
-<span class="c">/// with a natural mouth, less dirt</span>
-<span class="c">/// and no octave below.</span>
-pub fn clear(t: Trigger) -&gt; Sound {
-    let e = start(t, t.gate.to_f32() + <b>0.12</b>, VOICE_GAIN)
-    sing(mut e, sung(t), Take { g: <b>0.60</b>, shift: <b>1.08</b>,
-        robot: <b>1.0</b>, dirt: <b>0.35</b>, breath: <b>0.03</b>, draw: true })
-    finish(move e)
-}</code></pre></figure>
-    </div>
-  </div>
-  <p class="status" id="codestatus" role="status"></p>
 </section>
 
-<section class="rack" id="instruments">
-  <div class="story">
-    <h2>29 instruments. All&nbsp;source.</h2>
-    <p>Hear the concert grand, the brass quartet, three bowed strings and the nine engines below. Each plays a short solo.<br><a class="room-link" href="instruments.html">▶ Listen to all 29 instruments</a></p>
+<section id="instruments">
+  <h2>29 instruments.</h2>
+  <div><p>Try a concert grand, a bowed cello or a French horn. Hear each instrument on its own in the listening room.</p>
+    <a class="primary" href="instruments.html">Listen to all 29 →</a>
   </div>
-  <ul>
-    <li><h3><a href="https://github.com/nodetool-ai/retake/blob/main/instruments/moogx.blood">MOOGX D</a></h3><p>After the Minimoog Model D: three oscillators into a transistor ladder filter.</p><p class="presets"><code>lucky_man_lead</code> <code>acid_ladder</code></p></li>
-    <li><h3><a href="https://github.com/nodetool-ai/retake/blob/main/instruments/prophetx.blood">PROPHET-X 5</a></h3><p>After the Prophet-5: hard sync, poly-mod and both filter revisions.</p><p class="presets"><code>prophet_brass_78</code> <code>sync_lead</code></p></li>
-    <li><h3><a href="https://github.com/nodetool-ai/retake/blob/main/instruments/junox.blood">JUNO-X 60</a></h3><p>After the Juno-60: one oscillator per voice and the wide stereo chorus.</p><p class="presets"><code>warm_strings</code> <code>synthwave_pluck</code></p></li>
-    <li><h3><a href="https://github.com/nodetool-ai/retake/blob/main/instruments/dxxx.blood">DXXX</a></h3><p>After the DX7: six FM operators and all 32 algorithms.</p><p class="presets"><code>epiano1</code> <code>tubular_bells</code></p></li>
-    <li><h3><a href="https://github.com/nodetool-ai/retake/blob/main/instruments/hammondx.blood">HammondX B-3</a></h3><p>After the Hammond B-3: 91 tonewheels, nine drawbars and a rotary speaker.</p><p class="presets"><code>gospel_shout</code> <code>green_onions</code></p></li>
-    <li><h3><a href="https://github.com/nodetool-ai/retake/blob/main/instruments/fablesynth.blood">FableSynth WT-1</a></h3><p>Two morphing wavetable oscillators with ten warp modes.</p><p class="presets"><code>reese_bass</code> <code>hyper_saw</code></p></li>
-    <li><h3><a href="https://github.com/nodetool-ai/retake/blob/main/instruments/choirx.blood">CHOIRX</a></h3><p>A solo singer or a full choir, from a model of the throat and mouth.</p><p class="presets"><code>cathedral_satb_aah</code> <code>gregorian_basses</code></p></li>
-    <li><h3><a href="https://github.com/nodetool-ai/retake/blob/main/instruments/grainy.blood">STRATA</a></h3><p>Clouds of tiny grains, cut from textures that the code computes.</p><p class="presets"><code>nordic_horizon</code> <code>felt_nocturne</code></p></li>
-    <li><h3><a href="https://github.com/nodetool-ai/retake/blob/main/instruments/drumx.blood">DRUMX</a></h3><p>Kick, snare, clap, toms, hats and cymbals, modeled as skins and metal plates.</p><p class="presets"><code>kick_punchy_808</code> <code>snare_maple</code></p></li>
-  </ul>
 </section>
 
 <section class="hear" id="hear">
   <div class="story">
-    <h2>Point at what <span class="mark on-dark"><b class="badge" aria-hidden="true">✓</b>bothers&nbsp;you.</span></h2>
-    <p>You never have to touch the code. This is one real mark from <em>How Low</em>, from the complaint to the new take.</p>
+    <h2>Hear the <span class="mark on-dark"><b class="badge" aria-hidden="true">✓</b>difference.</span></h2>
+    <p>In <em>How Low</em>, the words got lost in the vocal chops. We marked the line and asked our agent to make it clearer. Compare the two takes below.</p>
   </div>
   <div class="flow" id="flow">
     <ol class="steps">
-      <li><b>Mark it.</b> <span>Drag over the part.</span></li>
-      <li><b>Say it.</b> <span>Use your own words.</span></li>
-      <li><b>The agent edits the code.</b> <span>The song keeps playing.</span></li>
-      <li><b>The clip updates.</b> <span>You hear it at once.</span></li>
+      <li><b>Mark it.</b> <span>Select a part and press M.</span></li>
+      <li><b>Say it.</b> <span>Describe the change.</span></li>
+      <li><b>Your agent edits.</b> <span>The song keeps playing.</span></li>
+      <li><b>The clip updates.</b> <span>Keep it or go back.</span></li>
     </ol>
     <div class="daw" id="daw" aria-hidden="true">
       <div class="top"><b>How Low</b><span id="take">Take 10</span><span class="export">Export</span></div>
@@ -162,11 +133,11 @@ pub fn clear(t: Trigger) -&gt; Sound {
         <div class="ask" id="ask"><span>Voice, bar 6</span><p id="said"></p><span><kbd id="enter">Enter</kbd> sends</span></div>
       </div>
       <div class="side">
-        <div class="tabs"><b>Marks</b><span>Rules</span><span>Code</span></div>
+        <div class="tabs"><b>Marks</b><span>Rules</span><span>Takes</span></div>
         <div class="card" id="card">
           <strong>this is not intelligible</strong><span>Bar 6, voice</span>
           <p><b class="badge" id="cardbadge">✓</b><span id="doing">Take 10 is ready</span></p>
-<pre class="diff"><code><del>"at": "2.1.2", "sound": "how_chop"</del><ins>"at": "2.1.1", "sound": "how_clear"</ins><del>"at": "2.3.1", "sound": "can_chop"</del><ins>"at": "2.2.4", "sound": "can_clear"</ins><ins>/// A chop that you can understand</ins><ins>pub fn clear(t: Trigger) -> Sound</ins></code></pre>
+          <div class="diff"><del>Take 9 · Chopped vocal</del><ins>Take 10 · Clear vocal</ins></div>
         </div>
       </div>
       <div class="transport"><svg viewBox="0 0 24 24"><path d="M7 4.5v15L20 12z"/></svg><span class="lcd"><b id="clock">5.1</b>140 BPM</span><span class="hold">Hold to mark</span></div>
@@ -181,46 +152,34 @@ pub fn clear(t: Trigger) -&gt; Sound {
   <p class="status" id="status" role="status"></p>
 </section>
 
-<section class="deaf">
-  <p>Your agent can’t&nbsp;hear.<br>That’s <span class="mark on-dark"><b class="badge">✓</b>your job.</span></p>
-</section>
-
-<section class="yours">
-  <h2>Your hands stay on it.</h2>
-  <ul>
-    <li class="voice"><b>A fader you set stays set.</b> The agent can suggest another value. It cannot move yours.</li>
-    <li class="chords"><b>Move a note and it locks.</b> The agent works around it until you unlock it.</li>
-    <li class="bass"><b>You say how far a change goes.</b> Only here, this sound everywhere, or the whole song.</li>
-    <li class="snare"><b>Nothing else moves.</b> Every new take is compared with the last one, track by track. A change outside your mark fails.</li>
-    <li class="kick"><b>One key takes it back.</b> Every take is kept, so you can always return.</li>
-  </ul>
-</section>
-
 <section class="install" id="install">
-  <h2>Get it in one&nbsp;line.</h2>
-  <div class="both">
-    <div>
-      <h3>Tell your agent</h3>
-      <div class="line"><code>Install Retake from <span class="nb">https://github.com/nodetool-ai/retake</span> and open it.</code><button type="button" class="copy">Copy</button></div>
+  <h2>Get Retake.</h2>
+  <p>Paste this into your coding agent to get started on macOS, Linux or Windows (experimental).</p>
+  <div class="line"><code>Install Retake from https://github.com/nodetool-ai/retake and open it.</code><button type="button" class="copy">Copy</button></div>
+  <details id="code">
+    <summary>Terminal setup and system requirements</summary>
+    <div class="both">
+      <div>
+        <h3>macOS and Linux</h3>
+        <div class="line"><code>curl -fsSL https://nodetool-ai.github.io/retake/install.sh | sh</code><button type="button" class="copy">Copy</button></div>
+      </div>
+      <div>
+        <h3>Windows PowerShell</h3>
+        <div class="line"><code>irm https://nodetool-ai.github.io/retake/install.ps1 | iex</code><button type="button" class="copy">Copy</button></div>
+      </div>
     </div>
-    <div>
-      <h3>Or use the terminal on macOS and Linux</h3>
-      <div class="line"><code>curl -fsSL <span class="nb">https://nodetool-ai.github.io/retake/install.sh</span> | sh</code><button type="button" class="copy">Copy</button></div>
-      <h3 class="next">Or PowerShell on Windows</h3>
-      <div class="line"><code>irm <span class="nb">https://nodetool-ai.github.io/retake/install.ps1</span> | iex</code><button type="button" class="copy">Copy</button></div>
-      <p>Then start a new session with your agent and say “open Retake”.</p>
-    </div>
-  </div>
   <dl>
     <div><dt>You need</dt><dd>macOS 15 on Apple silicon with the Xcode Command Line Tools, or Linux with Clang 19 and a Vulkan driver, or Windows 10 or 11 on x86-64 with Clang and the Visual Studio Build Tools. Windows also accepts a <a href="https://github.com/nodetool-ai/retake#portable-clang-on-windows">portable LLVM installation</a> in <code>%LOCALAPPDATA%\Programs\LLVM</code>. And a coding agent that can run commands. We work with Claude Code.</dd></div>
-    <div><dt>It installs</dt><dd>The source in <code>~/retake</code>, the <a href="https://blood-lang.org">Blood</a> compiler in <code>~/.blood</code>, and a skill for your agent. No account and no server of ours. Read the script: <a href="install.sh">macOS and Linux</a>, <a href="install.ps1">Windows</a>.</dd></div>
-    <div><dt>It is early</dt><dd>This is the first release, and Windows support is experimental. You start with the song <em>How Low</em> and make it yours. Tell us <a href="https://github.com/nodetool-ai/retake/issues">what bothers you</a>.</dd></div>
+    <div><dt>It installs</dt><dd>The source in <code>~/retake</code>, the <a href="https://blood-lang.org">Blood</a> compiler in <code>~/.blood</code>, and a skill for your agent. No account and no server of ours. Read the installer for <a href="install.sh">macOS and Linux</a>, <a href="install.ps1">Windows</a>.</dd></div>
+    <div><dt>It is early</dt><dd>Windows support is experimental. You start with the song <em>How Low</em> and make it yours. Tell us <a href="https://github.com/nodetool-ai/retake/issues">what bothers you</a>.</dd></div>
   </dl>
+  </details>
 </section>
 </main>
 
 <footer>
   <a class="logo" href="#top" aria-label="Retake, back to the top">re<span class="mark"><b class="badge">✓</b>take</span></a>
+  <a id="film" href="video/launch.mp4">Watch the launch film (35s)</a>
   <p>Made by <a href="https://nodetool.ai">NodeTool</a>. Written in <a href="https://blood-lang.org">Blood</a>.</p>
 </footer>
 <script src="main.js" defer></script>
