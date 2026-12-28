@@ -116,7 +116,9 @@ class Copy:
             else:
                 shutil.copy2(src, dst)
         self.song = os.path.join(self.root, "songs/how-low")
-        self.env = dict(os.environ, RETAKE_HOME=os.path.join(base, name + "-home"))
+        # Keep the compiler's scratch files and cache private to this copy.
+        self.env = dict(os.environ, RETAKE_HOME=os.path.join(base, name + "-home"),
+                        XDG_CACHE_HOME=os.path.join(self.root, ".cache"))
         # The test song is not the bundled one, so it needs trust.
         write(os.path.join(self.env["RETAKE_HOME"], "trusted"), self.song + "\n")
         self.times = {}
@@ -816,7 +818,9 @@ def main():
             finally:
                 shutil.rmtree(c.root, ignore_errors=True)  # a render is large
 
-        with concurrent.futures.ThreadPoolExecutor(min(len(names), 2 * (os.cpu_count() or 2))) as pool:
+        # Each scenario starts its own parallel release builds. Bound the number
+        # in flight so the compiler has room to finish on small CI runners.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             for name, error, took, times in pool.map(run, names):
                 print(f"{'FAIL' if error else 'ok  '}  {name}  {took:.1f} s")
                 if name == "flow":
