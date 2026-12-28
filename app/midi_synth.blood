@@ -12,7 +12,7 @@ priv const LOOP_XFADE: f64 = 4800.0
 priv const LOOP_SPAN: f64 = 48000.0
 /// Preallocated retirement ring capacity (two full 128-key banks).
 priv const RETIRE_CAP: u64 = 256
-/// Maximum retired buffers forwarded per 1.33 ms producer block so bank resets never stall RT audio.
+/// Maximum retired buffers forwarded per producer block so bank resets never stall RT audio.
 priv const RETIRE_DRAIN_PER_BLOCK: u64 = 8
 
 @derive(Copy)

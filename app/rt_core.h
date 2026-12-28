@@ -77,8 +77,8 @@ static void device_close(rt_audio *a); // also without an open device
 
 // ---- the callback path ----
 
-// Device buffers may be larger than requested. Keep two callbacks and two
-// mixer blocks in reserve when a backend needs more space than configured.
+// Device buffers may be larger than requested. Keep two callbacks and another
+// 128 frames in reserve when a backend needs more space than configured.
 static void need_queue(rt_audio *a, uint64_t request) {
     uint64_t need = request * 2 + 128;
     if (need > RT_CAP / 2) need = RT_CAP / 2;

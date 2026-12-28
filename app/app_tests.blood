@@ -1887,3 +1887,14 @@ test "reopening returns from an older take without losing a mark draft or playba
     assert s.playing && s.pos == 1.5 && s.span.dur == 4.0
     assert s.field is .Some(field) && field.words == "Keep the intro"
 }
+
+test "producer follows negotiated periods at the mixer rate" {
+    for n in [32u64, 64u64, 128u64, 256u64, 480u64, 512u64, 1024u64, 4096u64] {
+        assert producer_frames(n, 48000) == n
+    }
+    assert producer_frames(512, 96000) == 256
+    assert producer_frames(128, 44100) == 139
+    assert producer_frames(0, 0) == 64
+    assert producer_frames(256, 0) == 256
+    assert producer_frames(8192, 48000) == retake.mixer.MAX_BLOCK_FRAMES
+}

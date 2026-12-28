@@ -289,9 +289,9 @@ test "A/B swaps at the same position within 20 ms, without a gap" {
 
 test "any block size gives the same samples" {
     let settings: [(Control, f32)] = [(.Tone, 3.0), (.LowCut, 80.0), (.Drive, 40.0), (.Punch, 50.0), (.Space, -10.0), (.Echo, -8.0), (.Level, 6.0)]
-    let sizes: [u64; 4] = [1, 37, 256, 5000]
+    let sizes: [u64; 9] = [1, 37, 64, 128, 256, 512, 1024, MAX_BLOCK_FRAMES, 5000]
     let first: Vec<f32> = []
-    for k in 0..4u64 {
+    for k in 0..sizes.len() {
         let c = Controls.new()
         c.apply(state_with(settings, true), lane_ids().view_of())
         let set = LaneSet { frames: 10000, lanes: [noise(10000, 0.5, 4)], kicks: [100, 6000], trim_db: 0.0 }
@@ -614,8 +614,8 @@ test "process_with_live renders live audio when live_lane >= lanes and zeroes sh
     // Check directly that slot 2 key buffer is cleared on the very next chunk.
     let buf2: Vec<f32> = Vec.filled(8192 * 2, 0.0f32)
     process(mut m2, c2, mut buf2.items.slice_mut(0, buf2.len()))
-    let key_base = 2 * CHUNK * 2
-    for i in 0..CHUNK * 2 { assert m2.keys[key_base + i] == 0.0 }
+    let key_base = 2 * MAX_BLOCK_FRAMES * 2
+    for i in 0..MAX_BLOCK_FRAMES * 2 { assert m2.keys[key_base + i] == 0.0 }
     let recovered_pk: f32 = 0.0
     for i in 6144..8192u64 { recovered_pk = std.f32.max(recovered_pk, buf2[i * 2].abs()) }
     assert recovered_pk > 0.15

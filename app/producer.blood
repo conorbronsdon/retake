@@ -1,10 +1,23 @@
 /// The audio producer: one task that owns the mixer and live MIDI playback, polls hardware
-/// MIDI directly every 64 frames (1.33 ms), routes live notes through the armed track's effects,
+/// MIDI directly once per device period, routes live notes through the armed track's effects,
 /// and publishes a monotonic clock anchor for exact MIDI recording timestamps.
 namespace retake.app
 
-/// Frames rendered per write (1.33 ms at 48 kHz).
-pub const BLOCK: u64 = 64
+/// Convert the negotiated hardware period to frames on the mixer clock.
+fn producer_frames(frames: u64, rate: u64) -> u64 {
+    if frames == 0 { return DEVICE.to_u64() }
+    let hz = if rate == 0 { 48000u64 } else { rate }
+    let n = (frames * 48000 + hz / 2) / hz
+    std.num.min(retake.mixer.MAX_BLOCK_FRAMES, std.num.max(1u64, n))
+}
+
+fn configure_period(o: retake.audio.Output) -> u64 needs { retake.audio.Device } {
+    let st = o.stats()
+    let n = producer_frames(st.device_frames, st.device_rate)
+    let _ = retake.audio.realtime_thread(n.to_u32())
+    n
+}
+
 /// Frames queued ahead of the device, and the device buffer asked for.
 pub const TARGET: u32 = 192
 pub const DEVICE: u32 = 64
@@ -131,7 +144,7 @@ pub fn midi_song_seconds(
     std.f64.max(s, 0.0).to_f32()
 }
 
-/// Runs until `stop`. Polls MIDI directly every 1.33 ms and routes live sound into the armed lane.
+/// Runs until `stop`. Polls MIDI once per block and routes live sound into the armed lane.
 pub fn produce(o: retake.audio.Output, controls: retake.mixer.Controls, link: Link,
     sets: std.sync.Channel<SetMsg>, retired: std.sync.Channel<retake.mixer.LaneSet>,
     midi_live: std.sync.Channel<LiveMidi>, reconfig: std.sync.Channel<AudioReconfig>,
@@ -142,15 +155,17 @@ pub fn produce(o: retake.audio.Output, controls: retake.mixer.Controls, link: Li
     let mixer = retake.mixer.Mixer.new(retake.mixer.LaneSet.empty())
     let synth = MonitorSynth.new()
     let cc_filter = CcFilter {}
-    let block: Vec<f32> = Vec.filled(BLOCK * 2, 0.0f32)
-    let live_buf: Vec<f32> = Vec.filled(BLOCK * 2, 0.0f32)
+    let block: Vec<f32> = Vec.filled(retake.mixer.MAX_BLOCK_FRAMES * 2, 0.0f32)
+    let live_buf: Vec<f32> = Vec.filled(retake.mixer.MAX_BLOCK_FRAMES * 2, 0.0f32)
     let midi_msgs: Vec<u32> = Vec.filled(64u64, 0u32)
     let midi_times: Vec<u64> = Vec.filled(64u64, 0u64)
-    let _ = retake.audio.realtime_thread(64u32)
-    // Prime the negotiated queue before the first callback. A shared device
-    // can ask for more than two mixer blocks in a single request.
-    while o.wait(64u32, 0u32) >= BLOCK {
-        if o.write(block.view_of()) != BLOCK { break }
+    let frames = configure_period(o)
+    // The queue target can include a fraction of a period.
+    let remaining = o.wait(1u32, 0u32)
+    while remaining > 0 {
+        let n = std.num.min(frames, remaining)
+        if o.write(block.view_of()[0..n * 2]) != n { break }
+        remaining -= n
     }
     try { o.start()? } catch { retake.audio.DeviceError { .. } => link.lost.store(true, std.sync.Ordering.Release) }
     while !link.stop.load(std.sync.Ordering.Acquire) {
@@ -165,6 +180,7 @@ pub fn produce(o: retake.audio.Output, controls: retake.mixer.Controls, link: Li
         if latest_cfg is .Some(cfg) {
             try {
                 o.configure(cfg.device, cfg.device_frames, cfg.target_frames)?
+                frames = configure_period(o)
                 link.lost.store(false, std.sync.Ordering.Release)
             } catch { retake.audio.DeviceError { .. } => link.lost.store(true, std.sync.Ordering.Release) }
             let gen = link.reconfigured.load(std.sync.Ordering.Acquire)
@@ -181,6 +197,7 @@ pub fn produce(o: retake.audio.Output, controls: retake.mixer.Controls, link: Li
             }
             try {
                 o.reopen()?
+                frames = configure_period(o)
                 link.lost.store(false, std.sync.Ordering.Release)
             } catch { retake.audio.DeviceError { .. } => {} }
             link.reopen.store(false, std.sync.Ordering.Release)
@@ -191,6 +208,7 @@ pub fn produce(o: retake.audio.Output, controls: retake.mixer.Controls, link: Li
             link.lost.store(true, std.sync.Ordering.Release)
             continue
         }
+        if o.wait(frames.to_u32(), 100000u32) < frames { continue }
         // Poll UI control commands (e.g. Panic), CC filter updates, and hardware MIDI directly on the audio thread!
         let ch_filter = link.midi_channel.load(std.sync.Ordering.Acquire)
         while cc_filters.try_recv() is .Ok(cf) {
@@ -221,7 +239,6 @@ pub fn produce(o: retake.audio.Output, controls: retake.mixer.Controls, link: Li
             }
         }
 
-        if o.wait(64u32, 100000u32) < 64 { continue }
         let pos = controls.position()
         let now = retake.audio.clock_now_ns()
         let st = o.stats()
@@ -230,19 +247,19 @@ pub fn produce(o: retake.audio.Output, controls: retake.mixer.Controls, link: Li
         link.output_delay_ns.store(st.output_delay_ns, std.sync.Ordering.Relaxed)
 
         // Render live prepared/fallback notes and inject them into the armed lane before its effects.
-        let live_lane: Option<u64> = if armed != NO_ARMED && synth.play_block(mut live_buf.items.slice_mut(0, BLOCK * 2)) {
+        let live_lane: Option<u64> = if armed != NO_ARMED && synth.play_block(mut live_buf.items.slice_mut(0, frames * 2)) {
             .Some(armed)
         } else {
             .None
         }
-        retake.mixer.process_with_live(mut mixer, controls, live_lane, live_buf.view_of(), mut block.items.slice_mut(0, BLOCK * 2))
+        retake.mixer.process_with_live(mut mixer, controls, live_lane, live_buf.view_of(), mut block.items.slice_mut(0, frames * 2))
 
         // Recording metronome click goes after master effects so track drive/EQ never colors it.
         let click_on = controls.is_playing() && link.click.load(std.sync.Ordering.Acquire)
         let tempo = link.tempo_x100.load(std.sync.Ordering.Acquire).to_f64() / 100.0
         let bpb = link.bpb.load(std.sync.Ordering.Acquire)
-        synth.mix_click(mut block.items.slice_mut(0, BLOCK * 2), click_on, pos, tempo, bpb)
-        let _ = o.write(block.view_of())
+        synth.mix_click(mut block.items.slice_mut(0, frames * 2), click_on, pos, tempo, bpb)
+        let _ = o.write(block.view_of()[0..frames * 2])
     }
     if synth.concert is .Some(player) { retake.physical.Model.close(player) }
     let _ = synth.drain_retired(prep_retired, 256u64)

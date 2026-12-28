@@ -18,7 +18,10 @@ pub fn LaneSet.empty() -> LaneSet { LaneSet { frames: 0, lanes: [], kicks: [], t
 pub const CROSSFADE_FRAMES: u64 = 480
 /// Fade of play and pause (5 ms).
 const PLAY_FADE: u64 = 240
-const CHUNK: u64 = 64
+/// Scratch capacity, matching RT_MAX_SLICE. Shorter calls use only their active frames.
+pub const MAX_BLOCK_FRAMES: u64 = 4096
+/// Preserve the existing loop overshoot tolerance independently of buffer size.
+const LOOP_GRACE: u64 = 64
 const MASTER_AT: u64 = MAX_LANES * LANE_CONTROL_COUNT
 const PARAMS: u64 = MASTER_AT + CONTROL_COUNT - LANE_CONTROL_COUNT
 
@@ -236,7 +239,7 @@ pub fn Mixer.new(move lanes: LaneSet) -> Mixer {
         set_a: lanes,
         set_b: LaneSet.empty(),
         strips,
-        keys: Vec.filled((MAX_LANES + 1) * CHUNK * 2, 0.0f32),
+        keys: Vec.filled((MAX_LANES + 1) * MAX_BLOCK_FRAMES * 2, 0.0f32),
         plate: PlateTank.new(),
         pos: 0,
         old_pos: 0,
@@ -260,16 +263,16 @@ pub fn Mixer.new(move lanes: LaneSet) -> Mixer {
         room: Ramp.at(1.8),
         frame: 0,
         primed: false,
-        cur: Vec.filled(CHUNK, 0u64),
-        old: Vec.filled(CHUNK, 0u64),
-        cur_slot: Vec.filled(CHUNK, 0u32),
-        old_slot_buf: Vec.filled(CHUNK, 0u32),
-        mix_old: Vec.filled(CHUNK, 0.0f32),
-        amp: Vec.filled(CHUNK, 0.0f32),
-        duck: Vec.filled(CHUNK, 0.0f32),
-        dry: Vec.filled(CHUNK * 2, 0.0f32),
-        to_space: Vec.filled(CHUNK * 2, 0.0f32),
-        to_echo: Vec.filled(CHUNK * 2, 0.0f32),
+        cur: Vec.filled(MAX_BLOCK_FRAMES, 0u64),
+        old: Vec.filled(MAX_BLOCK_FRAMES, 0u64),
+        cur_slot: Vec.filled(MAX_BLOCK_FRAMES, 0u32),
+        old_slot_buf: Vec.filled(MAX_BLOCK_FRAMES, 0u32),
+        mix_old: Vec.filled(MAX_BLOCK_FRAMES, 0.0f32),
+        amp: Vec.filled(MAX_BLOCK_FRAMES, 0.0f32),
+        duck: Vec.filled(MAX_BLOCK_FRAMES, 0.0f32),
+        dry: Vec.filled(MAX_BLOCK_FRAMES * 2, 0.0f32),
+        to_space: Vec.filled(MAX_BLOCK_FRAMES * 2, 0.0f32),
+        to_echo: Vec.filled(MAX_BLOCK_FRAMES * 2, 0.0f32),
     }
 }
 
@@ -406,7 +409,7 @@ fn plan_sets(mut m: Mixer, c: Controls, set_a: LaneSet, frames_a: u64, set_b: La
                 m.old_slot = m.slot
                 m.slot = want
                 if running { m.fade = CROSSFADE_FRAMES }
-            } else if looping && running && m.pos >= loop_end && m.pos < loop_end + CROSSFADE_FRAMES + CHUNK {
+            } else if looping && running && m.pos >= loop_end && m.pos < loop_end + CROSSFADE_FRAMES + LOOP_GRACE {
                 m.old_pos = m.pos
                 m.old_slot = m.slot
                 m.pos = loop_start
@@ -439,7 +442,7 @@ fn plan_sets(mut m: Mixer, c: Controls, set_a: LaneSet, frames_a: u64, set_b: La
             if m.pos < end { m.pos = m.pos + 1 }
             m.kick_next_pos = m.pos
             m.old_pos = m.old_pos + 1
-            if m.pos >= end && (!looping || loop_end > end || m.pos >= loop_end + CROSSFADE_FRAMES + CHUNK) && m.play.target > 0.0 {
+            if m.pos >= end && (!looping || loop_end > end || m.pos >= loop_end + CROSSFADE_FRAMES + LOOP_GRACE) && m.play.target > 0.0 {
                 // End of the song (or past/unreachable loop end).
                 c.pause()
                 m.play.aim(0.0, PLAY_FADE)
@@ -481,7 +484,7 @@ fn capture(data_a: [f32], data_b: [f32], trim_a: f32, trim_b: f32,
 fn run_strip(mut s: Strip, keys: [f32], lane: u64, duck: [f32], frame: u64, n: u64,
     mut dry: [f32], mut space: [f32], mut echo: [f32],
 ) {
-    let source = (lane + 1) * CHUNK * 2
+    let source = (lane + 1) * MAX_BLOCK_FRAMES * 2
     for i in 0..n {
         let l = keys[source + i * 2]
         let r = keys[source + i * 2 + 1]
@@ -506,8 +509,8 @@ fn run_strip(mut s: Strip, keys: [f32], lane: u64, duck: [f32], frame: u64, n: u
         l = s.drive_l.step(l, d)
         r = s.drive_r.step(r, d)
         s.fx.comp.prepare_key()
-        let key = s.fx.comp.key * CHUNK * 2
-        let okey = s.fx.comp.old_key * CHUNK * 2
+        let key = s.fx.comp.key * MAX_BLOCK_FRAMES * 2
+        let okey = s.fx.comp.old_key * MAX_BLOCK_FRAMES * 2
         let (fl, fr) = s.fx.step(l, r, keys[key + i * 2], keys[key + i * 2 + 1], keys[okey + i * 2], keys[okey + i * 2 + 1])
         l = fl
         r = fr
@@ -546,18 +549,18 @@ fn run_chunk_sets(mut m: Mixer, c: Controls, set_a: LaneSet, frames_a: u64, set_
     let lanes = std.num.min(MAX_LANES, std.num.max(set_a.lanes.len(), set_b.lanes.len()))
     if lanes < m.last_lanes {
         for lane in lanes..m.last_lanes {
-            let base = (lane + 1) * CHUNK * 2
-            for i in 0..CHUNK * 2 { m.keys[base + i] = 0.0 }
+            let base = (lane + 1) * MAX_BLOCK_FRAMES * 2
+            for i in 0..MAX_BLOCK_FRAMES * 2 { m.keys[base + i] = 0.0 }
         }
     }
     if m.last_live_lane < MAX_LANES && m.last_live_lane >= lanes && live_lane != .Some(m.last_live_lane) {
-        let base = (m.last_live_lane + 1) * CHUNK * 2
-        for i in 0..CHUNK * 2 { m.keys[base + i] = 0.0 }
+        let base = (m.last_live_lane + 1) * MAX_BLOCK_FRAMES * 2
+        for i in 0..MAX_BLOCK_FRAMES * 2 { m.keys[base + i] = 0.0 }
     }
     for lane in 0..lanes {
         let data_a: [f32] = if lane < set_a.lanes.len() { set_a.lanes[lane].view_of() } else { none.view_of() }
         let data_b: [f32] = if lane < set_b.lanes.len() { set_b.lanes[lane].view_of() } else { none.view_of() }
-        let base = (lane + 1) * CHUNK * 2
+        let base = (lane + 1) * MAX_BLOCK_FRAMES * 2
         capture(data_a, data_b, trim_a, trim_b, m.cur.view_of(), m.old.view_of(),
             m.cur_slot.view_of(), m.old_slot_buf.view_of(), m.mix_old.view_of(),
             m.amp.view_of(), n, mut m.keys.items.slice_mut(base, base + n * 2))
@@ -567,7 +570,7 @@ fn run_chunk_sets(mut m: Mixer, c: Controls, set_a: LaneSet, frames_a: u64, set_
     }
     let extra_live: Option<u64> = if live_lane is .Some(ll) {
         if ll >= lanes && ll < MAX_LANES {
-            let base = (ll + 1) * CHUNK * 2
+            let base = (ll + 1) * MAX_BLOCK_FRAMES * 2
             if live.len() >= n * 2 {
                 for i in 0..n * 2 { m.keys[base + i] = live[i] }
             } else {
@@ -616,8 +619,8 @@ fn run_chunk_sets(mut m: Mixer, c: Controls, set_a: LaneSet, frames_a: u64, set_
         let l = (m.dry[i * 2] + vl + el) * gain
         let r = (m.dry[i * 2 + 1] + vr + er) * gain
         m.fx.comp.prepare_key()
-        let key = m.fx.comp.key * CHUNK * 2 + i * 2
-        let okey = m.fx.comp.old_key * CHUNK * 2 + i * 2
+        let key = m.fx.comp.key * MAX_BLOCK_FRAMES * 2 + i * 2
+        let okey = m.fx.comp.old_key * MAX_BLOCK_FRAMES * 2 + i * 2
         let (fl, fr) = m.fx.step(l, r, m.keys[key], m.keys[key + 1], m.keys[okey], m.keys[okey + 1])
         let (ml, mr) = m.finishing.step(fl, fr)
         let (ol, or) = m.limiter.step(ml, mr, m.ceiling.next())
@@ -653,7 +656,7 @@ pub fn process_with_live(mut m: Mixer, c: Controls, live_lane: Option<u64>, live
     let frames = out.len() / 2
     let done = 0u64
     while done < frames {
-        let n = std.num.min(CHUNK, frames - done)
+        let n = std.num.min(MAX_BLOCK_FRAMES, frames - done)
         let slice_live: [f32] = if live_lane.is_some() && live.len() >= (done + n) * 2 {
             live[done * 2..(done + n) * 2]
         } else {
@@ -683,7 +686,7 @@ fn process_borrowed_primed(mut m: Mixer, c: Controls, lanes: LaneSet, total_fram
     let frames = out.len() / 2
     let done = 0u64
     while done < frames {
-        let n = std.num.min(CHUNK, frames - done)
+        let n = std.num.min(MAX_BLOCK_FRAMES, frames - done)
         run_chunk_sets(mut m, c, lanes, total_frames, empty_set, 0, .None, empty_live, mut out[done * 2..(done + n) * 2])
         done = done + n
     }

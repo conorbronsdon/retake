@@ -14,10 +14,10 @@ pub fn render_mix(lanes: LaneSet, state: MixerState, lane_ids: [str], tempo: f32
     prime_borrowed(mut mixer, controls, total)
     let empty_set = LaneSet.empty()
     let empty_live: Vec<f32> = []
-    let scratch: Vec<f32> = Vec.filled(CHUNK * 2, 0.0f32)
+    let scratch: Vec<f32> = Vec.filled(MAX_BLOCK_FRAMES * 2, 0.0f32)
     let skip = LIMITER_LATENCY
     while skip > 0 {
-        let n = std.num.min(CHUNK, skip)
+        let n = std.num.min(MAX_BLOCK_FRAMES, skip)
         run_chunk_sets(mut mixer, controls, lanes, total, empty_set, 0, .None, empty_live.view_of(), mut scratch.items.slice_mut(0, n * 2))
         skip -= n
     }
@@ -47,11 +47,11 @@ priv fn measure_mix_stream_inner(
     let empty_live: Vec<f32> = []
     let meter = LoudnessMeter.new()
     let peaks: Vec<f32> = Vec.with_capacity(total / step + 1)
-    let buf: Vec<f32> = Vec.filled(CHUNK * 2, 0.0f32)
+    let buf: Vec<f32> = Vec.filled(MAX_BLOCK_FRAMES * 2, 0.0f32)
     let skip = LIMITER_LATENCY
     while skip > 0 {
         if check_cancel && rev.load(std.sync.Ordering.Acquire) != want_rev { return .None }
-        let n = std.num.min(CHUNK, skip)
+        let n = std.num.min(MAX_BLOCK_FRAMES, skip)
         run_chunk_sets(mut mixer, controls, lanes, total, empty_set, 0, .None, empty_live.view_of(), mut buf.items.slice_mut(0, n * 2))
         skip -= n
     }
@@ -60,7 +60,7 @@ priv fn measure_mix_stream_inner(
     let done: u64 = 0
     while done < total {
         if check_cancel && rev.load(std.sync.Ordering.Acquire) != want_rev { return .None }
-        let n = std.num.min(CHUNK, total - done)
+        let n = std.num.min(MAX_BLOCK_FRAMES, total - done)
         run_chunk_sets(mut mixer, controls, lanes, total, empty_set, 0, .None, empty_live.view_of(), mut buf.items.slice_mut(0, n * 2))
         for i in 0..n {
             let l = buf[i * 2]
