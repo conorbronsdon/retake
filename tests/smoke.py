@@ -5,6 +5,7 @@ window, and playback in real time.
     python3 tests/smoke.py OUT_FOLDER [--no-play | --play]     # default: everything
 
 The window stays in the background, and no sound is heard.
+On Linux run under xvfb-run -a with xdotool and ImageMagick installed.
 """
 import json, os, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
@@ -24,18 +25,28 @@ def check(cond, what):
     print("ok   " + what, flush=True)
 
 
-def run(command, env, seconds):
+def run(command, env, seconds, linux_shot=None):
     """Runs a program to its end. The output goes to a file: a helper process that lives longer
     than the program would keep a pipe open. A program that hangs still shows what it printed."""
     with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as log:
         p = subprocess.Popen(command, env=env, stdout=log, stderr=log)
         try:
+            if linux_shot:
+                # Blood's Linux screenshot API supports headless surfaces only.
+                # Read this process's visible window during the six-second playback.
+                window = subprocess.check_output(["xdotool", "search", "--sync", "--onlyvisible",
+                                                  "--pid", str(p.pid)], timeout=15).splitlines()[0]
+                time.sleep(5)
+                subprocess.run(["import", "-silent", "-window", window.decode(), linux_shot],
+                               timeout=15, check=True)
             p.wait(seconds)
-        except subprocess.TimeoutExpired:
-            p.kill()
-            p.wait()
+        except subprocess.TimeoutExpired as exc:
             log.seek(0)
-            sys.exit(f"FAIL no end after {seconds} s: {os.path.basename(command[0])}\n" + log.read()[-4000:])
+            sys.exit(f"FAIL {exc}\n" + log.read()[-4000:])
+        finally:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
         log.seek(0)
         return p.returncode, log.read()
 
@@ -114,12 +125,19 @@ def pictures(out, song, env):
 def play(out, song, env):
     capture = os.path.join(env["RETAKE_HOME"], "device.f32")
     shot = os.path.join(out, "playing.png")
-    code, text = run([APP, song, "--probe", "6", "--trace", "--probe-shot", shot,
-                      "--probe-capture", capture], env, 90)
+    linux = sys.platform.startswith("linux")
+    command = [APP, song, "--probe", "6", "--trace", "--probe-capture", capture]
+    if not linux:
+        command.extend(["--probe-shot", shot])
+    code, text = run(command, env, 90, linux_shot=shot if linux else None)
     print(text)
     Path(out, "playback.log").write_text(text, encoding="utf-8")
     check(code == 0 and "no sound device" not in text, "the audio probe completed with a device")
-    check("shot true " in text and os.path.getsize(shot) > 60000, "captured the playing window")
+    if linux:
+        colors = subprocess.check_output(["identify", "-format", "%k", shot], timeout=15)
+        check(int(colors) > 100, "captured the playing window")
+    else:
+        check("shot true " in text and os.path.getsize(shot) > 60000, "captured the playing window")
     audio_checks.playback(text, capture)
     print("ok   stereo callback audio, uninterrupted transport and zero underruns")
 

@@ -48,7 +48,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -yqq --no-install-recommends $(sh docs/install.sh --linux-packages) mesa-vulkan-drivers xvfb xdotool zenity dbus-daemon
+          sudo apt-get install -yqq --no-install-recommends $(sh docs/install.sh --linux-packages) mesa-vulkan-drivers xvfb xdotool imagemagick zenity dbus-daemon
           sudo sh docs/install.sh --gpu-library
 
       # The same installer that people use, on the checkout.

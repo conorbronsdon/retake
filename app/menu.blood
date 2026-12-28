@@ -36,7 +36,8 @@ fn choose_export_folder() -> ExportChoice needs { Menus, std.sys.Process } {
         for program in ["zenity", "kdialog"] {
             let cmd = std.sys.command(program)
             cmd.args = if program == "zenity" {
-                ["--file-selection", "--directory", "--title=Export Song", "--ok-label=Export"]
+                // Zenity 4 rejects --ok-label on a file chooser before showing it.
+                ["--file-selection", "--directory", "--title=Export Song"]
             } else {
                 ["--title", "Export Song", "--getexistingdirectory"]
             }

@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = ROOT / "tests" / "native"
@@ -14,22 +15,41 @@ def run(*args, **kw):
     return subprocess.run(args, cwd=ROOT, timeout=120, check=True, **kw)
 
 
-def linux_picker(work):
+def zenity(cmd, env, select):
     # This subprocess runs on its own Xvfb display. Target only the named window.
-    cmd = [ROOT / "build" / "retake-app", "--probe-picker"]
-    env = dict(os.environ, GDK_BACKEND="x11", GSETTINGS_BACKEND="memory", HOME=str(work))
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, env=env) as proc:
         try:
             window = subprocess.check_output(["xdotool", "search", "--sync", "--onlyvisible",
                                               "--name", "^Export Song$"], timeout=25).splitlines()[0]
             run("xdotool", "windowfocus", "--sync", window.decode())
-            run("xdotool", "key", "Escape")
-            result = proc.communicate(timeout=15)[0]
-            if proc.returncode or result.strip() != "cancelled":
-                raise AssertionError("desktop cancellation failed: " + result)
+            time.sleep(0.3)
+            if select:
+                # GTK resolves ~/ to the temporary Unicode path without requiring
+                # a particular keyboard layout for its accented characters.
+                run("xdotool", "key", "ctrl+l")
+                time.sleep(0.3)
+                run("xdotool", "type", "--delay", "1", "~/")
+                time.sleep(0.5)
+                run("xdotool", "key", "Return")
+            else:
+                run("xdotool", "key", "Escape")
+            result = proc.communicate(timeout=15)[0].rstrip("\n")
+            expected = env["HOME"] if select else "cancelled"
+            if proc.returncode or result != expected:
+                raise AssertionError(f"Zenity returned {result!r}, expected {expected!r}")
         finally:
             if proc.poll() is None:
                 proc.kill()
+
+
+def linux_picker(work):
+    cmd = [ROOT / "build" / "retake-app", "--probe-picker"]
+    env = dict(os.environ, GDK_BACKEND="x11", GSETTINGS_BACKEND="memory", HOME=str(work), LC_ALL="C.UTF-8")
+    # Keep GTK from autocompleting a unique child of an otherwise empty home.
+    (work / "Archive").mkdir()
+    (work / "Mix 07").mkdir()
+    zenity(cmd, env, False)
+    zenity(cmd, env, True)
     # Feed the exact selected path back through both desktop process adapters.
     for name in ("zenity", "kdialog"):
         tool = work / name
@@ -39,7 +59,7 @@ def linux_picker(work):
         if answer.stdout.rstrip("\n") != str(work):
             raise AssertionError(name + " lost the folder path")
         tool.unlink()
-    print("ok   native Zenity cancellation and both Linux folder adapters")
+    print("ok   native Zenity cancellation, selection and both Linux folder adapters")
 
 
 def main():
@@ -49,7 +69,7 @@ def main():
         return
     mac = sys.platform == "darwin"
     win = os.name == "nt"
-    cc = shutil.which("clang") or shutil.which("cc")
+    cc = shutil.which("clang") or shutil.which("clang-19") or shutil.which("cc")
     if not cc:
         raise RuntimeError("no C compiler found")
     with tempfile.TemporaryDirectory(prefix="Mélodie mixes ") as folder:
