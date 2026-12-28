@@ -31,6 +31,7 @@ priv fn note_text(n: Note) -> str {
     let parts: Vec<str> = ["\"at\": ${std.json.encode(n.at)}", "\"len\": ${num_text(n.len)}"]
     if n.sound is .Some(s) { parts.push("\"sound\": ${std.json.encode(s)}") }
     if n.pitch is .Some(p) { parts.push("\"pitch\": ${std.json.encode(p)}") }
+    if n.audio is .Some(a) { parts.push("\"audio\": ${std.json.encode(a)}") }
     if !n.velocities.is_empty() { parts.push("\"velocities\": ${std.json.encode(n.velocities)}") }
     if n.level is .Some(d) { parts.push("\"level\": ${num_text(d.db)}") }
     if n.from is .Some(f) { parts.push("\"from\": ${std.json.encode(f)}") }
@@ -97,7 +98,7 @@ priv fn remove_pattern_text(text: str, name: str) -> str fails { SongError } {
 /// True when everything outside `pat_name` and `arrangement` matches between two songs.
 fn same_song_outside_record(a: Song, b: Song, pat_name: str) -> bool {
     if a.format != b.format || a.name != b.name || a.engine_version != b.engine_version
-        || a.tempo != b.tempo || a.beats_per_bar != b.beats_per_bar
+        || a.shuffle != b.shuffle || a.tempo != b.tempo || a.beats_per_bar != b.beats_per_bar
         || !same_sections(a.sections, b.sections)
         || !same_lanes(a.lanes, b.lanes)
     { return false }

@@ -63,6 +63,16 @@ pub fn builtin_templates() -> Vec<TrackTemplate> {
             id: "drums", name: "Drums",
             sounds: ["rt_kick", "rt_snare", "rt_clap", "rt_hat", "rt_hat_open", "rt_tom", "rt_crash"],
         },
+        TrackTemplate {
+            label: "Sampler", subtitle: "Break chop, drill, bounce, stretch, Windowlicker vocal/brake/outro",
+            id: "sampler", name: "Sampler",
+            sounds: [
+                "rt_sampler_break", "rt_sampler_drill", "rt_sampler_bounce", "rt_sampler_stretch",
+                "rt_sampler_brake", "rt_sampler_glitch", "rt_sampler_comb", "rt_sampler_lofi",
+                "rt_sampler_wl_vocal", "rt_sampler_wl_drill", "rt_sampler_wl_brake",
+                "rt_sampler_wl_bubble", "rt_sampler_wl_outro",
+            ],
+        },
         physical_track("grand_piano", "Concert Grand Piano"),
         physical_track("violin", "Solo Violin"),
         physical_track("cello", "Solo Cello"),
@@ -247,6 +257,9 @@ pub fn add_track_menu(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
             }
             hline(mut v, "sep0", p)
             v.scroll("list", ui.Box { w: .Fill, h: .Fixed { pt: std.f32.min(max_h - 76.0, 400.0) }, gap: 6.0 }) { mut v =>
+                if std.os.target() is .MacOs {
+                    track_row(mut v, "audio", "Audio Track…", "Import a file, trim and pitch a clip", inner_w, p, Msg.AudioClip { lane: .None, note: .None })
+                }
                 v.text("bh", "Built-in Instruments", v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(p.muted) }))
                 let templates = builtin_templates()
                 for i in 0..templates.len() {
@@ -261,6 +274,7 @@ pub fn add_track_menu(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
                     v.text("sh", "From This Song", v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(p.muted) }))
                     for i in 0..t.lane_ids.len() {
                         if i >= t.lane_sounds.len() || t.lane_sounds[i].is_empty() { continue }
+                        if audio_lane(t, i) { continue }
                         let count = t.lane_sounds[i].len()
                         let first = t.lane_sounds[i][0]
                         let sub = if count == 1 { first.clone() } else { "${first} (+${count - 1} more)" }

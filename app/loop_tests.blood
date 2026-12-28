@@ -1,0 +1,38 @@
+namespace retake.app
+
+priv fn ruler_drag(mut s: State, from: f32, to: f32) {
+    update(mut s, .Timeline { p: .Down { x: from, y: 33.0, w: 400.0 } })
+    update(mut s, .Timeline { p: .Move { x: to, y: 33.0, w: 400.0 } })
+    update(mut s, .Timeline { p: .Up { x: to, w: 400.0 } })
+}
+
+test "loop ruler draws backwards, snaps, resizes, moves and remembers bounds" {
+    let s = loaded()
+    ruler_drag(mut s, 297.0, 103.0)
+    assert s.loop_on is .Some(a) && a.start == 1.0 && a.end == 3.0
+    assert s.pos == 1.0
+    assert s.out[0] is .Loop { start: lo, end: hi } && lo == 48000 && hi == 144000
+    ruler_drag(mut s, 100.0, 150.0)
+    ruler_drag(mut s, 300.0, 251.0)
+    assert s.loop_on is .Some(b) && b.start == 1.5 && b.end == 2.5
+    ruler_drag(mut s, 200.0, 450.0)
+    assert s.loop_on is .Some(c) && c.start == 3.0 && c.end == 4.0
+    update(mut s, .ToggleLoop)
+    assert s.loop_on.is_none()
+    update(mut s, .ToggleLoop)
+    assert s.loop_on is .Some(d) && d.start == 3.0 && d.end == 4.0
+    ruler_drag(mut s, 50.0, 50.0)
+    assert s.pos == 0.5
+    update(mut s, .TogglePlay)
+    assert s.pos == 3.0
+}
+
+test "loop ruler previews freely and cancels without changing transport" {
+    let s = loaded()
+    update(mut s, .TimelineKeys { p: .Down { x: 73.0, y: 34.0, w: 400.0 }, shift: false, cmd: true })
+    update(mut s, .Timeline { p: .Move { x: 123.0, y: 65.0, w: 400.0 } })
+    assert s.loop_drag is .Some(d) && d.preview is .Some(r) && (r.start - 0.73).abs() < 0.001
+    assert s.out.is_empty()
+    update(mut s, .Close)
+    assert s.loop_drag.is_none() && s.loop_on.is_none() && s.out.is_empty()
+}

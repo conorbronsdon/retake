@@ -10,6 +10,7 @@ pub extern service Menus {
     fn takes(current: u64, viewing: u64) = "retake_menu_takes";
     fn take(number: u64, label: [u8], ready: u64, heard: u64) = "retake_menu_take";
     /// UTF-8 byte count, zero on cancel, negative on failure.
+    fn audio_clip(input: [u8], mut out: [u8]) -> i32 = "retake_menu_audio_clip";
     fn export_folder(mut out: [u8]) -> i32 = "retake_menu_export_folder";
 }
 

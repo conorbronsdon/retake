@@ -1,0 +1,114 @@
+namespace retake.app
+
+@derive(std.Json)
+struct AudioDialog {
+    pub room: f64 = 0.0, pub beats: f64 = 0.0, pub beats_per_bar: u64,
+    pub occupied: Vec<Vec<u64>> = [], pub bar_seconds: f64,
+    pub dir: str, pub bars: u64, pub bar: u64, pub file: str,
+    pub start: f64, pub end: f64, pub pitch: i64,
+}
+
+@derive(std.Json)
+struct AudioChoice {
+    pub beats: f64 = 0.0,
+    pub file: str, pub start: f64, pub end: f64, pub pitch: i64, pub bar: u64,
+}
+
+fn audio_lane(t: TakeView, lane: u64) -> bool {
+    lane < t.lane_sounds.len() && t.lane_sounds[lane].contains("rt_audio")
+}
+
+fn selected_audio(s: State, t: TakeView) -> Option<u64> {
+    if picked_note(s) is .Some(p) && p.note < t.notes.len() && t.notes[p.note].value.audio.is_some() { return .Some(p.note) }
+    let .Some(sel) = s.select else { return .None }
+    let .Some(lane) = sel.lane else { return .None }
+    if !audio_lane(t, lane) { return .None }
+    let clips = selected_clips(s, t)
+    if clips.len() == 1 {
+        for i in 0..t.notes.len() {
+            if t.notes[i].pattern == clips[0].clip.pattern && t.notes[i].value.audio.is_some() { return .Some(i) }
+        }
+    }
+    .None
+}
+
+fn choose_audio_clip(mut s: State, dir: str, lane: Option<u64>, note: Option<u64>) needs { Menus } {
+    let .Some(t) = s.cur else { return }
+    let bars = song_bars(t)
+    let bar = std.f32.min(bars.to_f32(), std.f32.floor(s.pos / t.bar_s()) + 1.0).to_u64()
+    let input = AudioDialog { beats_per_bar: t.beats_per_bar, bar_seconds: 60.0 * t.beats_per_bar.to_f64() / t.tempo.to_f64(), dir: dir.clone(), bars, bar, file: "", start: 0.0, end: 0.0, pitch: 0 }
+    if note is .Some(i) {
+        if i >= t.notes.len() { return }
+        let n = value_of(s, t, i)
+        let .Some(a) = n.audio else { return }
+        input.room = (t.notes[i].total - step_of(n, t.beats_per_bar)).to_f64() / 4.0
+        input.file = a.file.clone()
+        if a.stretch == .Some(true) { input.beats = n.len / 4.0 }
+        input.start = a.start
+        input.end = a.end
+        input.pitch = (retake.song.parse_pitch(n.pitch ?? "C4") ?? 60.0).to_i64() - 60
+    } else if lane.is_none() && t.lane_ids.len() >= retake.mixer.MAX_LANES {
+        s.notice = "Track limit reached."
+        return
+    }
+    if lane is .Some(k) && k < t.clips.len() {
+        let list = shown_clips(s, t, k) ?? [view_copy(x) for x in t.clips[k]]
+        for x in list { input.occupied.push([x.bar, x.bar + x.bars]) }
+    }
+    let json = std.json.encode(input)
+    let bytes: [u8] = json
+    let buf = std.bytes.Bytes.zeroed(131072)
+    let size = Menus.audio_clip(bytes, mut buf.slice_mut(0, buf.len()))
+    if size == 0 { return }
+    if size < 0 { s.notice = "Could not import audio. Choose a readable mono or stereo file."; return }
+    try {
+        let choice = retake.song.decode_json<AudioChoice>("audio", buf.to_str_range(0, size.to_u64()) ?? "")?
+        apply_audio_clip(mut s, t, lane, note, choice)
+    } catch { e => { s.notice = e.message() } }
+}
+
+fn apply_audio_clip(mut s: State, t: TakeView, lane: Option<u64>, note: Option<u64>, c: AudioChoice) {
+    let length = if c.beats > 0.0 { c.beats * 4.0 } else {
+        (c.end - c.start) * t.tempo.to_f64() / 15.0 / std.f64.pow(2.0, c.pitch.to_f64() / 12.0)
+    }
+    let audio = retake.song.AudioSource { file: c.file.clone(), start: c.start, end: c.end, stretch: if c.beats > 0.0 { .Some(true) } else { .None } }
+    let pitch = retake.song.pitch_name(60.0 + c.pitch.to_f64(), t.flats)
+    if note is .Some(i) {
+        let before = value_of(s, t, i)
+        let after = retake.song.note_copy(before)
+        after.audio = .Some(audio)
+        after.pitch = .Some(pitch)
+        let room = t.notes[i].total - step_of(before, t.beats_per_bar)
+        after.len = std.f64.min(length, room.to_f64())
+        if !retake.song.same_note(before, after) { commit(mut s, t, i, before, after) }
+        if length > room.to_f64() { s.notice = "Audio trimmed to the pattern end." }
+        return
+    }
+    if c.bar < 1 || c.bar > song_bars(t) { s.notice = "Choose a bar in the song."; return }
+    let per_bar = (t.beats_per_bar * 4).to_f64()
+    let len = std.f64.min(length, (song_bars(t) - c.bar + 1).to_f64() * per_bar)
+    let bars = std.f64.ceil(len / per_bar).to_u64()
+    let n = retake.song.Note {
+        at: "1.1.1", len, pitch: .Some(pitch), sound: .Some("rt_audio"), audio: .Some(audio),
+        level: .None, from: .None, shift: .None, vowel: .None, hand: .Some(true),
+    }
+    let id = if lane is .Some(k) { t.lane_ids[k].clone() } else { unique_lane_id(t, "audio") }
+    let basename = c.file.split("/")[1].clone()
+    let name = next_rec_name(s, t, id, basename[0..basename.len() - 4])
+    let pattern = retake.song.Pattern { name: name.clone(), lane: id.clone(), bars, notes: [n] }
+    let place = retake.song.ClipPlace { pattern: name, bar: c.bar, skip: 0, bars }
+    if lane is .Some(k) {
+        let placed: Vec<(u64, retake.song.ClipPlace)> = [(k, place)]
+        let .Some(clips) = place_new_clips(s, t, placed) else { s.notice = "Clip does not fit."; return }
+        if !clips.removed.is_empty() { s.notice = "Choose empty bars or a new audio track."; return }
+        save_pattern(mut s, t, move pattern, move clips, placed)
+    } else {
+        let track = retake.song.Lane { id, name: unique_lane_name(t, "Audio"), sounds: ["rt_audio"] }
+        let edit = retake.song.TrackEdit { add: true, lane: track, index: t.lane_ids.len(), patterns: [pattern], clips: [place] }
+        s.seq += 1
+        s.track_pending.push(s.seq)
+        s.out.push(.Io { cmd: .Track { hand: TrackHand { seq: s.seq, restores: .None, edit: retake.song.track_edit_copy(edit) } } })
+        remember_change(mut s, .Track { seq: s.seq, edit })
+    }
+    s.notice = if len < length { "Audio trimmed to the song end." } else { "Added audio at bar ${c.bar}." }
+}

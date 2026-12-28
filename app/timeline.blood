@@ -172,7 +172,24 @@ priv fn track(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, t: TakeVie
         let below = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: head, right: 0.0, bottom: 0.0 } })
         let over_info: Option<LaneInfo> = if over is .Some(list) && lane < t.info.len() { .Some(shown_info(t.info[lane], list)) } else { .None }
         v.col("notes", ui.Box { w: .Fill, h: .Fill, style: below }) { mut v =>
-            if lane < t.info.len() && !t.info[lane].params.is_empty() {
+            if over.is_none() && lane < t.audio_peaks.len() && !t.audio_peaks[lane].is_empty() {
+                let cols = std.num.clamp((w / 1.5).to_u64(), 1, 1200)
+                let dx = w / cols.to_f32()
+                let mid = (h - head - 2.0) * 0.5
+                let color = lane_hue(p, lane)
+                let tris: Vec<ui.engine.TriInst> = Vec.with_capacity(cols * 2)
+                for j in 0..cols {
+                    let x = j.to_f32() * dx
+                    let peak = column_peak(t.audio_peaks[lane], span.time(x, w), span.dur / cols.to_f32())
+                    if peak <= 0.00001 { continue }
+                    let height = std.f32.max(0.7, std.f32.min(1.0, peak * 1.5) * (mid - 2.0))
+                    quad(mut tris, x, mid - height, mid + height, x + dx, mid - height, mid + height, color)
+                }
+                v.col("audio_wave", ui.Box.fill()) { mut v =>
+                    v.rect("sizer", ui.Box.fill())
+                    v.tris(tris.view_of())
+                }
+            } else if lane < t.info.len() && !t.info[lane].params.is_empty() {
                 let picked: Option<(f32, f32)> = if shown_select(s) is .Some((sel, _)) && !on_curve(s, sel) && (sel.lane is .None || sel.lane == .Some(lane)) {
                     .Some((sel.start, sel.end))
                 } else {
@@ -486,10 +503,15 @@ pub fn timeline_with_shown(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layou
             }
         }
         if s.holding is .Some(from) { stretch(mut v, "holding", span, w, from, s.pos, 145.0, 3.0, p.accent) }
-        // The loop is a band in the bar ruler, as the cycle of other studios.
-        if s.loop_on is .Some(l) {
-            stretch(mut v, "loop", span, w, l.start, l.end, 24.0, 24.0, ui.Color.scale_alpha(p.text, if p.dark { 0.02 } else { 0.10 }))
-            stretch(mut v, "loop2", span, w, l.start, l.end, 24.0, 3.0, p.text)
+        let cycle: Option<Select> = if s.loop_drag is .Some(d) && d.preview is .Some(r) {
+            .Some(Select { start: r.start, end: r.end, lane: .None })
+        } else { s.loop_on }
+        if cycle is .Some(l) {
+            let grip = std.f32.min((l.end - l.start) * 0.3, 5.0 * span.dur / w)
+            stretch(mut v, "loop", span, w, l.start, l.end, 24.0, 24.0, ui.Color.scale_alpha(p.accent, 0.19))
+            stretch(mut v, "loop_top", span, w, l.start, l.end, 24.0, 3.0, p.accent)
+            stretch(mut v, "loop_in", span, w, l.start, l.start + grip, 36.0, 12.0, p.accent)
+            stretch(mut v, "loop_out", span, w, l.end - grip, l.end, 36.0, 12.0, p.accent)
         }
         // The entire ruler width represents the song. Show the current viewport
         // in the gap below the section names without moving any hit targets.
@@ -518,7 +540,8 @@ pub fn timeline_with_shown(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layou
             .Down { button: _, clicks: _ } => .Send(timeline_msg(.Down { x: e.x, y: e.y, w: e.rect.w }, e.mods)),
             .Move => .Send(timeline_msg(.Move { x: e.x, y: e.y, w: e.rect.w }, e.mods)),
             .Leave => .Send(Msg.Timeline { p: .Leave }),
-            .Up { button: _ } | .Cancel => .Send(timeline_msg(.Up { x: e.x, w: e.rect.w }, e.mods)),
+            .Cancel => .Send(Msg.Timeline { p: .Cancel }),
+            .Up { button: _ } => .Send(timeline_msg(.Up { x: e.x, w: e.rect.w }, e.mods)),
             .Wheel { dx, dy, precise: _ } => {
                 if e.mods.ctrl || e.mods.opt || e.mods.cmd {
                     .Send(Msg.Zoom { factor: std.f32.exp(dy * 0.01), frac: e.x / e.rect.w })

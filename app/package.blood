@@ -13,7 +13,7 @@ Package {
         symbols: ["rt_audio_*", "rt_midi_*", "retake_bg_*", "retake_gesture_*", "retake_menu_*"]
         macos: Link {
             c_sources: ["rt_audio_mac.c", "rt_midi_mac.c", "background.m", "gestures.m", "menu.m"]
-            frameworks: ["AppKit", "AudioToolbox", "CoreAudio", "CoreFoundation", "CoreMIDI"]
+            frameworks: ["AppKit", "AVFoundation", "UniformTypeIdentifiers", "AudioToolbox", "CoreAudio", "CoreFoundation", "CoreMIDI"]
         }
         // miniaudio loads the sound system when it runs, so a build needs no sound packages.
         linux: Link {

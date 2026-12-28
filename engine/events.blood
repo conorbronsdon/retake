@@ -294,7 +294,7 @@ pub fn plan(loaded: retake.song.Loaded, infos: Vec<SoundInfo>, sources: Vec<str>
                 let .Some(nominal) = retake.song.clip_beat(clip, pattern.bars, repeat, local, bpb) else { continue }
                 let sixteenth = (nominal * 4.0 + 0.000001).floor().to_u64()
                 let shift = n.shift ?? 0.0
-                let delay = if sixteenth % 2 == 1 { pattern.swing ?? 0.0 } else { 0.0 }
+                let delay = if sixteenth % 2 == 1 { song.swing(pattern) } else { 0.0 }
                 let beat = std.f64.max(nominal + (delay + shift) / 4.0, 0.0)
                 let at = timing.format_position(retake.song.Beats { beats: nominal })
                 let id = if shift == 0.0 { "${lane.id}/${sound}@${at}" } else { "${lane.id}/${sound}@${at}+${shift}" }
@@ -333,6 +333,8 @@ pub fn plan(loaded: retake.song.Loaded, infos: Vec<SoundInfo>, sources: Vec<str>
                         sound,
                         gate,
                         hz: std.mem.take(mut pitched.0),
+                        audio: retake.song.audio_copy(n),
+                        audio_seconds: n.len / 4.0 * seconds_per_beat,
                         velocities: n.velocities.clone(),
                         from_hz,
                         gain: level.gain(),

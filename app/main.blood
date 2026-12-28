@@ -446,6 +446,10 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
         for action in forward(mut s, cmds) {
             match action {
                 .Io { cmd: _ } => {},
+                .AudioClip { lane, note } => {
+                    choose_audio_clip(mut s, o.dir, lane, note)
+                    w.invalidate()
+                },
                 .ChooseExportFolder { take } => {
                     let choice = if o.probe_ui.is_empty() { choose_export_folder() } else { script.choice(o.probe_ui) }
                     export_choice(mut s, take, move choice)

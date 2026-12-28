@@ -11,6 +11,9 @@ pub fn validate_song(s: Song) -> Vec<Problem> {
     if !(s.tempo >= 40.0 && s.tempo <= 240.0) {
         report(mut out, "tempo", "tempo must be 40 to 240 BPM, not ${s.tempo}")
     }
+    if s.shuffle is .Some(percent) && (percent < 50 || percent > 75) {
+        report(mut out, "shuffle", "shuffle must be 50 to 75 percent")
+    }
     if s.beats_per_bar < 1 || s.beats_per_bar > 12 {
         report(mut out, "beats_per_bar", "beats per bar must be 1 to 12, not ${s.beats_per_bar}")
         return out
@@ -118,6 +121,20 @@ priv fn validate_pattern(s: Song, i: u64, mut out: Vec<Problem>) {
             report(mut out, "${field}.len", "the step does not fit: it ends after the pattern's ${p.bars} bar(s)")
         }
         let sound = note_sound(s.lanes[lane], n)
+        if n.audio is .Some(a) {
+            let path = a.file.split("/")
+            if path.len() != 2 || (path[0] != "audio" && path[0] != "samples") || a.file.contains("\\") || a.file.contains(":") || !(a.file.ends_with(".wav") || a.file.ends_with(".WAV")) {
+                report(mut out, "${field}.audio.file", "use a WAV file in audio/ or samples/")
+            }
+            if !(a.start >= 0.0 && a.end > a.start) {
+                report(mut out, "${field}.audio", "expected 0 <= start < end in seconds")
+            }
+            if sound != "rt_audio" || parse_pitch(n.pitch ?? "C4").is_none() {
+                report(mut out, "${field}.audio", "use rt_audio and a single pitch")
+            }
+        } else if sound == "rt_audio" {
+            report(mut out, "${field}.audio", "missing audio file and source interval")
+        }
         if !s.lanes[lane].sounds.contains(sound) {
             report(mut out, "${field}.sound", "lane \"${p.lane}\" has no sound \"${sound}\"")
         }

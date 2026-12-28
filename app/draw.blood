@@ -333,7 +333,11 @@ priv fn mixer_row(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, lane: 
             }
         }
         v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-        arm_letter(mut v, s.armed == .Some(lane), p, Msg.Arm { lane })
+        if s.cur is .Some(view) && audio_lane(view, lane) {
+            if std.os.target() is .MacOs {
+                text_button(mut v, "clip", "+", 22.0, p.text, p, Msg.AudioClip { lane: .Some(lane), note: .None })
+            }
+        } else { arm_letter(mut v, s.armed == .Some(lane), p, Msg.Arm { lane }) }
         let m_ls: u8 = if !s.midi_learn { 0u8 } else if is_learning_target(s, lane, .Mute) { 3u8 } else if mapping_for_control(s, lane, .Mute).is_some() { 2u8 } else { 1u8 }
         let s_ls: u8 = if !s.midi_learn { 0u8 } else if is_learning_target(s, lane, .Solo) { 3u8 } else if mapping_for_control(s, lane, .Solo).is_some() { 2u8 } else { 1u8 }
         letter(mut v, "m", "M", s.mix.value(lane_id(s, lane), .Mute) >= 0.5, p, Msg.Mute { lane }, m_ls)

@@ -1,0 +1,1361 @@
+namespace retake.instruments.sampler
+
+// Pure-Blood Aphex Twin-capable sampler engine:
+// - Cubic Hermite, Linear, and Zero-Order-Hold (vintage aliasing) varispeed playback
+// - Grid & transient-onset slicing, key-to-slice breakbeat chopping, tempo sync
+// - Drill'n'bass / IDM micro-retrigger & ratchet engine (accelerating buzz rolls,
+//   bouncing-ball deceleration, per-hit pitch ramp, tracker 9xx position step,
+//   alternating reverse, stereo pan scatter)
+// - OneShot, Forward (crossfaded), PingPong, and shrinking audio-rate MicroLoop glitch
+// - Independent pitch / time-stretch & freeze via Hann-windowed overlap-add grains
+// - Tape stop / brake, pitch envelope, wow, and audio-rate sample-phase FM
+// - Ring modulation, tuned metallic comb resonator, bitcrush & sample-rate decimator,
+//   resonant multimode ZDF-SVF (LP/BP/HP/Notch), and ADAA1/HardClip/Wavefold/AsymFuzz
+
+@derive(Copy)
+pub enum LoopMode {
+    OneShot,
+    Forward,
+    PingPong,
+    MicroLoop,
+}
+
+@derive(Copy)
+pub enum InterpMode {
+    Cubic,
+    Linear,
+    ZeroHold,
+}
+
+@derive(Copy)
+pub enum DistMode {
+    Clean,
+    SoftTanh,
+    HardClip,
+    Wavefold,
+    AsymFuzz,
+}
+
+@derive(Copy)
+pub enum FilterMode {
+    Bypass,
+    LowPass,
+    BandPass,
+    HighPass,
+    Notch,
+}
+
+/// Complete patch for the Retake Sampler. Defaults produce a clean, transparent
+/// cubic-interpolated chromatic sampler; enable any module for Aphex-style mangling.
+pub struct Patch {
+    // --- Region & slicing ---
+    pub start: f64 = 0.0,
+    pub end: f64 = 1.0,
+    /// Explicit slice index (`>= 0`) within `slice_count` or explicit slice list.
+    pub slice_index: i64 = -1,
+    /// Number of equal grid slices when no explicit slice list is supplied.
+    pub slice_count: u64 = 0,
+    /// Map incoming MIDI pitch relative to `root_hz` to slice index (breakbeat chopper).
+    pub key_to_slice: bool = false,
+    /// When `> 0`, time-locks the selected region to `sync_beats * t.beat`.
+    pub sync_beats: f64 = 0.0,
+
+    // --- Pitch, varispeed & tape ---
+    pub root_hz: f64 = 261.625565,
+    pub track_pitch: bool = true,
+    pub transpose: f64 = 0.0,
+    pub detune_cents: f64 = 0.0,
+    pub glide_s: f64 = 0.05,
+    pub pitch_bend_semi: f64 = 2.0,
+    pub pitch_env_semi: f64 = 0.0,
+    pub pitch_env_time: f64 = 0.08,
+    /// 0..1: smoothly brakes playback speed down toward 0 across the note gate.
+    pub tape_stop: f64 = 0.0,
+    pub wow_depth: f64 = 0.0,
+    pub wow_rate_hz: f64 = 1.6,
+    pub reverse: bool = false,
+    pub interp: InterpMode = .Cubic,
+
+    // --- Looping & audio-rate micro-loop glitch ---
+    pub loop_mode: LoopMode = .OneShot,
+    pub loop_start: f64 = 0.0,
+    pub loop_end: f64 = 1.0,
+    pub loop_xfade_ms: f64 = 3.0,
+    /// Window length in ms for `LoopMode.MicroLoop` (down to 1.2 ms = pitched buzz).
+    pub micro_loop_ms: f64 = 18.0,
+    /// `-1..+1`: `< 0` shrinks micro-loop into rising audio-rate buzz; `> 0` expands.
+    pub micro_loop_shrink: f64 = 0.0,
+
+    // --- Drill'n'bass / IDM retrigger & ratchet engine ---
+    /// Retriggers per beat (when `retrig_sync` is true) or Hz (when false). `0` = off.
+    pub retrig_rate: f64 = 0.0,
+    pub retrig_sync: bool = true,
+    /// Per-hit speed multiplier: `> 1` accelerates into a buzz roll, `< 1` decelerates.
+    pub retrig_accel: f64 = 1.0,
+    /// Semitones added on each successive retrigger.
+    pub retrig_pitch_step: f64 = 0.0,
+    /// Normalized region offset added on each retrigger (tracker `9xx` sample-offset scrub).
+    pub retrig_pos_step: f64 = 0.0,
+    /// `-1..+1`: `> 0` fades successive bounces out; `< 0` swells into a rush.
+    pub retrig_decay: f64 = 0.0,
+    /// Duty cycle `0.08..1.0` per retrigger slice (`< 1.0` adds crisp choppy silence between hits).
+    pub retrig_gate: f64 = 1.0,
+    /// Octaves added to filter cutoff on each successive retrigger.
+    pub retrig_filter_step: f64 = 0.0,
+    pub retrig_reverse_alt: bool = false,
+    pub retrig_pan_jitter: f64 = 0.0,
+
+    // --- Independent time-stretch & granular freeze ---
+    /// When `> 0`, enables Hann-windowed overlap-add granular time-stretch (`0.25` = 4x slower).
+    pub stretch: f64 = 0.0,
+    pub freeze: bool = false,
+    pub grain_ms: f64 = 48.0,
+    pub grain_density: f64 = 2.6,
+    pub grain_jitter: f64 = 0.0,
+    pub grain_pitch_jitter: f64 = 0.0,
+    pub grain_reverse_prob: f64 = 0.0,
+    pub grain_spread: f64 = 0.35,
+
+    // --- Aphex mangling chain ---
+    /// Audio-rate FM on sample read position (metallic alien warp).
+    pub phase_fm_depth: f64 = 0.0,
+    pub phase_fm_hz: f64 = 180.0,
+    /// Ring modulator frequency (Hz, or relative to C4 when `ring_track` is true).
+    pub ring_hz: f64 = 0.0,
+    pub ring_track: bool = false,
+    pub ring_mix: f64 = 0.0,
+    /// Metallic comb resonator frequency (Hz; overridden by note pitch when `comb_track` is true).
+    pub comb_hz: f64 = 0.0,
+    pub comb_track: bool = false,
+    pub comb_feedback: f64 = 0.0,
+    pub comb_mix: f64 = 0.0,
+    /// Quantization depth (`2..16`; `>= 15.5` bypasses).
+    pub bit_depth: f64 = 16.0,
+    /// Sample-and-hold decimation rate (`400..48000`; `>= 47500` bypasses).
+    pub downsample_hz: f64 = 48000.0,
+    pub filter_mode: FilterMode = .Bypass,
+    pub filter_cutoff: f64 = 18000.0,
+    pub filter_res: f64 = 0.15,
+    pub filter_env_amt: f64 = 0.0,
+    pub filter_env_decay: f64 = 0.18,
+    pub filter_lfo_depth: f64 = 0.0,
+    pub filter_lfo_rate: f64 = 4.0,
+    pub filter_keytrack: f64 = 0.0,
+    pub dist_mode: DistMode = .Clean,
+    pub drive: f64 = 0.0,
+    /// Tight stereo ping-pong slap delay (ms, 0 = off).
+    pub slap_ms: f64 = 0.0,
+    pub slap_feedback: f64 = 0.35,
+    pub slap_mix: f64 = 0.0,
+
+    // --- Envelope & output ---
+    pub attack: f64 = 0.002,
+    pub decay: f64 = 0.25,
+    pub sustain: f64 = 1.0,
+    pub release: f64 = 0.04,
+    /// Allow short one-shot triggers to ring out for the full selected region.
+    pub one_shot_full: bool = false,
+    pub stereo_width: f64 = 1.0,
+    pub pan: f64 = 0.0,
+    pub output_gain: f64 = 0.62,
+}
+
+// --- Built-in deterministic sample source IDs ---
+
+pub const SRC_BREAK: u64 = 0
+pub const SRC_SNARE: u64 = 1
+pub const SRC_VOCAL: u64 = 2
+pub const SRC_METAL: u64 = 3
+pub const SRC_ACID_SUB: u64 = 4
+pub const SRC_CHOIR_WALL: u64 = 5
+pub const SRC_DROP: u64 = 6
+pub const NUM_BUILTIN_SOURCES: u64 = 7
+
+/// Cached built-in procedural sample sources for zero-overhead repeated `rt_sampler_*` playback.
+pub struct BuiltinBank {
+    pub sources: Vec<Option<Sample>>,
+}
+
+pub fn BuiltinBank.new() -> BuiltinBank {
+    let sources: Vec<Option<Sample>> = Vec.with_capacity(NUM_BUILTIN_SOURCES)
+    for i in 0..NUM_BUILTIN_SOURCES {
+        sources.push(.Some(builtin_sample(i)))
+    }
+    BuiltinBank { sources }
+}
+
+pub fn BuiltinBank.for_subset(ids: Vec<u64>) -> BuiltinBank {
+    let sources: Vec<Option<Sample>> = Vec.with_capacity(NUM_BUILTIN_SOURCES)
+    for _ in 0..NUM_BUILTIN_SOURCES { sources.push(.None) }
+    for id in ids {
+        if id < NUM_BUILTIN_SOURCES && sources[id] is .None {
+            sources[id] = .Some(builtin_sample(id))
+        }
+    }
+    BuiltinBank { sources }
+}
+
+// --- Factory presets (Aphex Twin / IDM / Drill'n'Bass / Windowlicker) ---
+
+/// Clean, transparent chromatic sampler (cubic Hermite interpolation).
+pub fn clean() -> Patch { Patch {} }
+
+/// Key-mapped 16-slice breakbeat chopper with subtle 12-bit E-mu / Akai crunch.
+pub fn break_chop() -> Patch {
+    Patch {
+        slice_count: 16,
+        key_to_slice: true,
+        track_pitch: false,
+        sync_beats: 4.0,
+        interp: .Cubic,
+        bit_depth: 12.5,
+        downsample_hz: 32000.0,
+        filter_mode: .LowPass,
+        filter_cutoff: 13500.0,
+        filter_res: 0.16,
+        dist_mode: .SoftTanh,
+        drive: 0.24,
+        attack: 0.001,
+        release: 0.025,
+        output_gain: 0.64,
+    }
+}
+
+/// Drukqs / RDJ Album accelerating snare buzz-roll with rising pitch ramp & stereo scatter.
+pub fn drill_snare() -> Patch {
+    Patch {
+        track_pitch: false,
+        retrig_rate: 6.0,
+        retrig_sync: true,
+        retrig_accel: 1.24,
+        retrig_pitch_step: 1.15,
+        retrig_pos_step: 0.015,
+        retrig_decay: -0.04,
+        retrig_pan_jitter: 0.62,
+        bit_depth: 12.0,
+        filter_mode: .BandPass,
+        filter_cutoff: 3200.0,
+        filter_res: 0.30,
+        filter_env_amt: 1.4,
+        filter_env_decay: 0.16,
+        dist_mode: .HardClip,
+        drive: 0.34,
+        attack: 0.001,
+        release: 0.03,
+        output_gain: 0.62,
+    }
+}
+
+/// Bucephalus Bouncing Ball accelerating/decelerating retrigger bounce with resonant sweep.
+pub fn bouncing_ball() -> Patch {
+    Patch {
+        track_pitch: true,
+        retrig_rate: 4.5,
+        retrig_sync: false,
+        retrig_accel: 1.28,
+        retrig_pitch_step: -0.6,
+        retrig_decay: 0.14,
+        retrig_reverse_alt: true,
+        retrig_pan_jitter: 0.55,
+        comb_hz: 240.0,
+        comb_track: true,
+        comb_feedback: 0.52,
+        comb_mix: 0.32,
+        filter_mode: .LowPass,
+        filter_cutoff: 2200.0,
+        filter_res: 0.58,
+        filter_env_amt: 2.2,
+        filter_env_decay: 0.22,
+        dist_mode: .SoftTanh,
+        drive: 0.28,
+        attack: 0.001,
+        release: 0.08,
+        output_gain: 0.58,
+    }
+}
+
+/// Windowlicker-style slow-mo granular vocal stretch with formant smear & subtle ring-mod shimmer.
+pub fn window_stretch() -> Patch {
+    Patch {
+        track_pitch: true,
+        stretch: 0.28,
+        grain_ms: 42.0,
+        grain_density: 3.4,
+        grain_jitter: 0.035,
+        grain_pitch_jitter: 0.12,
+        grain_reverse_prob: 0.18,
+        grain_spread: 0.68,
+        wow_depth: 0.18,
+        wow_rate_hz: 1.1,
+        ring_hz: 62.0,
+        ring_track: false,
+        ring_mix: 0.18,
+        filter_mode: .LowPass,
+        filter_cutoff: 6400.0,
+        filter_res: 0.26,
+        filter_lfo_depth: 0.85,
+        filter_lfo_rate: 0.9,
+        dist_mode: .SoftTanh,
+        drive: 0.18,
+        attack: 0.04,
+        decay: 0.4,
+        sustain: 0.9,
+        release: 0.22,
+        output_gain: 0.62,
+    }
+}
+
+/// Windowlicker tape-stop brake & distorted sub impact with resonant filter dive.
+pub fn tape_brake() -> Patch {
+    Patch {
+        root_hz: 65.406391, // C2
+        track_pitch: true,
+        tape_stop: 0.92,
+        pitch_env_semi: 7.0,
+        pitch_env_time: 0.04,
+        dist_mode: .AsymFuzz,
+        drive: 0.66,
+        filter_mode: .LowPass,
+        filter_cutoff: 1600.0,
+        filter_res: 0.48,
+        filter_env_amt: 2.4,
+        filter_env_decay: 0.28,
+        attack: 0.002,
+        release: 0.08,
+        output_gain: 0.58,
+    }
+}
+
+/// Audio-rate shrinking micro-loop glitch resonator with sample-rate aliasing & phase FM.
+pub fn micro_glitch() -> Patch {
+    Patch {
+        track_pitch: true,
+        loop_mode: .MicroLoop,
+        micro_loop_ms: 22.0,
+        micro_loop_shrink: -0.78,
+        interp: .ZeroHold,
+        phase_fm_depth: 0.26,
+        phase_fm_hz: 210.0,
+        bit_depth: 9.0,
+        downsample_hz: 18500.0,
+        filter_mode: .HighPass,
+        filter_cutoff: 240.0,
+        filter_res: 0.28,
+        dist_mode: .Wavefold,
+        drive: 0.36,
+        attack: 0.001,
+        release: 0.04,
+        output_gain: 0.56,
+    }
+}
+
+/// Screaming metallic negative-feedback comb resonator + acid wavefolder.
+pub fn acid_comb() -> Patch {
+    Patch {
+        track_pitch: true,
+        loop_mode: .PingPong,
+        loop_start: 0.08,
+        loop_end: 0.55,
+        comb_hz: 261.625565,
+        comb_track: true,
+        comb_feedback: -0.78,
+        comb_mix: 0.62,
+        ring_hz: 392.0,
+        ring_track: true,
+        ring_mix: 0.24,
+        filter_mode: .LowPass,
+        filter_cutoff: 1450.0,
+        filter_res: 0.68,
+        filter_env_amt: 2.8,
+        filter_env_decay: 0.16,
+        filter_keytrack: 0.5,
+        dist_mode: .Wavefold,
+        drive: 0.44,
+        attack: 0.002,
+        release: 0.12,
+        output_gain: 0.54,
+    }
+}
+
+/// Crunchy 10-bit / 16 kHz vintage Casio FZ / Akai S950 lo-fi sampler.
+pub fn lofi_12bit() -> Patch {
+    Patch {
+        track_pitch: true,
+        interp: .ZeroHold,
+        bit_depth: 10.0,
+        downsample_hz: 16500.0,
+        wow_depth: 0.12,
+        wow_rate_hz: 1.8,
+        filter_mode: .LowPass,
+        filter_cutoff: 7200.0,
+        filter_res: 0.22,
+        dist_mode: .SoftTanh,
+        drive: 0.26,
+        attack: 0.002,
+        release: 0.06,
+        output_gain: 0.62,
+    }
+}
+
+/// Airy vowel with a small upward scoop and a diffuse stereo double.
+pub fn wl_vocal_chop() -> Patch {
+    Patch {
+        glide_s: 0.045, pitch_env_semi: -0.85, pitch_env_time: 0.032,
+        filter_mode: .LowPass, filter_cutoff: 4600.0, filter_keytrack: 0.24,
+        slap_ms: 37.0, slap_feedback: 0.32, slap_mix: 0.28,
+        attack: 0.006, decay: 0.38, sustain: 0.78, release: 0.21,
+        output_gain: 0.61,
+    }
+}
+
+/// Keep the snare transient in reach as the repeats get shorter.
+pub fn wl_drill_rush() -> Patch {
+    Patch {
+        track_pitch: false, retrig_rate: 8.0, retrig_accel: 1.095,
+        retrig_pitch_step: 0.62, retrig_pos_step: 0.002, retrig_decay: 0.045,
+        retrig_gate: 0.64, retrig_filter_step: 0.095, retrig_pan_jitter: 0.46,
+        filter_mode: .HighPass, filter_cutoff: 440.0, filter_res: 0.19,
+        slap_ms: 19.0, slap_feedback: 0.22, slap_mix: 0.19,
+        attack: 0.0006, decay: 0.4, sustain: 0.64, release: 0.045,
+        output_gain: 0.58,
+    }
+}
+
+/// Let each vowel open a little further as the transport slows.
+pub fn wl_stutter_brake() -> Patch {
+    Patch {
+        retrig_rate: 9.0, retrig_sync: false, retrig_accel: 0.83,
+        retrig_pitch_step: -0.86, retrig_pos_step: 0.061,
+        retrig_gate: 0.83, retrig_filter_step: -0.18, retrig_pan_jitter: 0.21,
+        tape_stop: 0.32, filter_mode: .LowPass, filter_cutoff: 4900.0,
+        slap_ms: 73.0, slap_feedback: 0.38, slap_mix: 0.24,
+        attack: 0.004, decay: 0.4, sustain: 0.88, release: 0.18,
+        output_gain: 0.53,
+    }
+}
+
+/// Short, rising water drop with a pitched reflection.
+pub fn wl_bubble_pop() -> Patch {
+    Patch {
+        pitch_env_semi: -13.0, pitch_env_time: 0.021,
+        comb_hz: 360.0, comb_track: true, comb_feedback: 0.53, comb_mix: 0.23,
+        filter_mode: .LowPass, filter_cutoff: 2300.0, filter_res: 0.26,
+        filter_env_amt: 1.6, filter_env_decay: 0.027,
+        slap_ms: 58.0, slap_feedback: 0.31, slap_mix: 0.28,
+        attack: 0.0006, decay: 0.14, sustain: 0.12, release: 0.11,
+        output_gain: 0.55,
+    }
+}
+
+/// Dark saturated choir. Play around C2 for the sub register.
+pub fn wl_outro_crush() -> Patch {
+    Patch {
+        root_hz: 65.406391, loop_mode: .Forward,
+        loop_start: 0.18, loop_end: 0.96, loop_xfade_ms: 60.0,
+        filter_mode: .LowPass, filter_cutoff: 1900.0, filter_res: 0.21,
+        filter_env_amt: 1.15, filter_env_decay: 0.19,
+        filter_lfo_rate: 0.62, filter_lfo_depth: 0.52,
+        dist_mode: .SoftTanh, drive: 0.11,
+        attack: 0.018, decay: 0.38, sustain: 0.86, release: 0.29,
+        output_gain: 0.38,
+    }
+}
+
+// --- Built-in deterministic sample synthesis ---
+
+priv fn add_sound_at(mut pcm: Vec<f32>, frames: u64, at_frame: u64, s: retake.engine.Sound, gain: f64) {
+    let n = s.frames()
+    let lim = if at_frame < frames { std.num.min(n, frames - at_frame) } else { 0u64 }
+    let g = gain.to_f32()
+    for i in 0..lim {
+        let dst = (at_frame + i) * 2
+        let src = i * 2
+        pcm[dst] = pcm[dst] + s.samples[src] * g
+        pcm[dst + 1] = pcm[dst + 1] + s.samples[src + 1] * g
+    }
+}
+
+priv fn make_trig(sound: str, hz: Vec<f64>, gate: f64, gain: f64, seed: u64, vowel: str = "a") -> retake.engine.Trigger {
+    retake.engine.Trigger { sound: sound.clone(), gate, hz: hz.clone(), from_hz: 0.0, gain, vowel: vowel.clone(), seed, beat: 0.5 }
+}
+
+/// Generates one of the 5 built-in deterministic Aphex sample sources at 48 kHz.
+pub fn builtin_sample(source_id: u64) -> Sample {
+    let id = source_id % NUM_BUILTIN_SOURCES
+    if id == SRC_BREAK {
+        // 1-bar classic jungle/breakbeat phrase (1.0 s = 16 sixteenth slices at 240/120 grid)
+        let frames: u64 = 48000
+        let pcm = Vec.filled<f32>(frames * 2, 0.0)
+        let step: u64 = frames / 16
+        let kick_p = retake.instruments.drumx.VoicePatch { pitch_env: 0.55, decay: 0.42, tone: 0.55, ..retake.instruments.drumx.kick_punchy_808() }
+        let snare_p = retake.instruments.drumx.snare_tight_funk()
+        let ghost_p = retake.instruments.drumx.VoicePatch { decay: 0.30, level: 0.65, ..retake.instruments.drumx.snare_maple() }
+        let hat_p = retake.instruments.drumx.hat_closed_crisp()
+        let open_p = retake.instruments.drumx.VoicePatch { decay: 0.32, ..retake.instruments.drumx.hat_open_wash() }
+        // Classic Amen-inspired rhythmic skeleton across 16 steps
+        for k in [0u64, 2, 10, 11] {
+            add_sound_at(mut pcm, frames, k * step, retake.instruments.drumx.kick(make_trig("k", [56.0], 0.14, 1.0, 101 + k), kick_p), 1.0)
+        }
+        for k in [4u64, 12] {
+            add_sound_at(mut pcm, frames, k * step, retake.instruments.drumx.snare(make_trig("s", [210.0], 0.16, 1.0, 201 + k), snare_p), 1.05)
+        }
+        for k in [7u64, 9, 15] {
+            add_sound_at(mut pcm, frames, k * step, retake.instruments.drumx.snare(make_trig("g", [228.0], 0.09, 0.58, 301 + k), ghost_p), 0.72)
+        }
+        for k in [0u64, 2, 4, 6, 8, 10, 12, 14] {
+            let g = if k % 4 == 0 { 0.52 } else { 0.64 }
+            add_sound_at(mut pcm, frames, k * step, retake.instruments.drumx.hat_closed(make_trig("h", [], 0.06, g, 401 + k), hat_p), 0.75)
+        }
+        add_sound_at(mut pcm, frames, 14 * step, retake.instruments.drumx.hat_open(make_trig("ho", [], 0.14, 0.55, 501), open_p), 0.62)
+        return Sample { pcm, rate: 48000 }.normalize(0.92)
+    }
+    if id == SRC_SNARE {
+        // Punchy layered break snare + rim snap tailored for accelerating buzz-rolls
+        let frames: u64 = 16800 // 0.35 s
+        let pcm = Vec.filled<f32>(frames * 2, 0.0)
+        let s1 = retake.instruments.drumx.snare(make_trig("sn", [215.0], 0.22, 1.0, 701), retake.instruments.drumx.snare_tight_funk())
+        let s2 = retake.instruments.drumx.clap(make_trig("cl", [], 0.14, 0.52, 702), retake.instruments.drumx.clap_studio())
+        add_sound_at(mut pcm, frames, 0, s1, 1.0)
+        add_sound_at(mut pcm, frames, 0, s2, 0.45)
+        return Sample { pcm, rate: 48000 }.normalize(0.92)
+    }
+    if id == SRC_DROP {
+        let pcm = Vec.filled<f32>(24000, 0.0)
+        let rng = retake.engine.Rng.new(722)
+        for i in 0..12000 {
+            let t = i.to_f64() * retake.instruments.INV_RATE
+            let phase = retake.instruments.TAU * 523.25 * t
+            let click = (0.32 * rng.noise() + 0.58 * (phase * 2.71).sin()) * (-t / 0.005).exp()
+            let drop = (phase + 1.3 * (-t / 0.018).exp() * (phase * 1.5).sin()).sin()
+            let y = (click + drop * (-t / 0.046).exp()).to_f32()
+            pcm[i * 2] = y
+            pcm[i * 2 + 1] = y
+        }
+        return Sample { pcm, rate: 48000 }.normalize(0.9)
+    }
+    if id == SRC_VOCAL {
+        // One continuous breath. Move the resonances independently of the
+        // glottal pulse so a scrub changes the vowel without restarting it.
+        let frames: u64 = 57600
+        let pcm = Vec.filled<f32>(frames * 2, 0.0)
+        for k in 0..3 {
+            let side = k.to_f64() - 1.0
+            let rng = retake.engine.Rng.new(881 + k)
+            let mouth = retake.instruments.Biquad {}
+            let throat = retake.instruments.Biquad {}
+            let air = retake.instruments.Biquad {}
+            air.set_bandpass(3650.0 + side * 230.0, 1.3)
+            let phase = 0.0
+            for i in 0..frames {
+                let t = i.to_f64() * retake.instruments.INV_RATE
+                let u = t * (1.0 + side * 0.057)
+                if i % 16 == 0 {
+                    let open = 0.5 - 0.5 * (10.4 * u + 0.52).cos()
+                    throat.set_bandpass(370.0 + 365.0 * open + side * 26.0, 3.8)
+                    mouth.set_bandpass(1100.0 + 510.0 * (1.0 - (5.7 * u).cos()), 5.2)
+                }
+                let drift = 0.004 * (32.0 * u + side).sin() - 0.019 * (-t / 0.053).exp()
+                phase += retake.instruments.TAU * 261.625565 * (1.0 + side * 0.006 + drift) * retake.instruments.INV_RATE
+                let pulse = phase.sin() + 0.49 * (phase * 2.0).sin() + 0.22 * (phase * 3.0).sin()
+                let hiss = rng.noise() * (0.32 + 0.93 * (-t / 0.056).exp())
+                let source = pulse + hiss + 0.12 * (phase * 5.0).sin() + 0.08 * (phase * 7.0).sin()
+                let v = 0.38 * pulse + throat.process(source) + 0.74 * mouth.process(source) + 0.52 * air.process(hiss)
+                let level = if k == 1 { 1.0 } else { 0.41 }
+                let y = v * level * std.f64.min(1.0, (1.2 - t) * 9.0)
+                pcm[i * 2] += (y * (1.0 - side * 0.72)).to_f32()
+                pcm[i * 2 + 1] += (y * (1.0 + side * 0.72)).to_f32()
+            }
+        }
+        return Sample { pcm, rate: 48000 }.normalize(0.92)
+    }
+    if id == SRC_CHOIR_WALL {
+        // Massive detuned sub-saw + dark minor choir wall at C2 (65.41 Hz) for Windowlicker outro & stutter-brake
+        let frames: u64 = 64000
+        let pcm = Vec.filled<f32>(frames * 2, 0.0)
+        let ch = retake.instruments.choirx.play(
+            make_trig("cw", [130.81, 155.56, 196.0, 261.63], 1.25, 0.92, 1101, "o"),
+            retake.instruments.choirx.cathedral_satb_aah(),
+        )
+        let sub_saw = retake.instruments.moogx.play(
+            make_trig("ms", [65.406391], 1.25, 1.0, 1102),
+            retake.instruments.moogx.cp3_overload_growl(),
+        )
+        let jn = retake.instruments.junox.play(
+            make_trig("jw", [65.41, 130.81, 155.56, 196.0], 1.25, 0.88, 1103),
+            retake.instruments.junox.warm_strings(),
+        )
+        add_sound_at(mut pcm, frames, 0, sub_saw, 0.26)
+        add_sound_at(mut pcm, frames, 0, ch, 1.1)
+        add_sound_at(mut pcm, frames, 0, jn, 0.91)
+        return Sample { pcm, rate: 48000 }.normalize(0.95)
+    }
+    if id == SRC_METAL {
+        // Prepared-piano / inharmonic FM metallic bell hit at C4
+        let frames: u64 = 43200 // 0.90 s
+        let pcm = Vec.filled<f32>(frames * 2, 0.0)
+        let bell = retake.instruments.dxxx.play(make_trig("mb", [261.625565], 0.55, 0.95, 901), retake.instruments.dxxx.tubular_bells())
+        let click = retake.instruments.drumx.tom(make_trig("mt", [523.25], 0.08, 0.55, 902), retake.instruments.drumx.tom_high())
+        add_sound_at(mut pcm, frames, 0, bell, 1.0)
+        add_sound_at(mut pcm, frames, 0, click, 0.42)
+        return Sample { pcm, rate: 48000 }.normalize(0.92)
+    }
+    // SRC_ACID_SUB: Punchy saturated 808/acid bass impact at C2 (65.4064 Hz)
+    let frames: u64 = 38400 // 0.80 s
+    let pcm = Vec.filled<f32>(frames * 2, 0.0)
+    let f0 = 65.406391
+    let ph: f64 = 0.0
+    let rng = retake.engine.Rng.new(1009)
+    for i in 0..frames {
+        let t_s = i.to_f64() * retake.instruments.INV_RATE
+        let pitch_env = 1.0 + 2.4 * (-t_s / 0.022).exp()
+        let hz = f0 * pitch_env
+        ph = retake.instruments.wrap_phase(ph + hz * retake.instruments.INV_RATE)
+        let amp = (-t_s / 0.36).exp() * std.f64.min(1.0, t_s / 0.002)
+        let body = (retake.instruments.TAU * ph).sin() + 0.32 * (retake.instruments.TAU * 2.0 * ph).sin() + 0.14 * (retake.instruments.TAU * 3.0 * ph).sin()
+        let transient = rng.noise() * (-t_s / 0.008).exp() * 0.25
+        let sig = retake.instruments.fast_tanh((body * 1.45 + transient) * 1.1) * amp
+        pcm[i * 2] = sig.to_f32()
+        pcm[i * 2 + 1] = sig.to_f32()
+    }
+    Sample { pcm, rate: 48000 }.normalize(0.92)
+}
+
+// --- Core interpolation & DSP helpers ---
+
+@inline
+priv fn read_stereo(pcm: [f32], frames: u64, pos: f64, interp: InterpMode) -> (f64, f64) {
+    if frames == 0 { return (0.0, 0.0) }
+    let max_i = (frames - 1).to_i64()
+    if interp is .ZeroHold {
+        let idx = std.num.clamp(pos.floor().to_i64(), 0, max_i).to_u64() * 2
+        return (pcm[idx].to_f64(), pcm[idx + 1].to_f64())
+    }
+    let clamped = std.f64.clamp(pos, 0.0, max_i.to_f64())
+    let i0 = clamped.floor().to_i64()
+    let frac = clamped - i0.to_f64()
+    let i1 = std.num.min(i0 + 1, max_i)
+    let p0 = i0.to_u64() * 2
+    let p1 = i1.to_u64() * 2
+    if interp is .Linear {
+        let l = pcm[p0].to_f64() * (1.0 - frac) + pcm[p1].to_f64() * frac
+        let r = pcm[p0 + 1].to_f64() * (1.0 - frac) + pcm[p1 + 1].to_f64() * frac
+        return (l, r)
+    }
+    // 4-point Cubic Hermite (Catmull-Rom)
+    let im1 = std.num.max(i0 - 1, 0).to_u64() * 2
+    let i2 = std.num.min(i0 + 2, max_i).to_u64() * 2
+    let f2 = frac * frac
+    let f3 = f2 * frac
+
+    let lm1 = pcm[im1].to_f64()
+    let l0  = pcm[p0].to_f64()
+    let l1  = pcm[p1].to_f64()
+    let l2  = pcm[i2].to_f64()
+    let lc1 = 0.5 * (l1 - lm1)
+    let lc2 = lm1 - 2.5 * l0 + 2.0 * l1 - 0.5 * l2
+    let lc3 = 0.5 * (l2 - lm1) + 1.5 * (l0 - l1)
+    let l = lc3 * f3 + lc2 * f2 + lc1 * frac + l0
+
+    let rm1 = pcm[im1 + 1].to_f64()
+    let r0  = pcm[p0 + 1].to_f64()
+    let r1  = pcm[p1 + 1].to_f64()
+    let r2  = pcm[i2 + 1].to_f64()
+    let rc1 = 0.5 * (r1 - rm1)
+    let rc2 = rm1 - 2.5 * r0 + 2.0 * r1 - 0.5 * r2
+    let rc3 = 0.5 * (r2 - rm1) + 1.5 * (r0 - r1)
+    let r = rc3 * f3 + rc2 * f2 + rc1 * frac + r0
+
+    (l, r)
+}
+
+@inline
+priv fn hann_window(phase: f64) -> f64 {
+    0.5 * (1.0 - (retake.instruments.TAU * std.f64.clamp(phase, 0.0, 1.0)).cos())
+}
+
+@inline
+priv fn shape_sample(x: f64, mode: DistMode, drive: f64, mut adaa: retake.instruments.AdaaTanh) -> f64 {
+    if mode is .Clean || drive <= 0.001 { return x }
+    let d = std.f64.clamp(drive, 0.0, 1.0)
+    match mode {
+        .Clean => x,
+        .SoftTanh => {
+            let g = 1.0 + d * 11.0
+            let inv = 1.0 / (g * 0.65).tanh()
+            adaa.process(x * g) * std.f64.min(inv, 1.45)
+        },
+        .HardClip => {
+            let g = 1.0 + d * 14.0
+            std.f64.clamp(x * g, -0.88, 0.88) / std.f64.max(1.0, g * 0.28)
+        },
+        .Wavefold => {
+            let g = 1.0 + d * 7.5
+            let folded = (x * g * 1.4).sin() * 0.78 + retake.instruments.fast_tanh(x * g * 0.5) * 0.22
+            x * (1.0 - d) + folded * d
+        },
+        .AsymFuzz => {
+            let g = 1.0 + d * 16.0
+            let u = x * g + 0.22 * d
+            let y = if u >= 0.0 {
+                retake.instruments.fast_tanh(u * 1.2)
+            } else {
+                retake.instruments.fast_tanh(u * 0.55) * 0.82
+            }
+            y * 0.85
+        },
+    }
+}
+
+@derive(Copy)
+priv struct Grain {
+    active: bool = false,
+    src_pos: f64 = 0.0,
+    src_inc: f64 = 1.0,
+    phase: f64 = 0.0,
+    phase_inc: f64 = 0.001,
+    pan_l: f64 = 1.0,
+    pan_r: f64 = 1.0,
+}
+
+priv fn resolve_region(frames: u64, slices: [Slice], p: Patch, note_hz: f64) -> (f64, f64) {
+    let f_len = frames.to_f64()
+    if !slices.is_empty() {
+        let count = slices.len()
+        let idx: u64 = if p.slice_index >= 0 {
+            p.slice_index.to_u64() % count
+        } else if p.key_to_slice {
+            let semi = (retake.instruments.hz_to_midi(note_hz) - retake.instruments.hz_to_midi(p.root_hz)).round().to_i64()
+            let m = count.to_i64()
+            let wrapped = ((semi % m) + m) % m
+            wrapped.to_u64()
+        } else {
+            0u64
+        }
+        let sl = slices[idx]
+        let a = std.num.min(sl.start, frames).to_f64()
+        let b = std.num.clamp(sl.end, sl.start + 1, frames).to_f64()
+        return (a, b)
+    }
+    if p.slice_count > 1 && (p.slice_index >= 0 || p.key_to_slice) {
+        let count = p.slice_count
+        let idx: u64 = if p.slice_index >= 0 {
+            p.slice_index.to_u64() % count
+        } else {
+            let semi = (retake.instruments.hz_to_midi(note_hz) - retake.instruments.hz_to_midi(p.root_hz)).round().to_i64()
+            let m = count.to_i64()
+            (((semi % m) + m) % m).to_u64()
+        }
+        let a = (idx * frames / count).to_f64()
+        let b = std.f64.max(a + 1.0, ((idx + 1) * frames / count).to_f64())
+        return (a, b)
+    }
+    let lo = std.f64.clamp(p.start, 0.0, 0.999) * f_len
+    let hi = std.f64.clamp(p.end, p.start + 0.001, 1.0) * f_len
+    (lo, std.f64.max(lo + 1.0, hi))
+}
+
+priv fn render_sampler(
+    t: retake.engine.Trigger,
+    sample: Sample,
+    slices: [Slice],
+    p: Patch,
+) -> retake.engine.Sound {
+    let frames = sample.frames()
+    if frames < 2 {
+        return retake.engine.Sound.new_capped(0.01, t.max_frames)
+    }
+    let src_rate = if sample.rate == 0 { retake.instruments.RATE } else { sample.rate.to_f64() }
+    let sr_ratio = src_rate * retake.instruments.INV_RATE
+    let pitches = retake.instruments.trigger_pitches(t, p.root_hz)
+    let n_voices = pitches.len()
+    let norm = 1.0 / std.f64.sqrt(n_voices.to_f64())
+
+    // Determine render length
+    let rel_s = std.f64.clamp(p.release, 0.003, 4.0)
+    let eff_gate = std.f64.max(t.gate, 0.01)
+    if p.one_shot_full && p.loop_mode is .OneShot && p.stretch <= 0.0 && !p.freeze {
+        let (ra, rb) = resolve_region(frames, slices, p, pitches[0])
+        let reg_s = (rb - ra) / src_rate
+        eff_gate = std.f64.max(eff_gate, std.f64.min(reg_s, 12.0))
+    }
+    let use_slap = p.slap_mix > 0.001 && p.slap_ms > 2.0
+    let slap_l_samps = std.f64.clamp(p.slap_ms, 2.0, 420.0) * retake.instruments.RATE * 0.001
+    let slap_r_samps = std.f64.clamp(p.slap_ms * 1.48, 3.0, 620.0) * retake.instruments.RATE * 0.001
+    // Reserve room for the first reflection and a cross-channel return.
+    let tail = if use_slap { (slap_l_samps + slap_r_samps) * retake.instruments.INV_RATE } else { 0.0 }
+    let total_s = eff_gate + rel_s + tail + 0.01
+    let out = retake.engine.Sound.new_capped(total_s, t.max_frames)
+    let n_frames = out.frames()
+    if n_frames == 0 { return out }
+
+    let pcm = sample.pcm.view_of()
+    let adsr = retake.engine.Adsr {
+        attack: std.f64.max(0.0005, p.attack),
+        decay: std.f64.max(0.001, p.decay),
+        sustain: std.f64.clamp(p.sustain, 0.0, 1.0),
+        release: rel_s,
+    }
+
+    // Optional recorded MIDI controllers: pitch_bend, cutoff (CC74), resonance (CC71), position (CC1/mod)
+    let pb_idx: Option<u64> = .None
+    let cut_idx: Option<u64> = .None
+    let res_idx: Option<u64> = .None
+    let mod_idx: Option<u64> = .None
+    for ci in 0..t.controls.len() {
+        let c = t.controls[ci]
+        if c.name == "pitch_bend" { pb_idx = .Some(ci) }
+        else if c.cc == .Some(74) || c.name == "cutoff" { cut_idx = .Some(ci) }
+        else if c.cc == .Some(71) || c.name == "resonance" { res_idx = .Some(ci) }
+        else if c.cc == .Some(1) || c.name == "mod" || c.name == "position" { mod_idx = .Some(ci) }
+    }
+
+    let use_comb = p.comb_mix > 0.001 && (p.comb_hz > 10.0 || p.comb_track)
+
+    let use_bitcrush = p.bit_depth < 15.5
+    let bit_levels = if use_bitcrush { std.f64.exp2(std.f64.clamp(p.bit_depth, 2.0, 16.0) - 1.0) } else { 32768.0 }
+    let inv_bit_levels = 1.0 / bit_levels
+    let use_downsample = p.downsample_hz < 47500.0
+    let ds_step = std.f64.clamp(p.downsample_hz, 400.0, 48000.0) * retake.instruments.INV_RATE
+    let use_granular = p.stretch > 0.0 || p.freeze
+
+    let base_pan_ang = (std.f64.clamp(p.pan, -1.0, 1.0) * 0.5 + 0.5) * (retake.instruments.PI * 0.5)
+    let base_pan_l = base_pan_ang.cos() * 1.4142135623730951
+    let base_pan_r = base_pan_ang.sin() * 1.4142135623730951
+    let width = std.f64.clamp(p.stereo_width, 0.0, 2.0)
+
+    for k in 0..n_voices {
+        let target_hz = pitches[k]
+        let voice_gain = if k < t.velocities.len() {
+            let max_v: u64 = 1
+            for v in t.velocities { if v > max_v { max_v = v } }
+            t.velocities[k].to_f64() / max_v.to_f64()
+        } else {
+            1.0
+        }
+        let (reg_start, reg_end) = resolve_region(frames, slices, p, target_hz)
+        let reg_len = std.f64.max(2.0, reg_end - reg_start)
+
+        // Tempo sync ratio (locks region duration to sync_beats * t.beat)
+        let sync_ratio: f64 = if p.sync_beats > 0.0 && t.beat > 0.0 {
+            let target_s = p.sync_beats * t.beat
+            let region_s = reg_len / src_rate
+            std.f64.clamp(region_s / std.f64.max(target_s, 0.005), 0.125, 8.0)
+        } else {
+            1.0
+        }
+
+        // Loop window inside [reg_start, reg_end]
+        let l_start = reg_start + std.f64.clamp(p.loop_start, 0.0, 0.99) * reg_len
+        let l_end = reg_start + std.f64.clamp(p.loop_end, p.loop_start + 0.01, 1.0) * reg_len
+        let l_len = std.f64.max(2.0, l_end - l_start)
+        let xfade_samples = std.f64.min(l_len * 0.4, std.f64.max(0.0, p.loop_xfade_ms) * src_rate * 0.001)
+
+        // Voice state
+        let rng = retake.engine.Rng.new(retake.instruments.mix_seed(t.seed, k * 131 + 17))
+        let pb_cur = if pb_idx is .Some(ci) { retake.engine.ControlCursor.new(t.controls[ci]) } else { retake.engine.ControlCursor {} }
+        let cut_cur = if cut_idx is .Some(ci) { retake.engine.ControlCursor.new(t.controls[ci]) } else { retake.engine.ControlCursor {} }
+        let res_cur = if res_idx is .Some(ci) { retake.engine.ControlCursor.new(t.controls[ci]) } else { retake.engine.ControlCursor {} }
+        let mod_cur = if mod_idx is .Some(ci) { retake.engine.ControlCursor.new(t.controls[ci]) } else { retake.engine.ControlCursor {} }
+
+        let dir: f64 = if p.reverse { -1.0 } else { 1.0 }
+        let pos: f64 = if p.reverse { reg_end - 1.0 } else { reg_start }
+        let anchor: f64 = pos
+        let ended = false
+
+        // Retrigger / ratchet state
+        let retrig_active = p.retrig_rate > 0.0
+        let retrig_period = if retrig_active {
+            let base = if p.retrig_sync {
+                std.f64.max(0.05, t.beat) * retake.instruments.RATE / p.retrig_rate
+            } else {
+                retake.instruments.RATE / p.retrig_rate
+            }
+            std.f64.clamp(base, 96.0, retake.instruments.RATE * 4.0)
+        } else {
+            1.0e12
+        }
+        let retrig_timer: f64 = 0.0
+        let retrig_idx: u64 = 0
+        let retrig_pitch_off: f64 = 0.0
+        let retrig_filter_off: f64 = 0.0
+        let retrig_gain: f64 = 1.0
+        let retrig_fade: f64 = 1.0
+        let retrig_gate_frac = std.f64.clamp(p.retrig_gate, 0.08, 1.0)
+        let retrig_pan_l: f64 = 1.0
+        let retrig_pan_r: f64 = 1.0
+        let retrig_accel = std.f64.clamp(p.retrig_accel, 0.5, 2.0)
+
+        // Granular overlap-add state (allocated on stack, tiny Copy array)
+        let grains: [Grain; 16] = [Grain {}; 16]
+        let grain_dur_f = std.f64.clamp(p.grain_ms, 4.0, 320.0) * retake.instruments.RATE * 0.001
+        let grain_phase_inc = 1.0 / grain_dur_f
+        let grain_density = std.f64.clamp(p.grain_density, 1.5, 8.0)
+        let grain_trig_rate = grain_density / grain_dur_f
+        let grain_accum: f64 = 1.0 // fire first grain at sample 0
+        let grain_norm = 1.0 / std.f64.sqrt(grain_density * 0.55)
+        let scan_pos: f64 = if p.reverse { reg_end - 1.0 } else { reg_start }
+
+        // Mangling chain state
+        let ring_phase: f64 = 0.0
+        let fm_phase: f64 = 0.0
+        let sh_phase: f64 = 1.0
+        let sh_l: f64 = 0.0
+        let sh_r: f64 = 0.0
+        let comb_l = if use_comb { retake.instruments.DelayLine.new(4096) } else { retake.instruments.DelayLine.new(64) }
+        let comb_r = if use_comb { retake.instruments.DelayLine.new(4096) } else { retake.instruments.DelayLine.new(64) }
+        let comb_lp_l = retake.instruments.OnePole.new(9500.0)
+        let comb_lp_r = retake.instruments.OnePole.new(9500.0)
+        let slap_l = if use_slap { retake.instruments.DelayLine.new(32768) } else { retake.instruments.DelayLine.new(64) }
+        let slap_r = if use_slap { retake.instruments.DelayLine.new(32768) } else { retake.instruments.DelayLine.new(64) }
+        let slap_lp_l = retake.instruments.OnePole.new(6800.0)
+        let slap_lp_r = retake.instruments.OnePole.new(6800.0)
+        let svf_l = retake.engine.Svf.new(p.filter_cutoff, 0.707)
+        let svf_r = retake.engine.Svf.new(p.filter_cutoff, 0.707)
+        let adaa_l = retake.instruments.AdaaTanh {}
+        let adaa_r = retake.instruments.AdaaTanh {}
+        let dc_l = retake.instruments.DcBlocker.new(18.0)
+        let dc_r = retake.instruments.DcBlocker.new(18.0)
+        let lfo_phase: f64 = 0.0
+        let cur_cut = p.filter_cutoff
+
+        let glide_tau = std.f64.max(0.001, p.glide_s * 0.35)
+        let penv_tau = std.f64.max(0.002, p.pitch_env_time)
+        let fenv_tau = std.f64.max(0.003, p.filter_env_decay)
+        let base_semi = p.transpose + p.detune_cents * 0.01
+
+        for i in 0..n_frames {
+            let t_s = i.to_f64() * retake.instruments.INV_RATE
+            let env = adsr.at(t_s, eff_gate)
+
+            // Instantaneous pitch (glide + pitch bend + pitch env + wow + retrigger pitch ramp)
+            let hz_now = if t.from_hz > 0.0 && k == 0 && p.glide_s > 0.0 {
+                let g = (-t_s / glide_tau).exp()
+                t.from_hz * g + target_hz * (1.0 - g)
+            } else {
+                target_hz
+            }
+            let pb_val = if pb_idx is .Some(ci) { pb_cur.sample(t.controls[ci], t_s) } else { 0.0 }
+            let pitch_env = if p.pitch_env_semi != 0.0 { p.pitch_env_semi * (-t_s / penv_tau).exp() } else { 0.0 }
+            let wow = if p.wow_depth != 0.0 { p.wow_depth * (retake.instruments.TAU * p.wow_rate_hz * t_s).sin() } else { 0.0 }
+            let mod_semi = base_semi + pb_val * p.pitch_bend_semi + pitch_env + wow + retrig_pitch_off
+            let pitch_ratio = if p.track_pitch {
+                (hz_now / std.f64.max(p.root_hz, 1.0)) * std.f64.exp2(mod_semi / 12.0)
+            } else {
+                std.f64.exp2(mod_semi / 12.0)
+            }
+
+            // Tape stop / brake speed factor
+            let brake = if p.tape_stop > 0.001 {
+                let prog = std.f64.clamp(t_s / eff_gate, 0.0, 1.0)
+                std.f64.max(0.0, 1.0 - std.f64.pow(prog, 1.55) * std.f64.clamp(p.tape_stop, 0.0, 1.0))
+            } else {
+                1.0
+            }
+
+            let eff_speed = pitch_ratio * sync_ratio * sr_ratio * brake
+            let eff_hz = hz_now * std.f64.exp2(mod_semi / 12.0) * std.f64.max(brake, 0.01)
+
+            // --- Drill'n'bass / IDM retrigger scheduler ---
+            if retrig_active && i > 0 {
+                retrig_timer += 1.0
+                if retrig_timer >= retrig_period {
+                    retrig_timer -= retrig_period
+                    retrig_idx += 1
+                    retrig_period = std.f64.clamp(retrig_period / retrig_accel, 96.0, retake.instruments.RATE * 4.0)
+                    retrig_pitch_off = std.f64.clamp(retrig_pitch_off + p.retrig_pitch_step, -48.0, 48.0)
+                    retrig_filter_off = std.f64.clamp(retrig_filter_off + p.retrig_filter_step, -4.0, 4.0)
+                    let dec = std.f64.clamp(p.retrig_decay, -0.8, 0.9)
+                    if dec >= 0.0 {
+                        retrig_gain = std.f64.max(0.04, retrig_gain * (1.0 - dec * 0.35))
+                    } else {
+                        retrig_gain = std.f64.min(1.8, retrig_gain * (1.0 - dec * 0.22))
+                    }
+                    if p.retrig_reverse_alt {
+                        dir = -dir
+                    }
+                    let offset_norm = retake.instruments.wrap_phase(retrig_idx.to_f64() * p.retrig_pos_step)
+                    let start_p = reg_start + offset_norm * reg_len
+                    pos = if dir < 0.0 {
+                        let rev_p = reg_end - 1.0 - offset_norm * reg_len
+                        std.f64.clamp(rev_p, reg_start, reg_end - 1.0)
+                    } else {
+                        std.f64.clamp(start_p, reg_start, reg_end - 1.0)
+                    }
+                    scan_pos = pos
+                    anchor = pos
+                    ended = false
+                    retrig_fade = 0.0
+                    if p.retrig_pan_jitter > 0.001 {
+                        let jpan = (rng.unit() * 2.0 - 1.0) * std.f64.clamp(p.retrig_pan_jitter, 0.0, 1.0)
+                        let jang = (jpan * 0.5 + 0.5) * (retake.instruments.PI * 0.5)
+                        retrig_pan_l = jang.cos() * 1.4142135623730951
+                        retrig_pan_r = jang.sin() * 1.4142135623730951
+                    }
+                }
+            }
+            if retrig_fade < 1.0 {
+                retrig_fade = std.f64.min(1.0, retrig_fade + 1.0 / 48.0) // 1 ms declick
+            }
+
+            // Phase FM offset in sample frames
+            let fm_offset: f64 = 0.0
+            if p.phase_fm_depth > 0.001 && p.phase_fm_hz > 0.5 {
+                fm_phase = retake.instruments.wrap_phase(fm_phase + p.phase_fm_hz * retake.instruments.INV_RATE)
+                fm_offset = (retake.instruments.TAU * fm_phase).sin() * p.phase_fm_depth * 48.0 * sr_ratio
+            }
+
+            // Optional position scrub via CC1 / "mod" / "position"
+            let mod_val: Option<f64> = if mod_idx is .Some(ci) { .Some(mod_cur.sample(t.controls[ci], t_s)) } else { .None }
+
+            let dry_l: f64 = 0.0
+            let dry_r: f64 = 0.0
+            let trace_pos_norm: f64 = 0.0
+
+            if use_granular {
+                // --- Independent time-stretch / granular freeze ---
+                if mod_val is .Some(mv) {
+                    scan_pos = reg_start + std.f64.clamp(mv, 0.0, 1.0) * (reg_len - 1.0)
+                } else if !p.freeze {
+                    let scan_step = p.stretch * sync_ratio * sr_ratio * brake * dir
+                    scan_pos += scan_step
+                    if scan_pos >= reg_end {
+                        if p.loop_mode is .PingPong {
+                            scan_pos = reg_end - 1.0
+                            dir = -1.0
+                        } else {
+                            scan_pos = reg_start + (scan_pos - reg_end)
+                            if scan_pos >= reg_end { scan_pos = reg_start }
+                        }
+                    } else if scan_pos < reg_start {
+                        if p.loop_mode is .PingPong {
+                            scan_pos = reg_start
+                            dir = 1.0
+                        } else {
+                            scan_pos = reg_end - 1.0
+                        }
+                    }
+                }
+
+                grain_accum += grain_trig_rate
+                if grain_accum >= 1.0 {
+                    grain_accum -= 1.0
+                    let slot: u64 = 0
+                    let oldest: f64 = -1.0
+                    for gi in 0..16u64 {
+                        if !grains[gi].active { slot = gi; break }
+                        if grains[gi].phase > oldest { oldest = grains[gi].phase; slot = gi }
+                    }
+                    let jit = (rng.unit() - 0.5) * p.grain_jitter * reg_len
+                    let g_start = std.f64.clamp(scan_pos + jit, reg_start, reg_end - 1.0)
+                    let g_rev = rng.unit() < p.grain_reverse_prob
+                    let g_semi = (rng.unit() * 2.0 - 1.0) * p.grain_pitch_jitter
+                    let g_inc = pitch_ratio * sr_ratio * std.f64.exp2(g_semi / 12.0) * std.f64.max(brake, 0.05)
+                    let g_pan = (rng.unit() * 2.0 - 1.0) * std.f64.clamp(p.grain_spread, 0.0, 1.0)
+                    let g_ang = (g_pan * 0.5 + 0.5) * (retake.instruments.PI * 0.5)
+                    grains[slot] = Grain {
+                        active: true,
+                        src_pos: g_start,
+                        src_inc: if g_rev { -g_inc } else { g_inc },
+                        phase: 0.0,
+                        phase_inc: grain_phase_inc,
+                        pan_l: g_ang.cos() * 1.4142135623730951,
+                        pan_r: g_ang.sin() * 1.4142135623730951,
+                    }
+                }
+
+                let gl_sum: f64 = 0.0
+                let gr_sum: f64 = 0.0
+                for gi in 0..16u64 {
+                    if !grains[gi].active { continue }
+                    let w = hann_window(grains[gi].phase)
+                    let rp = std.f64.clamp(grains[gi].src_pos + fm_offset, reg_start, reg_end - 1.0)
+                    let (sl, sr) = read_stereo(pcm, frames, rp, p.interp)
+                    gl_sum += sl * w * grains[gi].pan_l
+                    gr_sum += sr * w * grains[gi].pan_r
+                    grains[gi].src_pos += grains[gi].src_inc
+                    if grains[gi].src_pos >= reg_end { grains[gi].src_pos = reg_start }
+                    else if grains[gi].src_pos < reg_start { grains[gi].src_pos = reg_end - 1.0 }
+                    grains[gi].phase += grains[gi].phase_inc
+                    if grains[gi].phase >= 1.0 { grains[gi].active = false }
+                }
+                dry_l = gl_sum * grain_norm
+                dry_r = gr_sum * grain_norm
+                trace_pos_norm = (scan_pos - reg_start) / reg_len
+            } else {
+                // --- Direct / Loop / PingPong / Audio-Rate MicroLoop playback ---
+                if !ended {
+                    let read_p = pos + fm_offset
+                    let (sl, sr) = read_stereo(pcm, frames, std.f64.clamp(read_p, reg_start, reg_end - 1.0), p.interp)
+                    let edge_gain: f64 = 1.0
+
+                    // Crossfade near Forward loop boundary for click-free sustain
+                    if p.loop_mode is .Forward && xfade_samples > 2.0 && dir > 0.0 && pos > l_end - xfade_samples && pos < l_end {
+                        let a = (pos - (l_end - xfade_samples)) / xfade_samples
+                        let wrap_p = l_start + (pos - (l_end - xfade_samples))
+                        let (wl, wr) = read_stereo(pcm, frames, std.f64.clamp(wrap_p, reg_start, reg_end - 1.0), p.interp)
+                        dry_l = sl * (1.0 - a) + wl * a
+                        dry_r = sr * (1.0 - a) + wr * a
+                    } else {
+                        if p.loop_mode is .OneShot {
+                            let rem = if dir > 0.0 { reg_end - pos } else { pos - reg_start }
+                            if rem < 96.0 { edge_gain = std.f64.clamp(rem / 96.0, 0.0, 1.0) }
+                        }
+                        dry_l = sl * edge_gain
+                        dry_r = sr * edge_gain
+                    }
+                    trace_pos_norm = std.f64.clamp((pos - reg_start) / reg_len, 0.0, 1.0)
+
+                    // Advance playhead
+                    pos += eff_speed * dir
+                    match p.loop_mode {
+                        .OneShot => {
+                            if (dir > 0.0 && pos >= reg_end) || (dir < 0.0 && pos < reg_start) {
+                                ended = true
+                            }
+                        },
+                        .Forward => {
+                            if dir > 0.0 && pos >= l_end {
+                                // The head of the loop already played during the overlap.
+                                let skip = if xfade_samples > 2.0 { xfade_samples } else { 0.0 }
+                                pos = l_start + skip + (pos - l_end)
+                                if pos >= l_end { pos = l_start }
+                            } else if dir < 0.0 && pos < l_start {
+                                pos = l_end - (l_start - pos)
+                                if pos < l_start { pos = l_end - 1.0 }
+                            }
+                        },
+                        .PingPong => {
+                            if pos >= l_end {
+                                pos = l_end - 1.0
+                                dir = -1.0
+                            } else if pos < l_start {
+                                pos = l_start
+                                dir = 1.0
+                            }
+                        },
+                        .MicroLoop => {
+                            let prog = std.f64.clamp(t_s / eff_gate, 0.0, 1.0)
+                            let shrink_mult = std.f64.exp2(std.f64.clamp(p.micro_loop_shrink, -1.0, 1.0) * prog * 3.0)
+                            let win = std.f64.clamp(p.micro_loop_ms * shrink_mult * src_rate * 0.001, src_rate * 0.0012, reg_len)
+                            let ml_lo = if mod_val is .Some(mv) {
+                                reg_start + std.f64.clamp(mv, 0.0, 1.0) * std.f64.max(1.0, reg_len - win)
+                            } else {
+                                std.f64.clamp(anchor, reg_start, std.f64.max(reg_start, reg_end - win))
+                            }
+                            let ml_hi = std.f64.min(reg_end, ml_lo + win)
+                            if dir > 0.0 && pos >= ml_hi {
+                                pos = ml_lo + (pos - ml_hi)
+                                if pos >= ml_hi { pos = ml_lo }
+                            } else if dir < 0.0 && pos < ml_lo {
+                                pos = ml_hi - (ml_lo - pos)
+                                if pos < ml_lo { pos = ml_hi - 1.0 }
+                            }
+                        },
+                    }
+                }
+            }
+
+            // Apply retrigger dynamics, razor chop gate, declick, and stereo jitter
+            let r_chop: f64 = if retrig_active {
+                let gate_end = retrig_period * retrig_gate_frac
+                let ramp = std.f64.min(72.0, gate_end * 0.25)
+                std.f64.clamp((gate_end - retrig_timer) / ramp, 0.0, 1.0)
+            } else {
+                1.0
+            }
+            let sig_l = dry_l * retrig_gain * retrig_fade * r_chop * retrig_pan_l
+            let sig_r = dry_r * retrig_gain * retrig_fade * r_chop * retrig_pan_r
+
+            // 1. Ring modulator
+            if p.ring_mix > 0.001 && (p.ring_hz > 0.5 || p.ring_track) {
+                let r_hz = if p.ring_track {
+                    let base_r = if p.ring_hz > 0.5 { p.ring_hz } else { 261.625565 }
+                    eff_hz * (base_r / 261.625565)
+                } else {
+                    p.ring_hz
+                }
+                ring_phase = retake.instruments.wrap_phase(ring_phase + std.f64.clamp(r_hz, 0.5, 18000.0) * retake.instruments.INV_RATE)
+                let carrier = (retake.instruments.TAU * ring_phase).sin()
+                let rm = std.f64.clamp(p.ring_mix, 0.0, 1.0)
+                sig_l = sig_l * (1.0 - rm) + (sig_l * carrier * 1.45) * rm
+                sig_r = sig_r * (1.0 - rm) + (sig_r * carrier * 1.45) * rm
+            }
+
+            // 2. Metallic comb resonator
+            if use_comb {
+                let c_hz = if p.comb_track {
+                    std.f64.clamp(eff_hz, 24.0, 4800.0)
+                } else {
+                    std.f64.clamp(p.comb_hz, 24.0, 4800.0)
+                }
+                let delay_samps = retake.instruments.RATE / c_hz
+                let dl = comb_l.read_hermite(delay_samps)
+                let dr = comb_r.read_hermite(delay_samps)
+                let fb = std.f64.clamp(p.comb_feedback, -0.92, 0.92)
+                let damped_l = comb_lp_l.lp(dl)
+                let damped_r = comb_lp_r.lp(dr)
+                comb_l.write(retake.instruments.soft_knee_limit(sig_l + damped_l * fb, 0.85, 1.25))
+                comb_r.write(retake.instruments.soft_knee_limit(sig_r + damped_r * fb, 0.85, 1.25))
+                let cm = std.f64.clamp(p.comb_mix, 0.0, 1.0)
+                sig_l = sig_l * (1.0 - cm) + (sig_l * 0.55 + dl * 0.72) * cm
+                sig_r = sig_r * (1.0 - cm) + (sig_r * 0.55 + dr * 0.72) * cm
+            }
+
+            // 3. Vintage bitcrusher & sample-rate decimator
+            if use_downsample {
+                sh_phase += ds_step
+                if sh_phase >= 1.0 {
+                    sh_phase -= sh_phase.floor()
+                    sh_l = sig_l
+                    sh_r = sig_r
+                }
+                sig_l = sh_l
+                sig_r = sh_r
+            }
+            if use_bitcrush {
+                sig_l = (sig_l * bit_levels).round() * inv_bit_levels
+                sig_r = (sig_r * bit_levels).round() * inv_bit_levels
+            }
+
+            // 4. Resonant multimode ZDF-SVF (LP / BP / HP / Notch)
+            if !(p.filter_mode is .Bypass) {
+                if i % 8 == 0 {
+                    let fenv = (-t_s / fenv_tau).exp()
+                    lfo_phase = retake.instruments.wrap_phase(lfo_phase + p.filter_lfo_rate * 8.0 * retake.instruments.INV_RATE)
+                    let flfo = if p.filter_lfo_depth != 0.0 { (retake.instruments.TAU * lfo_phase).sin() * p.filter_lfo_depth } else { 0.0 }
+                    let kt = if p.filter_keytrack > 0.001 {
+                        p.filter_keytrack * std.f64.log2(std.f64.max(eff_hz, 20.0) / 261.625565)
+                    } else {
+                        0.0
+                    }
+                    let base_cut = if cut_idx is .Some(ci) {
+                        let cv = std.f64.clamp(cut_cur.sample(t.controls[ci], t_s), 0.0, 1.0)
+                        60.0 * std.f64.pow(300.0, cv)
+                    } else {
+                        p.filter_cutoff
+                    }
+                    let base_res = if res_idx is .Some(ci) {
+                        std.f64.clamp(res_cur.sample(t.controls[ci], t_s), 0.0, 0.96)
+                    } else {
+                        std.f64.clamp(p.filter_res, 0.0, 0.96)
+                    }
+                    cur_cut = std.f64.clamp(base_cut * std.f64.exp2(fenv * p.filter_env_amt + flfo + kt + retrig_filter_off), 30.0, 19500.0)
+                    let q = 0.707 + base_res * base_res * 11.0
+                    svf_l.set(cur_cut, q)
+                    svf_r.set(cur_cut, q)
+                }
+                let bl = svf_l.run(sig_l)
+                let br = svf_r.run(sig_r)
+                match p.filter_mode {
+                    .LowPass => { sig_l = bl.low; sig_r = br.low },
+                    .BandPass => { sig_l = bl.band; sig_r = br.band },
+                    .HighPass => { sig_l = bl.high; sig_r = br.high },
+                    .Notch => { sig_l = bl.low + bl.high; sig_r = br.low + br.high },
+                    .Bypass => {},
+                }
+            }
+
+            // 5. Waveshaper / Distortion stage + DC guard
+            if !(p.dist_mode is .Clean) && p.drive > 0.001 {
+                sig_l = shape_sample(sig_l, p.dist_mode, p.drive, mut adaa_l)
+                sig_r = shape_sample(sig_r, p.dist_mode, p.drive, mut adaa_r)
+                if p.dist_mode is .AsymFuzz {
+                    sig_l = dc_l.process(sig_l)
+                    sig_r = dc_r.process(sig_r)
+                }
+            }
+
+            // Gate the delay input, leaving earlier reflections free to decay.
+            sig_l *= env
+            sig_r *= env
+            if use_slap {
+                let dl = slap_l.read_linear(slap_l_samps)
+                let dr = slap_r.read_linear(slap_r_samps)
+                let fb = std.f64.clamp(p.slap_feedback, 0.0, 0.82)
+                slap_l.write(retake.instruments.soft_knee_limit(sig_l + slap_lp_r.lp(dr) * fb, 0.85, 1.25))
+                slap_r.write(retake.instruments.soft_knee_limit(sig_r + slap_lp_l.lp(dl) * fb, 0.85, 1.25))
+                let fade = std.f64.clamp((total_s - t_s) / 0.018, 0.0, 1.0)
+                let sm = std.f64.clamp(p.slap_mix, 0.0, 1.0) * fade
+                sig_l = sig_l + dl * sm
+                sig_r = sig_r + dr * sm
+            }
+
+            // 7. Stereo width, pan, and soft-knee safety limiter
+            if (width - 1.0).abs() > 0.001 {
+                let mid = 0.5 * (sig_l + sig_r)
+                let side = 0.5 * (sig_l - sig_r) * width
+                sig_l = mid + side
+                sig_r = mid - side
+            }
+            let g_out = voice_gain * norm * p.output_gain * t.gain
+            let yl = retake.instruments.soft_knee_limit(sig_l * base_pan_l * g_out, 0.44, 0.62)
+            let yr = retake.instruments.soft_knee_limit(sig_r * base_pan_r * g_out, 0.44, 0.62)
+
+            let idx = i * 2
+            out.samples[idx] = out.samples[idx] + yl.to_f32()
+            out.samples[idx + 1] = out.samples[idx + 1] + yr.to_f32()
+
+            if p.track_pitch {
+                if n_voices == 1 {
+                    out.trace("pitch", "Hz", i, eff_hz)
+                } else {
+                    out.trace_note(k, "pitch", "Hz", i, eff_hz)
+                }
+            }
+            if k == 0 {
+                out.trace("level", "", i, env * t.gain)
+                if !(p.filter_mode is .Bypass) {
+                    out.trace("cutoff", "Hz", i, cur_cut)
+                }
+                out.trace("position", "", i, trace_pos_norm)
+            }
+        }
+    }
+    if n_voices > 1 {
+        for i in 0..out.samples.len() {
+            out.samples[i] = retake.instruments.soft_knee_limit(out.samples[i].to_f64(), 0.46, 0.64).to_f32()
+        }
+    }
+    out
+}
+
+// --- Public playback APIs ---
+
+/// Renders one note (or chord) from `sample` using `p`.
+pub fn play(t: retake.engine.Trigger, sample: Sample, p: Patch) -> retake.engine.Sound {
+    let empty: Vec<Slice> = []
+    render_sampler(t, sample, empty.view_of(), p)
+}
+
+/// Renders one note (or chord) from `sample` using an explicit slice table
+/// (e.g. from `sample.detect_slices(...)` or `sample.grid_slices(...)`).
+pub fn play_slices(t: retake.engine.Trigger, sample: Sample, slices: [Slice], p: Patch) -> retake.engine.Sound {
+    render_sampler(t, sample, slices, p)
+}
+
+/// Renders one note from a named sample in `bank`. Returns short silence if `name` is missing.
+pub fn play_bank(t: retake.engine.Trigger, bank: Bank, name: str, p: Patch) -> retake.engine.Sound {
+    if bank.find(name) is .Some(idx) {
+        return play(t, bank.samples[idx], p)
+    }
+    retake.engine.Sound.new_capped(0.01, t.max_frames)
+}
+
+/// Renders one note from a built-in deterministic sample source (`SRC_BREAK`, `SRC_SNARE`,
+/// `SRC_VOCAL`, `SRC_METAL`, `SRC_ACID_SUB`, `SRC_CHOIR_WALL`, `SRC_DROP`).
+pub fn play_builtin(t: retake.engine.Trigger, source_id: u64, p: Patch) -> retake.engine.Sound {
+    let s = builtin_sample(source_id)
+    play(t, s, p)
+}
+
+/// Renders one note from a built-in sample source using a precomputed `BuiltinBank`.
+pub fn play_builtin_cached(t: retake.engine.Trigger, source_id: u64, p: Patch, cache: BuiltinBank) -> retake.engine.Sound {
+    let id = source_id % NUM_BUILTIN_SOURCES
+    if id < cache.sources.len() {
+        if cache.sources[id] is .Some(s) {
+            return play(t, s, p)
+        }
+    }
+    let s = builtin_sample(id)
+    play(t, s, p)
+}

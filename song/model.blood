@@ -8,11 +8,19 @@ pub struct Song {
     pub name: str,
     pub engine_version: str,
     pub tempo: f64,
+    /// First sixteenth's share of each eighth, as a percentage (50 = straight).
+    @std.Json(omit_empty)
+    pub shuffle: Option<u64> = .None,
     pub beats_per_bar: u64,
     pub sections: Vec<Section>,
     pub lanes: Vec<Lane>,
     pub patterns: Vec<Pattern>,
     pub arrangement: Vec<Placement>,
+}
+
+/// Existing per-pattern offsets are preserved and the total delay is bounded.
+pub fn Song.swing(s: Song, p: Pattern) -> f64 {
+    std.f64.min(0.5, ((s.shuffle ?? 50).to_f64() - 50.0) / 50.0 + (p.swing ?? 0.0))
 }
 
 /// Sections follow each other from bar 1; together they are the length of the song.
@@ -59,6 +67,25 @@ pub struct Pattern {
     pub controllers: Vec<Controller> = [],
 }
 
+/// Project WAV reference and half-open source interval in seconds.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct AudioSource {
+    pub file: str,
+    pub start: f64,
+    pub end: f64,
+    /// Fit this region to the note length in beats, independently of pitch.
+    @std.Json(omit_empty)
+    pub stretch: Option<bool> = .None,
+}
+
+pub fn audio_copy(n: Note) -> Option<AudioSource> {
+    match n.audio {
+        .Some(a) => .Some(AudioSource { file: a.file.clone(), start: a.start, end: a.end, stretch: a.stretch }),
+        .None => .None,
+    }
+}
+
 /// One hit, note or chord. `at` is a position inside the pattern; `len` is in sixteenths.
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
@@ -71,6 +98,8 @@ pub struct Note {
     @std.Json(omit_empty)
     pub pitch: Option<str>,
     /// MIDI velocities in pitch order. The loudest key follows the note level.
+    @std.Json(omit_empty)
+    pub audio: Option<AudioSource> = .None,
     @std.Json(omit_empty)
     pub velocities: Vec<u64> = [],
     @std.Json(omit_empty)

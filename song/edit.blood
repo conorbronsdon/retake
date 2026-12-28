@@ -16,6 +16,7 @@ pub struct NoteEdit {
 /// One ordered hand edit operation inside a `HandFile`.
 @derive(std.Json)
 pub enum HandOp {
+    Shuffle { percent: u64 }
     Edit { edit: NoteEdit }
     Clip { edit: ClipEdit }
     Record { edit: RecordEdit }
@@ -52,9 +53,14 @@ pub struct Applied { pub text: str, pub old: str }
 pub fn note_copy(n: Note) -> Note {
     Note {
         at: n.at.clone(), len: n.len, sound: n.sound.clone(), pitch: n.pitch.clone(), level: n.level,
-        velocities: n.velocities.clone(),
+        audio: audio_copy(n), velocities: n.velocities.clone(),
         from: n.from.clone(), vowel: n.vowel.clone(), shift: n.shift, hand: n.hand, off: n.off,
     }
+}
+
+priv fn audio_text(n: Note) -> Option<str> {
+    if n.audio is .Some(a) { return .Some(std.json.encode(a)) }
+    .None
 }
 
 priv fn db_of(x: Option<Db>) -> Option<f64> { match x { .Some(d) => .Some(d.db), .None => .None } }
@@ -62,7 +68,7 @@ priv fn db_of(x: Option<Db>) -> Option<f64> { match x { .Some(d) => .Some(d.db),
 /// Every value the same.
 pub fn same_note(a: Note, b: Note) -> bool {
     a.at == b.at && a.len == b.len && a.sound == b.sound && a.pitch == b.pitch && db_of(a.level) == db_of(b.level)
-        && a.velocities == b.velocities && a.from == b.from && a.vowel == b.vowel && a.shift == b.shift && a.hand == b.hand && a.off == b.off
+        && audio_text(a) == audio_text(b) && a.velocities == b.velocities && a.from == b.from && a.vowel == b.vowel && a.shift == b.shift && a.hand == b.hand && a.off == b.off
 }
 
 /// The same sound starting at the same place.
@@ -181,6 +187,7 @@ priv fn fields(n: Note) -> Vec<(str, Option<str>)> {
         ("len", .Some(num_text(n.len))),
         ("sound", quoted(n.sound)),
         ("pitch", quoted(n.pitch)),
+        ("audio", audio_text(n)),
         ("velocities", if n.velocities.is_empty() { .None } else { .Some(std.json.encode(n.velocities)) }),
         ("level", numbered(db_of(n.level))),
         ("from", quoted(n.from)),
@@ -313,7 +320,7 @@ priv fn spots(song: Song) -> Vec<Spot> fails { SongError } {
             for ni in 0..pattern.notes.len() {
                 let n = pattern.notes[ni]
                 let .Some(nominal) = clip_beat(clip, pattern.bars, repeat, timing.parse_position(n.at)?.beats, song.beats_per_bar) else { continue }
-                let delay = if (nominal * 4.0 + 0.000001).floor().to_u64() % 2 == 1 { pattern.swing ?? 0.0 } else { 0.0 }
+                let delay = if (nominal * 4.0 + 0.000001).floor().to_u64() % 2 == 1 { song.swing(pattern) } else { 0.0 }
                 let beat = std.f64.max(nominal + (delay + (n.shift ?? 0.0)) / 4.0, 0.0)
                 out.push(Spot { pattern: pi, note: ni, lane: li, nominal, beat })
             }
@@ -510,6 +517,7 @@ pub fn note_edit_copy(e: NoteEdit) -> NoteEdit {
 
 pub fn hand_op_copy(op: HandOp) -> HandOp {
     match op {
+        .Shuffle { percent } => .Shuffle { percent },
         .Edit { edit } => .Edit { edit: note_edit_copy(edit) },
         .Clip { edit } => .Clip {
             edit: ClipEdit {
@@ -545,9 +553,20 @@ pub fn ordered_hand_ops(file: HandFile) -> Vec<HandOp> {
     out
 }
 
+/// Rewrite only the top-level setting. Keep older scores byte-identical on reset.
+pub fn apply_shuffle(text: str, percent: u64) -> Applied fails { SongError } {
+    if percent < 50 || percent > 75 { fail problem("song.json", "shuffle", "expected 50 to 75 percent") }
+    let b: [u8] = text
+    let start = skip_blank(b, 0)
+    let value: Option<str> = if percent == 50 { .None } else { .Some("${percent}") }
+    let body = put_field(text[start..text.len()].clone(), "shuffle", value)
+    Applied { text: "${text[0..start]}${body}", old: "" }
+}
+
 /// Applies one ordered `HandOp` to song.json text.
 pub fn apply_hand_op(text: str, op: HandOp) -> Applied fails { SongError } {
     match op {
+        .Shuffle { percent } => apply_shuffle(text, percent)?,
         .Edit { edit } => apply_edit(text, edit)?,
         .Clip { edit } => apply_clips(text, edit)?,
         .Record { edit } => apply_record(text, edit)?,
@@ -574,6 +593,7 @@ pub fn merge_hand_ops(working: str, initial_text: str, rendered_text: str, ops: 
     let replay_text = initial_text.clone()
     for i in 0..ops.len() {
         match ops[i] {
+            .Shuffle { percent } => merged = apply_shuffle(merged, percent)?.text,
             .Edit { edit } => {
                 let ok = true
                 try { merged = apply_edit(merged, edit)?.text } catch { _ => ok = false }

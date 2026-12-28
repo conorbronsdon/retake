@@ -699,3 +699,15 @@ test "recorded chord velocities follow the original pitch order into the trigger
     }
     assert found
 }
+
+test "global shuffle moves alternate sixteenths on every repeat without moving downbeats" {
+    let score = text().replace("\"swing\": 0.5", "\"swing\": 0.0")
+    let shuffled = retake.song.apply_shuffle(score, 60)?
+    let loaded = retake.song.parse_song("song.json", shuffled.text)?
+    let hits = plan(loaded, Kit.sounds(Probe {}), ["", "", ""])?
+    let swung: Vec<u64> = [h.event.start_frame for h in hits if h.event.at.ends_with(".2")]
+    assert swung.len() == 2 && swung[0] == 7200 && swung[1] == 103200
+    assert hits[0].event.start_frame == 0 && hits[2].event.end_frame == 13200
+    let audio = render(shuffled.text, "drums")?
+    assert audio[7200 * 2] != 0.0
+}

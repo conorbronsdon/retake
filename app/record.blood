@@ -92,6 +92,7 @@ pub fn choose_armed_sound(mut s: State, sound: str) {
 
 /// Toggle record-arm on `lane`. Arming another lane moves the arm; clicking the armed lane disarms it.
 pub fn arm_lane(mut s: State, lane: u64) {
+    if s.cur is .Some(t) && audio_lane(t, lane) { return }
     if lane >= lane_count(s) { return }
     s.sound_menu = false
     if s.recording is .Some(_) {
@@ -127,6 +128,10 @@ pub fn toggle_record(mut s: State) {
         l
     } else {
         0u64
+    }
+    if s.cur is .Some(view) && audio_lane(view, lane) {
+        s.notice = "Choose an instrument track to record MIDI."
+        return
     }
     let newly_armed = s.armed != .Some(lane)
     s.armed = .Some(lane)
@@ -309,15 +314,15 @@ priv fn step_text(step: u64, bpb: u64) -> str {
 }
 
 /// Picks a pattern name not already used in `t` or pending recordings.
-priv fn next_rec_name(s: State, t: TakeView, lane_id: str) -> str {
+priv fn next_rec_name(s: State, t: TakeView, lane_id: str, label: str = "rec") -> str {
     let taken: Set<str> = Set.new()
     for p in t.patterns { let _ = taken.insert(p.name.clone()) }
     for list in t.clips { for c in list { let _ = taken.insert(c.pattern.clone()) } }
     for n in t.notes { let _ = taken.insert(n.pattern.clone()) }
     for p in s.rec_patterns { let _ = taken.insert(p.name.clone()) }
     let k: u64 = 1
-    while taken.contains("${lane_id} rec ${k}") { k += 1 }
-    "${lane_id} rec ${k}"
+    while taken.contains("${lane_id} ${label} ${k}") { k += 1 }
+    "${lane_id} ${label} ${k}"
 }
 
 /// Linear-error simplification for a recorded MIDI controller lane (keeps endpoints and bends).
@@ -618,10 +623,17 @@ pub fn finish_recording(mut s: State) {
     let place = retake.song.ClipPlace { pattern: name.clone(), bar: start_bar, skip: 0, bars }
     let placed: Vec<(u64, retake.song.ClipPlace)> = [(rec.lane, place)]
     let .Some(clips) = place_new_clips(s, t, placed) else { return }
+    save_pattern(mut s, t, move pattern, move clips, placed)
+}
+
+fn save_pattern(mut s: State, t: TakeView, move pattern: retake.song.Pattern, move clips: retake.song.ClipEdit, placed: Vec<(u64, retake.song.ClipPlace)>) {
+    let name = pattern.name.clone()
+    let lane_id = pattern.lane.clone()
+    let bars = pattern.bars
     let edit = retake.song.RecordEdit { pattern, clips }
 
     s.seq += 1
-    s.rec_patterns.push(PatternInfo { name: name.clone(), lane: rec.lane_id.clone(), bars })
+    s.rec_patterns.push(PatternInfo { name, lane: lane_id, bars })
     s.clip_pending.push(ClipPending { seq: s.seq, edit: clip_edit_copy(edit.clips) })
     s.out.push(.Io { cmd: .Record { hand: RecordHand { seq: s.seq, restores: .None, edit: retake.song.record_edit_copy(edit) } } })
     remember_change(mut s, .Record { seq: s.seq, edit: retake.song.record_edit_copy(edit) })

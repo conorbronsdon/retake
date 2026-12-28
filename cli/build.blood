@@ -36,7 +36,14 @@ fn print_of(parts: Vec<str>) -> u64 {
     retake.engine.seed_of(all.to_str() ?? "")
 }
 
-/// What a take stores: song.json and instruments/*.blood.
+@overflow(wrap)
+priv fn hash_bytes(bytes: [u8]) -> u64 {
+    let h = 14695981039346656037u64
+    for b in bytes { h = (h ^ b.to_u64()) * 1099511628211u64 }
+    h
+}
+
+/// What a take stores: song.json, instruments/*.blood, and WAVs in samples/ and audio/.
 pub fn song_print(song: str) -> str needs { std.sys.Fs } fails { Stop } {
     let parts: Vec<str> = []
     parts.push(read(retake.song.song_path(song))?)
@@ -44,6 +51,29 @@ pub fn song_print(song: str) -> str needs { std.sys.Fs } fails { Stop } {
     for name in names(folder)? {
         parts.push(name.clone())
         parts.push(read(std.path.join(folder, name))?)
+    }
+    for folder_name in ["samples", "audio"] {
+        let samples = std.path.join(song, folder_name)
+        if retake.song.file_exists(samples) {
+            let wavs: Vec<str> = []
+            let entries = try { std.sys.Fs.list(samples)? } catch {
+                e => { fail stop("cannot list ${line(samples)} (${e.kind})") }
+            }
+            for e in entries {
+                if e.kind == .File && (e.name.ends_with(".wav") || e.name.ends_with(".WAV")) {
+                    wavs.push(e.name.clone())
+                }
+            }
+            wavs.sort()
+            for name in wavs {
+                parts.push("${folder_name}/${name}")
+                let path = std.path.join(samples, name)
+                let bytes = try { std.sys.Fs.read(path)? } catch {
+                    e => { fail stop("cannot read ${line(path)} (${e.kind})") }
+                }
+                parts.push("${bytes.len()}:${hash_bytes(bytes)}")
+            }
+        }
     }
     "${print_of(parts)}"
 }
@@ -63,12 +93,22 @@ fn song_namespace(band: str) -> str fails { Stop } {
     fail stop("instruments/band.blood must start with a line like: namespace song.my_song")
 }
 
-fn program(ns: str, concert: bool = false) -> str {
+/// Whether `instruments/band.blood` declares `pub fn load_band(song_dir: str) -> Band`.
+fn has_load_band(band: str) -> bool {
+    for one in band.split("\n") {
+        if one.starts_with("pub fn load_band(") { return true }
+    }
+    false
+}
+
+fn program(ns: str, concert: bool = false, loads_band: bool = false) -> str {
     let service = if concert { ", retake.physical.Model" } else { "" }
     let renderer = if concert { "retake.physical" } else { "retake.engine" }
+    let band_prep = if loads_band { "load_band(args[1])?" } else { "Band {}" }
+    let band_render = if loads_band { "load_band(if args.len() == 3 { args[2] } else { args[0] })?" } else { "Band {}" }
     let top = "namespace ${ns}\n\npub fn main() -> u8 {\n    provide { std.sys.Host, std.tasks.PoolTasks${service} } {\n        let args = std.os.args()\n        try {\n"
-    let prep = "            if args.len() >= 5 && args[0] == \"--prepare\" {\n                let keys: Vec<u64> = []\n                for i in 5..args.len() { try { keys.push(std.num.parse_u64(args[i])?) } catch { _ => {} } }\n                let needed = retake.engine.prepare_needed_sounds(args[1], args[2], args[3], args[4], keys)\n                let kit = retake.instruments.WithBuiltins.for_sounds(Band {}, needed.view_of())\n                let _ = retake.engine.prepare_sound(kit, args[1], args[2], args[3], args[4], keys)?\n                return 0\n            }\n"
-    let call = "            if args.len() != 2 { return 2 }\n            let lane_sounds = retake.engine.song_lane_sounds(args[0])\n            let kit = retake.instruments.WithBuiltins.for_sounds(Band {}, lane_sounds.view_of())\n            let _ = ${renderer}.render_song(kit, args[0], args[1])?\n"
+    let prep = "            if args.len() >= 5 && args[0] == \"--prepare\" {\n                let keys: Vec<u64> = []\n                for i in 5..args.len() { try { keys.push(std.num.parse_u64(args[i])?) } catch { _ => {} } }\n                let needed = retake.engine.prepare_needed_sounds(args[1], args[2], args[3], args[4], keys)\n                let kit = retake.instruments.WithBuiltins.for_sounds(${band_prep}, needed.view_of())\n                let _ = retake.engine.prepare_sound(kit, args[1], args[2], args[3], args[4], keys)?\n                return 0\n            }\n"
+    let call = "            if args.len() != 2 && args.len() != 3 { return 2 }\n            let lane_sounds = retake.engine.song_lane_sounds(args[0])\n            let kit = retake.instruments.WithBuiltins.for_sounds(${band_render}, lane_sounds.view_of())\n            if lane_sounds.contains(\"rt_audio\") { kit.load_audio(args[0], if args.len() == 3 { args[2] } else { args[0] })? }\n            let _ = ${renderer}.render_song(kit, args[0], args[1])?\n"
     let end = "            0\n        } catch { e => {\n            std.sys.Stdio.eprintln(e.message())\n            1\n        } }\n    }\n}\n"
     "${top}${prep}${call}${end}"
 }
@@ -114,12 +154,14 @@ priv fn sources(root: str, song: str) -> Vec<Source> needs { std.sys.Fs } fails 
         }
     }
     let folder = std.path.join(song, "instruments")
-    let ns = song_namespace(read(std.path.join(folder, "band.blood"))?)?
+    let band_text = read(std.path.join(folder, "band.blood"))?
+    let ns = song_namespace(band_text)?
+    let loads_band = has_load_band(band_text)
     out.push(Source {
         name: "s/package.blood",
         text: "Package {\n    name: \"${ns}\"\n    deps: [Dep { name: \"retake.song\" }, Dep { name: \"retake.engine\" }, Dep { name: \"retake.instruments\" }${dep}]\n}\n",
     })
-    out.push(Source { name: "s/main.blood", text: program(ns, concert) })
+    out.push(Source { name: "s/main.blood", text: program(ns, concert, loads_band) })
     for name in names(folder)? {
         if name == "package.blood" { fail stop("instruments/package.blood is not allowed") }
         out.push(Source { name: "s/instruments/${name}", text: read(std.path.join(folder, name))? })
@@ -249,9 +291,13 @@ pub fn build_song(root: str, song: str) -> Built needs { std.sys.Fs, std.sys.Pro
 }
 
 /// Runs a built render program. The output folder is emptied first.
-pub fn run_render(built: Built, song: str, out: str) needs { std.sys.Fs, std.sys.Process } fails { Stop } {
+/// Hand edits and restored takes stage their score separately. Load the bank
+/// from the project so each drag can reuse its WAVs without copying them.
+pub fn run_render(built: Built, song: str, out: str, project: str = "") needs { std.sys.Fs, std.sys.Process } fails { Stop } {
     try { std.sys.Fs.remove_tree(out)? } catch { e => { fail stop("cannot clear ${line(out)} (${e.kind})") } }
-    let done: std.sys.Output = try { command(built.program, [song.clone(), out.clone()], retake.song.parent_folder(built.program, std.path.host_flavor()), 120, .None)? } catch {
+    let args: Vec<str> = [song.clone(), out.clone()]
+    if !project.is_empty() { args.push(project.clone()) }
+    let done: std.sys.Output = try { command(built.program, args, retake.song.parent_folder(built.program, std.path.host_flavor()), 120, .None)? } catch {
         std.sys.IoError { kind: .NotFound, .. } => { fail stop("cannot start the render program ${line(built.program)}") },
         e => { fail stop("the render did not finish (${e.kind}); look for a loop that never ends in instruments/") }
     }
@@ -284,5 +330,5 @@ pub fn ensure_cache(root: str, song: str, n: u64) needs { std.sys.Fs, std.sys.Pr
     for name in kept {
         write(std.path.join(copy, "instruments/${strip_snapshot_suffix(name)}"), read(std.path.join(folder, name))?)?
     }
-    run_render(build_song(root, copy)?, copy, cache)?
+    run_render(build_song(root, copy)?, copy, cache, song)?
 }

@@ -1086,3 +1086,55 @@ test "the default kick settles into its bass octave after the beater attack" {
         assert peak > 0.03
     }
 }
+
+test "audio clip crops stereo, resamples, transposes and respects the render cap" {
+    let bank = sampler.Bank.new()
+    let pcm: Vec<f32> = []
+    for i in 0..960 {
+        let v: f32 = if i >= 240 && i < 720 { 0.5 } else { -1.0 }
+        pcm.push(v)
+        pcm.push(-v)
+    }
+    bank.insert("audio/test.wav", sampler.Sample { pcm, rate: 24000 })
+    let t = trig("rt_audio", [retake.song.pitch_hz(60.0)], 1.0, 0)
+    t.audio = .Some(retake.song.AudioSource { file: "audio/test.wav", start: 0.01, end: 0.03 })
+    let base = play_audio(t, bank)
+    assert base.frames() == 960
+    for i in 48..base.frames() {
+        assert (base.samples[i * 2] - 0.45).abs() < 0.00001
+        assert (base.samples[i * 2 + 1] + 0.45).abs() < 0.00001
+    }
+    t.hz = [retake.song.pitch_hz(72.0)]
+    assert play_audio(t, bank).frames() == 480
+    t.max_frames = 120
+    assert play_audio(t, bank).frames() == 120
+}
+
+test "stretch preserves pitch across tempo changes and duration across pitch changes" {
+    let bank = sampler.Bank.new()
+    let pcm: Vec<f32> = []
+    for i in 0..24000 {
+        let v = (0.5 * std.f64.sin(TAU * 440.0 * i.to_f64() / 48000.0)).to_f32()
+        pcm.push(v)
+        pcm.push(-v)
+    }
+    bank.insert("audio/tone.wav", sampler.Sample { pcm })
+    for frames in [12000u64, 48000u64] {
+        for midi in [60.0f64, 72.0, 48.0] {
+            let t = trig("rt_audio", [retake.song.pitch_hz(midi)], frames.to_f64() / 48000.0, 0)
+            t.audio = .Some(retake.song.AudioSource { file: "audio/tone.wav", start: 0.0, end: 0.5, stretch: .Some(true) })
+            t.audio_seconds = t.gate
+            let full = play_audio(t, bank)
+            assert full.frames() == frames
+            let crossings: u64 = 0
+            for i in 1..frames {
+                if full.samples[i * 2 - 2] <= 0.0 && full.samples[i * 2] > 0.0 { crossings += 1 }
+                assert full.samples[i * 2] == -full.samples[i * 2 + 1]
+            }
+            let expected = 440.0 * std.f64.pow(2.0, (midi - 60.0) / 12.0) * t.gate
+            assert (crossings.to_f64() - expected).abs() <= 2.0
+            t.gate = 0.1
+            assert_prefix_bit_identical(full, play_audio(t, bank), 4800)
+        }
+    }
+}

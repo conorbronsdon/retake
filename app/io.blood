@@ -7,6 +7,7 @@ namespace retake.app
 pub enum MarkRef { Ticket { n: u64 }, Id { id: u64 } }
 
 pub enum IoCmd {
+    Shuffle { seq: u64, percent: u64 }
     SaveMix { mix: retake.mixer.MixerState, proposals_done: bool }
     NewMark { ticket: u64, start: f32, end: f32, lanes: Vec<str>, param: Option<retake.song.MarkParam> }
     Send { mark: MarkRef, words: str }
@@ -20,6 +21,7 @@ pub enum IoCmd {
     /// The person chose the scope of a mark.
     Scope { id: u64, scope: retake.song.MarkScope }
     Export { take: u64, folder: str }
+    OpenSongFolder
     /// Read the takes for the menu.
     ListTakes
     /// Put an older take beside the current one to hear it. 0 goes back.
@@ -153,6 +155,7 @@ priv fn load_take_with(dir: str, take: u64, mix: retake.mixer.MixerState, move k
     for i in 0..blocks.len() { sort_blocks(mut blocks[i]) }
 
     // Sections and tempo come from the take itself. An agent may be editing song.json now.
+    let shuffle: u64 = 50
     let tempo: f32 = 120.0
     let per_bar: u64 = 4
     let sections: Vec<SectionView> = []
@@ -176,7 +179,7 @@ priv fn load_take_with(dir: str, take: u64, mix: retake.mixer.MixerState, move k
                 for one in (note.pitch ?? "").split(" ") { if one.len() > 2 && one.byte(1) == 'b' { flats = true } }
                 notes.push(NoteInfo {
                     pattern: pattern.name.clone(), lane: pattern.lane.clone(), sound: retake.song.note_sound(song.lanes[lane], note),
-                    value: retake.song.note_copy(note), swing: (pattern.swing ?? 0.0).to_f32(),
+                    value: retake.song.note_copy(note), swing: (song.swing(pattern)).to_f32(),
                     total: (pattern.bars * song.beats_per_bar * 4).to_f64().to_f32(),
                 })
             }
@@ -197,6 +200,7 @@ priv fn load_take_with(dir: str, take: u64, mix: retake.mixer.MixerState, move k
                 b.note = line_of.lookup("${b.id} ${b.source}") ?? NO_NOTE
             }
         }
+        shuffle = song.shuffle ?? 50
         tempo = song.tempo.to_f32()
         per_bar = song.beats_per_bar
         song_name = song.name.clone()
@@ -237,6 +241,21 @@ priv fn load_take_with(dir: str, take: u64, mix: retake.mixer.MixerState, move k
         }
     } catch { _ => {} }
 
+    // Match the overview's 500 Hz envelope, only for imported audio lanes.
+    let audio_peaks: Vec<Vec<f32>> = []
+    for i in 0..lanes.len() {
+        let peaks: Vec<f32> = []
+        if lane_sounds[i].contains("rt_audio") {
+            for j in 0..((lanes[i].len() + 191) / 192) {
+                let peak: f32 = 0.0
+                for k in (j * 192)..std.num.min(j * 192 + 192, lanes[i].len()) {
+                    peak = std.f32.max(peak, lanes[i][k].abs())
+                }
+                peaks.push(peak)
+            }
+        }
+        audio_peaks.push(peaks)
+    }
     let set = retake.mixer.LaneSet { frames: info.frames, lanes, kicks, trim_db: 0.0 }
     let (peaks, lufs) = match move known {
         .Some(k) => k,
@@ -254,8 +273,8 @@ priv fn load_take_with(dir: str, take: u64, mix: retake.mixer.MixerState, move k
         clips.push([ClipView { start: c.start_frame.to_f32() / 48000.0, end: c.end_frame.to_f32() / 48000.0, pattern: c.pattern.clone() } for c in events.clips if c.lane == ids[i]])
     }
     let view = TakeView {
-        take, gen: 0, slot: 0, song_name, lane_ids: ids, lane_names: names, blocks, peaks,
-        frames: info.frames, tempo, beats_per_bar: per_bar, sections, lufs, info: infos, clips, notes, patterns, lane_sounds, flats,
+        take, gen: 0, slot: 0, song_name, lane_ids: ids, lane_names: names, blocks, peaks, audio_peaks,
+        frames: info.frames, tempo, shuffle, beats_per_bar: per_bar, sections, lufs, info: infos, clips, notes, patterns, lane_sounds, flats,
     }
     Loaded { view, set }
 }
@@ -798,6 +817,7 @@ pub fn source_lines(dir: str, refs: Vec<str>) -> Vec<SourceLine> needs { std.sys
 // ---- note edits ----
 
 priv enum HandJob {
+    Shuffle { seq: u64, percent: u64, keep: u64 }
     Edit { edits: Vec<HandEdit>, keep: u64 }
     Clip { hand: ClipHand, keep: u64 }
     Rec { hand: RecordHand, keep: u64 }
@@ -831,6 +851,7 @@ priv fn run_hand(dir: str, file: retake.song.HandFile) -> str needs { std.sys.Fs
 
 /// One queued hand-edit operation for ordered heterogeneous batching.
 pub enum HandItem {
+    Shuffle { seq: u64, percent: u64 }
     Edit { hand: HandEdit }
     Clip { hand: ClipHand }
     Record { hand: RecordHand }
@@ -859,6 +880,10 @@ pub fn prepare_hand_ops(
     let staged: Map<u64, str> = Map.new()
     for item in move items {
         match move item {
+            .Shuffle { seq: _, percent } => {
+                try { now = retake.song.apply_shuffle(now, percent)?.text } catch { _ => {} }
+                file.ops.push(.Shuffle { percent })
+            },
             .Edit { hand } => {
                 let HandEdit { seq, restores, edit } = move hand
                 if restores is .Some(k) { edit.restore = lookup_snapshot(staged, texts, k) }
@@ -982,6 +1007,7 @@ priv fn flush_hand_ops(
     let upto: u64 = 0
     for item in items {
         let seq: u64 = match item {
+            .Shuffle { seq, percent: _ } => seq,
             .Edit { hand } => hand.seq,
             .Clip { hand } => hand.seq,
             .Record { hand } => hand.seq,
@@ -1018,6 +1044,10 @@ priv fn hand_runner(dir: str, jobs: std.sync.Channel<HandJob>, done: std.sync.Ch
         let warm = false
         for job in move batch {
             match move job {
+                .Shuffle { seq, percent, keep: k } => {
+                    items.push(.Shuffle { seq, percent })
+                    if k != 0 { keep.push(k) }
+                },
                 .Edit { edits: more, keep: k } => {
                     for one in move more { items.push(.Edit { hand: one }) }
                     if k != 0 { keep.push(k) }
@@ -1046,8 +1076,20 @@ priv fn hand_runner(dir: str, jobs: std.sync.Channel<HandJob>, done: std.sync.Ch
     }
 }
 
+/// Use the actual project path as one argument, even when the displayed path is shortened.
+fn open_song_folder(dir: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let program = if std.os.target() is .MacOs { "/usr/bin/open" }
+        else if std.os.target() is .Windows { "explorer.exe" }
+        else { "xdg-open" }
+    let cmd = std.sys.command(program)
+    cmd.args.push(std.sys.Fs.resolve(dir)?)
+    cmd.timeout_ns = 5000000000
+    let done = std.sys.Process.run_status(cmd)?
+    done.status is .Code { code: 0 } || (std.os.target() is .Windows && done.status is .Code { code: 1 })
+}
+
 priv fn Io.run_cmd(mut io: Io, move cmd: IoCmd, sets: std.sync.Channel<SetMsg>, events: std.sync.Channel<IoEvent>)
-    needs { std.sys.Fs } fails { retake.song.SongError, std.sys.IoError }
+    needs { std.sys.Fs, std.sys.Process } fails { retake.song.SongError, std.sys.IoError }
 {
     match move cmd {
         .SaveMix { mix, proposals_done } => {
@@ -1088,6 +1130,10 @@ priv fn Io.run_cmd(mut io: Io, move cmd: IoCmd, sets: std.sync.Channel<SetMsg>, 
             }
             if !said.is_empty() { notice(events, move said) }
         },
+        .OpenSongFolder => {
+            let opened = try { open_song_folder(io.dir)? } catch { _ => false }
+            if !opened { notice(events, "Could not open the song folder. ${io.dir}") }
+        },
         .Export { take, folder } => io.export(take, folder, events)?,
         .ListTakes => io.list_takes(events)?,
         .ViewTake { take } => io.viewing = take,
@@ -1107,13 +1153,13 @@ priv fn Io.run_cmd(mut io: Io, move cmd: IoCmd, sets: std.sync.Channel<SetMsg>, 
             let _ = events.try_send(IoEvent.Source { lines: source_lines(io.dir, refs) })
         },
         // The io loop hands these to the runner.
-        .Hand { edits: _ } | .Clips { hand: _ } | .Record { hand: _ } | .Track { hand: _ } => {},
+        .Shuffle { .. } | .Hand { edits: _ } | .Clips { hand: _ } | .Record { hand: _ } | .Track { hand: _ } => {},
         .Quit => {},
     }
 }
 
 priv fn run_or_report(mut io: Io, move cmd: IoCmd, sets: std.sync.Channel<SetMsg>, events: std.sync.Channel<IoEvent>)
-    needs { std.sys.Fs }
+    needs { std.sys.Fs, std.sys.Process }
 {
     try {
         io.run_cmd(move cmd, sets, events)?
@@ -1192,6 +1238,11 @@ pub fn io_task(dir: str, cmds: std.sync.Channel<IoCmd>, events: std.sync.Channel
                 }
                 if cmd is .Ping { pings += 1 }
                 match move cmd {
+                    .Shuffle { seq, percent } => {
+                        io.quick = true
+                        sent = seq
+                        let _ = jobs.try_send(.Shuffle { seq, percent, keep: io.viewing })
+                    },
                     .Hand { edits } => if !edits.is_empty() {
                         io.quick = true
                         sent = edits[edits.len() - 1].seq

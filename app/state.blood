@@ -4,6 +4,7 @@ namespace retake.app
 
 pub enum Action {
     Io { cmd: IoCmd }
+    AudioClip { lane: Option<u64>, note: Option<u64> }
     ChooseExportFolder { take: u64 }
     /// The mixer changed: write it to the live graph and to mixer.json.
     Mix { proposals_done: bool }
@@ -47,6 +48,7 @@ pub enum SliderEv {
 /// The pointer on the timeline, in its own coordinates.
 @derive(Copy)
 pub enum Pointer {
+    Cancel
     Down { x: f32, y: f32, w: f32 }
     Move { x: f32, y: f32, w: f32 }
     Leave
@@ -61,6 +63,8 @@ pub enum Msg {
     /// Arrow keys: a beat, or a bar with Shift.
     Arrow { dir: i32, bar: bool }
     ToggleLoop
+    Shuffle { delta: i64 }
+    ShuffleDrag { ev: SliderEv }
     ToggleB
     Listen { b: bool }
     /// Take back the last live change.
@@ -82,6 +86,7 @@ pub enum Msg {
     ChooseSound { sound: str }
     PrepUpdateStatus { status: PrepStatus }
     TrackMenu
+    AudioClip { lane: Option<u64>, note: Option<u64> }
     AddTrack { id: str, name: str, sounds: Vec<str> }
     DeleteTrack { lane: u64 }
     DeleteActiveTrack
@@ -157,6 +162,7 @@ pub enum Msg {
     AnswerText { text: str }
     ShowRejected
     CopyCommand
+    OpenSongFolder
     ShowTab { tab: Tab }
     OpenCode { id: u64 }
     Drawer
@@ -219,7 +225,7 @@ pub struct Typing { pub lane: u64, pub control: retake.mixer.Control, pub text: 
 pub struct State {
     pub takes: Vec<TakeItem> = []
     pub take_menu: bool = false
-    /// The macOS menu bar has Settings, Export, the takes and the side panel. The top bar has no buttons.
+    /// The macOS menu bar has Settings, Export, the takes and the side panel. The folder link stays below the window drag area.
     pub native_menu: bool = false
     /// The mark whose scope menu is open.
     pub scope_menu: Option<u64> = .None
@@ -251,6 +257,8 @@ pub struct State {
     pub pending: Vec<Pending> = []
     pub clip_drag: Option<ClipDrag> = .None
     pub clip_pending: Vec<ClipPending> = []
+    pub shuffle_drag: Option<(f32, u64, u64)> = .None
+    pub shuffle_pending: Vec<(u64, u64)> = []
     pub track_pending: Vec<u64> = []
     /// Clips copied with Cmd+C / Cmd+X, ready for Cmd+V.
     pub clip_board: Vec<CopiedClip> = []
@@ -305,6 +313,8 @@ pub struct State {
     pub rack_levels: [f32; 4] = [-120.0,-120.0,-120.0,0.0]
     pub lufs: f32 = -120.0
     pub loop_on: Option<Select> = .None
+    pub ruler_loop: Option<Select> = .None
+    pub loop_drag: Option<LoopDrag> = .None
     pub select: Option<Select> = .None
     pub drag: Option<Drag> = .None
     pub curve_drag: Option<CurveDrag> = .None
@@ -582,6 +592,10 @@ pub fn undo(mut s: State) {
                 record_back(mut s, seq, edit)
                 return
             },
+            .Shuffle { seq: _, before } => {
+                queue_shuffle(mut s, before)
+                return
+            },
             .Track { seq, edit } => {
                 track_back(mut s, seq, edit)
                 return
@@ -679,16 +693,23 @@ priv fn toggle_loop(mut s: State) {
     } else if s.open_mark is .Some(id) && mark_index(s, id) is .Some(i) && s.marks[i].range.seconds.len() == 2 {
         let r = s.marks[i].range.seconds
         Select { start: r[0].s.to_f32(), end: r[1].s.to_f32(), lane: .None }
+    } else if s.ruler_loop is .Some(saved) {
+        saved
     } else if v.section_at(s.pos) is .Some(i) {
         Select { start: v.sections[i].start, end: v.sections[i].end, lane: .None }
     } else {
         Select { start: 0.0, end: v.seconds(), lane: .None }
     }
+    enable_loop(mut s, range)
+}
+
+priv fn enable_loop(mut s: State, range: Select) {
     let start = std.f32.max(range.start, 0.0)
-    let end = std.f32.max(range.end, 0.0)
-    if end - start < 0.05 { return }
+    let end = std.f32.min(range.end, song_seconds(s))
+    if end - start < 0.04999 { return }
     s.loop_on = .Some(Select { start, end, lane: range.lane, param: range.param })
-    s.out.push(.Loop { start: (start * 48000.0).to_u64(), end: (end * 48000.0).to_u64() })
+    s.out.push(.Loop { start: std.f32.round(start * 48000.0).to_u64(), end: std.f32.round(end * 48000.0).to_u64() })
+    if s.pos < start || s.pos >= end { seek(mut s, start) }
 }
 
 // ---- marks ----
@@ -803,10 +824,17 @@ priv fn timeline_pointer(mut s: State, p: Pointer) {
     let lay = layout_of(s)
     let span = shown_span(s)
     match p {
+        .Cancel => {
+            if s.loop_drag.is_some() {
+                cancel_loop_drag(mut s)
+            } else {
+                timeline_pointer(mut s, .Up { x: 0.0, w: 1.0 })
+            }
+        },
         .Down { x, y, w } => {
             let t = std.f32.clamp(span.time(x, w), 0.0, v.seconds())
             if y < 48.0 {
-                seek(mut s, t)
+                if y >= 24.0 { begin_loop(mut s, x, w, t) } else { seek(mut s, t) }
                 return
             }
             if y < 76.0 {
@@ -846,9 +874,16 @@ priv fn timeline_pointer(mut s: State, p: Pointer) {
             if s.clip_drag is .None { s.grab = .None }
         },
         .Move { x, y, w } => {
+            if s.loop_drag.is_some() { drag_loop(mut s, x, w); return }
             if drag_clip(mut s, x, w) { return }
             if drag_note(mut s, x, y, w) { return }
             let .Some(d) = s.drag else {
+                if y >= 24.0 && y < 48.0 {
+                    ruler_cursor(mut s, x, w)
+                    s.hover = .None
+                    point_at_mark(mut s, .None)
+                    return
+                }
                 let (cursor, grab) = note_cursor(s, x, y, w)
                 s.cursor = cursor
                 s.grab = grab
@@ -863,7 +898,23 @@ priv fn timeline_pointer(mut s: State, p: Pointer) {
             s.picked = .None
             s.select = .Some(Select { start: std.f32.min(d.t, t), end: std.f32.max(d.t, t), lane: d.lane })
         },
-        .Up { x: _, w: _ } => {
+        .Up { x, w } => {
+            if s.loop_drag.is_some() {
+                drag_loop(mut s, x, w)
+                let .Some(d) = s.loop_drag.take() else { return }
+                if d.preview is .Some(bounds) {
+                    let r = Select { start: bounds.start, end: bounds.end, lane: .None }
+                    s.ruler_loop = .Some(r)
+                    s.select = .None
+                    s.picked = .None
+                    enable_loop(mut s, r)
+                } else {
+                    seek(mut s, d.time)
+                }
+                s.grab = .None
+                s.cursor = .Default
+                return
+            }
             if drop_clip(mut s) || drop_note(mut s) { return }
             let .Some(d) = s.drag.take() else { return }
             // A drag only selects. M or the Mark button makes the mark.
@@ -975,7 +1026,7 @@ priv fn zoom_to(mut s: State, start: f32, end: f32) {
 pub fn follow(mut s: State, was: f32) -> bool {
     let span = shown_span(s)
     let end = span.t0 + span.dur
-    if !s.playing || s.span.dur >= song_seconds(s) || was < span.t0 || was > end { return false }
+    if s.loop_drag.is_some() || !s.playing || s.span.dur >= song_seconds(s) || was < span.t0 || was > end { return false }
     if s.pos >= span.t0 && s.pos < end { return false }
     s.span = Span { t0: std.f32.clamp(s.pos, 0.0, std.f32.max(song_seconds(s) - s.span.dur, 0.0)), dur: s.span.dur }
     true
@@ -1063,8 +1114,8 @@ priv fn close_scope_menu(mut s: State) {
 /// A press or a key for another control is outside the scope menu.
 priv fn leaves_scope_menu(msg: Msg) -> bool {
     match msg {
-        .TogglePlay | .ToggleLoop | .Rewind | .TakeMenu | .ZoomStep { .. } | .ZoomFit | .WholeSong | .Listen { .. } | .ToggleB |
-        .Export | .Drawer | .ShowTab { .. } | .OpenMark { .. } | .StepMark { .. } | .MarkDown | .MarkPress { .. } |
+        .TogglePlay | .ToggleLoop | .Shuffle { .. } | .Rewind | .TakeMenu | .ZoomStep { .. } | .ZoomFit | .WholeSong | .Listen { .. } | .ToggleB |
+        .OpenSongFolder | .Export | .Drawer | .ShowTab { .. } | .OpenMark { .. } | .StepMark { .. } | .MarkDown | .MarkPress { .. } |
         .Undo | .UndoLast | .UndoMark { .. } | .DismissNotice | .DeleteNote | .CopyClips | .CutClips |
         .PasteClips | .DuplicateClips | .SplitClips | .SelectAll | .Arm { .. } | .ToggleRecord | .Settings | .TrackMenu | .MidiLearn | .MidiMapMenu => true,
         _ => false,
@@ -1105,6 +1156,7 @@ pub fn update(mut s: State, move msg: Msg) {
         .TogglePlay => {
             if s.cur is .None || s.lost is .Some(_) { return }
             if s.playing && s.recording is .Some(_) { finish_recording(mut s) }
+            if !s.playing && s.loop_on is .Some(r) && (s.pos < r.start || s.pos >= r.end) { seek(mut s, r.start) }
             s.playing = !s.playing
             s.out.push(if s.playing { .Play } else { .Pause })
         },
@@ -1136,12 +1188,34 @@ pub fn update(mut s: State, move msg: Msg) {
         },
         .ChooseSound { sound } => choose_armed_sound(mut s, sound),
         .PrepUpdateStatus { status } => s.prep_status = .Some(status),
+        .Shuffle { delta } => adjust_shuffle(mut s, delta),
+        .ShuffleDrag { ev } => {
+            match ev {
+                .Grab { x } => if s.cur is .Some(t) {
+                    let before = shown_shuffle(s,t)
+                    s.shuffle_drag = .Some((x, before, before))
+                },
+                .Drag { x, .. } => if s.shuffle_drag is .Some(d) {
+                    let value = std.f32.clamp(d.1.to_f32() + (x - d.0) / 5.0, 50.0, 75.0)
+                    s.shuffle_drag = .Some((d.0, d.1, value.round().to_u64()))
+                },
+                .Drop => if s.shuffle_drag.take() is .Some(d) && d.1 != d.2 {
+                    adjust_shuffle(mut s, d.2.to_i64() - d.1.to_i64())
+                },
+                .Release => { s.shuffle_drag = .None; adjust_shuffle(mut s, 0) },
+                _ => s.shuffle_drag = .None,
+            }
+        },
         .TrackMenu => {
             s.track_menu = !s.track_menu
             s.take_menu = false
             s.settings_open = false
             s.sound_menu = false
             s.midi_map_open = false
+        },
+        .AudioClip { lane, note } => {
+            s.track_menu = false
+            if s.recording.is_none() { s.out.push(.AudioClip { lane, note }) }
         },
         .AddTrack { id, name, sounds } => add_track(mut s, id, name, sounds),
         .DeleteTrack { lane } => delete_track(mut s, lane),
@@ -1297,6 +1371,7 @@ pub fn update(mut s: State, move msg: Msg) {
         },
         .FxToggle { lane, control } => if s.midi_learn { midi_learn_pick(mut s, lane, control) } else { toggle(mut s, lane, control) },
         .Close => {
+            if s.loop_drag.is_some() { cancel_loop_drag(mut s); return }
             if s.recording is .Some(_) {
                 cancel_recording(mut s)
                 return
@@ -1500,6 +1575,7 @@ pub fn update(mut s: State, move msg: Msg) {
         },
         .AnswerText { text } => s.answer = move text,
         .ShowRejected => s.show_rejected = !s.show_rejected,
+        .OpenSongFolder => s.out.push(.Io { cmd: .OpenSongFolder }),
         .CopyCommand => {
             s.out.push(.Copy { text: next_command(s) })
             s.notice = "Copied"
@@ -1897,6 +1973,11 @@ pub fn apply_event(mut s: State, move ev: IoEvent) {
                 }
             }
             let dur = song_seconds(s)
+            if s.loop_drag.is_some() { cancel_loop_drag(mut s) }
+            if s.ruler_loop is .Some(saved) && saved.start >= dur { s.ruler_loop = .None }
+            if s.loop_on is .Some(lp) && lp.end > dur {
+                if dur - lp.start < 0.05 { toggle_loop(mut s) } else { enable_loop(mut s, lp) }
+            }
             if fitted || s.span.dur >= dur { whole_song(mut s) }
             else { s.span = pan_by(s.span, 0.0, dur) }
             changed(mut s)
@@ -1956,4 +2037,26 @@ pub fn apply_event(mut s: State, move ev: IoEvent) {
         },
         .HandDone { upto, error } => hand_done(mut s, upto, error),
     }
+}
+
+/// Subsequent presses work from the latest request while a take renders.
+fn shown_shuffle(s: State, t: TakeView) -> u64 {
+    if s.shuffle_pending.is_empty() { return t.shuffle }
+    s.shuffle_pending[s.shuffle_pending.len() - 1].1
+}
+
+fn queue_shuffle(mut s: State, percent: u64) {
+    s.seq += 1
+    s.shuffle_pending.push((s.seq, percent))
+    s.out.push(.Io { cmd: .Shuffle { seq: s.seq, percent } })
+}
+
+fn adjust_shuffle(mut s: State, delta: i64) {
+    let .Some(t) = s.cur else { return }
+    if s.recording.is_some() { s.notice = "Finish recording before changing shuffle."; return }
+    let before = shown_shuffle(s, t)
+    let percent = if delta == 0 { 50u64 } else { std.num.clamp(before.to_i64() + delta, 50, 75).to_u64() }
+    if before == percent { return }
+    queue_shuffle(mut s, percent)
+    remember_change(mut s, .Shuffle { seq: s.seq, before })
 }

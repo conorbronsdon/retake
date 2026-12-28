@@ -72,7 +72,7 @@ priv fn remove_lane_text(text: str, lane_id: str) -> str fails { SongError } {
 /// True when everything outside `lane_id` (its lane entry, patterns, and placements) matches.
 fn same_song_outside_lane(a: Song, b: Song, lane_id: str) -> bool {
     if a.format != b.format || a.name != b.name || a.engine_version != b.engine_version
-        || a.tempo != b.tempo || a.beats_per_bar != b.beats_per_bar
+        || a.shuffle != b.shuffle || a.tempo != b.tempo || a.beats_per_bar != b.beats_per_bar
         || !same_sections(a.sections, b.sections)
     { return false }
     let la: u64 = 0

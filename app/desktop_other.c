@@ -113,3 +113,7 @@ void retake_bg_order_front(void) {
     EnumThreadWindows(GetCurrentThreadId(), to_front, 0);
 #endif
 }
+
+int32_t retake_menu_audio_clip(const uint8_t *input, uint64_t len, uint8_t *out, uint64_t cap) {
+    return -1;
+}

@@ -140,3 +140,148 @@ void retake_menu_take(uint64_t number, const uint8_t *label, uint64_t len, uint6
         [takes addItem:i];
     }
 }
+
+#import <AVFoundation/AVFoundation.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+
+// Decode once, in bounded chunks. Repeated placements read the same project WAV.
+static BOOL writeProjectAudio(AVAudioFile *source, NSURL *url) {
+    AVAudioFormat *format = source.processingFormat;
+    NSDictionary *settings = @{ AVFormatIDKey: @(kAudioFormatLinearPCM),
+        AVSampleRateKey: @(format.sampleRate), AVNumberOfChannelsKey: @(format.channelCount),
+        AVLinearPCMBitDepthKey: @32, AVLinearPCMIsFloatKey: @YES,
+        AVLinearPCMIsBigEndianKey: @NO, AVLinearPCMIsNonInterleaved: @NO };
+    AVAudioFile *dest = [[AVAudioFile alloc] initForWriting:url settings:settings error:nil];
+    if (!dest) return NO;
+    AVAudioPCMBuffer *buf = [[AVAudioPCMBuffer alloc] initWithPCMFormat:format frameCapacity:16384];
+    BOOL ok = buf != nil;
+    while (ok && source.framePosition < source.length) {
+        @autoreleasepool {
+            ok = [source readIntoBuffer:buf error:nil] && buf.frameLength &&
+                 [dest writeFromBuffer:buf error:nil];
+        }
+    }
+#if !__has_feature(objc_arc)
+    [buf release];
+    [dest release];
+#endif
+    return ok;
+}
+
+// A second cut from the same recording shares its WAV. Never replace media
+// that another clip or an earlier take still points at.
+static NSString *importProjectAudio(NSString *project, NSURL *url, AVAudioFile *src) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSURL *dir = [[NSURL fileURLWithPath:project isDirectory:YES] URLByAppendingPathComponent:@"audio" isDirectory:YES];
+    if (![fm createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil]) return nil;
+    NSURL *temp = [dir URLByAppendingPathComponent:[NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"wav"]];
+    if (!writeProjectAudio(src,temp)) { [fm removeItemAtURL:temp error:nil]; return nil; }
+    NSString *base = url.lastPathComponent.stringByDeletingPathExtension;
+    base = [[base componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@":\\\n\r"]] componentsJoinedByString:@"-"];
+    if (!base.length || [base lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 232) base = @"Clip";
+    for (NSInteger i = 1; ; i++) {
+        NSString *name = i == 1 ? [base stringByAppendingPathExtension:@"wav"] : [NSString stringWithFormat:@"%@ %ld.wav",base,(long)i];
+        NSURL *dest = [dir URLByAppendingPathComponent:name];
+        if (![fm fileExistsAtPath:dest.path]) {
+            if (![fm moveItemAtURL:temp toURL:dest error:nil]) { [fm removeItemAtURL:temp error:nil]; return nil; }
+        } else {
+            if (![fm contentsEqualAtPath:temp.path andPath:dest.path]) continue;
+            [fm removeItemAtURL:temp error:nil];
+        }
+        return [@"audio" stringByAppendingPathComponent:name];
+    }
+}
+
+static int32_t audioForm(NSDictionary *input, NSURL *url, AVAudioFile *src, uint8_t *out, uint64_t cap) {
+    if (!src || src.processingFormat.channelCount > 2 || src.length <= 0) return -1;
+    double seconds = src.length / src.processingFormat.sampleRate;
+    NSString *file = input[@"file"];
+    BOOL edit = file.length > 0;
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.messageText = url.lastPathComponent;
+    alert.informativeText = [NSString stringWithFormat:@"%.3f s  •  %@ beats per bar.\nSet a length in beats to stretch independently of pitch. Use 0 for tape speed.\n%@", seconds, input[@"beats_per_bar"],
+        edit ? @"Changes apply to every repeat of this pattern." : @"The song keeps a local WAV copy."];
+    NSArray *labels = @[@"Source start (s)", @"Source end (s)", @"Pitch (semitones)", @"Stretch to (beats)", @"Start bar"];
+    NSArray *values = @[input[@"start"], edit ? input[@"end"] : @(seconds), input[@"pitch"], input[@"beats"], input[@"bar"]];
+    int rows = edit ? 4 : 5;
+    NSView *view = [[NSView alloc] initWithFrame:NSMakeRect(0,0,290,rows*32)];
+    NSTextField *fields[5];
+    for (int i=0; i<rows; i++) {
+        int y = (rows-1-i)*32;
+        NSTextField *label = [NSTextField labelWithString:labels[i]];
+        label.frame = NSMakeRect(0,y+3,145,22);
+        [view addSubview:label];
+        fields[i] = [[NSTextField alloc] initWithFrame:NSMakeRect(146,y,144,25)];
+        fields[i].stringValue = [values[i] stringValue];
+        [view addSubview:fields[i]];
+        if (i) fields[i-1].nextKeyView = fields[i];
+#if !__has_feature(objc_arc)
+        [fields[i] release];
+#endif
+    }
+    alert.accessoryView = view;
+    [alert addButtonWithTitle:edit ? @"Apply" : @"Add Clip"];
+    [alert addButtonWithTitle:@"Cancel"];
+    alert.window.initialFirstResponder = fields[0];
+#if !__has_feature(objc_arc)
+    [view release];
+    [alert autorelease];
+#endif
+    double v[5] = {0,0,0,0,1};
+    for (;;) {
+        if ([alert runModal] != NSAlertFirstButtonReturn) return 0;
+        BOOL ok = YES;
+        for (int i=0; i<rows; i++) {
+            NSScanner *scan = [NSScanner scannerWithString:[fields[i].stringValue stringByReplacingOccurrencesOfString:@"," withString:@"."]];
+            if (![scan scanDouble:&v[i]] || !scan.isAtEnd || !isfinite(v[i])) ok = NO;
+        }
+        if (ok && v[0]>=0 && v[1]<=seconds+1e-9 &&
+            round(v[1]*src.processingFormat.sampleRate)>round(v[0]*src.processingFormat.sampleRate) &&
+            v[3]>=0 && fabs(v[2])<=48 && floor(v[2])==v[2] && v[4]>=1 && floor(v[4])==v[4] && v[4]<=[input[@"bars"] doubleValue]) {
+            double room = edit ? [input[@"room"] doubleValue] : ([input[@"bars"] doubleValue] - v[4] + 1) * [input[@"beats_per_bar"] doubleValue];
+            if (v[3] > room) {
+                alert.informativeText = [NSString stringWithFormat:@"There are %g beats left in this %@. Choose a shorter length or use 0 for tape speed.", room, edit ? @"pattern" : @"song"];
+                continue;
+            }
+            double bars = v[3] > 0 ? ceil(v[3] / [input[@"beats_per_bar"] doubleValue]) : ceil((v[1]-v[0]) / exp2(v[2]/12.0) / [input[@"bar_seconds"] doubleValue]);
+            for (NSArray *span in input[@"occupied"]) {
+                if (v[4] < [span[1] doubleValue] && v[4]+bars > [span[0] doubleValue]) ok = NO;
+            }
+            if (ok) break;
+            alert.informativeText = @"A clip already occupies those bars. Choose an empty range.";
+            continue;
+        }
+        alert.informativeText = [NSString stringWithFormat:@"Choose a range within %.8f seconds, whole semitones from −48 to 48, a beat length within the song and a bar from 1 to %@.",seconds,input[@"bars"]];
+    }
+    if (!edit) {
+        file = importProjectAudio(input[@"dir"], url, src);
+        if (!file) return -1;
+    }
+    NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"file":file, @"start":@(v[0]), @"end":@(v[1]), @"pitch":@((int)v[2]), @"bar":@((int)v[4]), @"beats":@(v[3])} options:0 error:nil];
+    if (!data.length || data.length > cap) return -1;
+    [data getBytes:out length:data.length];
+    return (int32_t)data.length;
+}
+
+int32_t retake_menu_audio_clip(const uint8_t *bytes, uint64_t len, uint8_t *out, uint64_t cap) {
+    @autoreleasepool {
+        NSDictionary *input = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:bytes length:len] options:0 error:nil];
+        NSURL *url;
+        if ([input[@"file"] length]) {
+            url = [[NSURL fileURLWithPath:input[@"dir"] isDirectory:YES] URLByAppendingPathComponent:input[@"file"]];
+        } else {
+            NSOpenPanel *panel = [NSOpenPanel openPanel];
+            panel.title = @"Choose an audio clip";
+            panel.prompt = @"Choose Audio";
+            if (@available(macOS 11.0, *)) panel.allowedContentTypes = @[UTTypeAudio];
+            if ([panel runModal] != NSModalResponseOK) return 0;
+            url = panel.URL;
+        }
+        AVAudioFile *source = [[AVAudioFile alloc] initForReading:url error:nil];
+        int32_t result = audioForm(input,url,source,out,cap);
+#if !__has_feature(objc_arc)
+        [source release];
+#endif
+        return result;
+    }
+}

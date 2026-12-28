@@ -145,6 +145,20 @@ Choose **+ Track** to play an instrument. Click its name below to read the sourc
 | [Bowed Tibetan Bowl](instruments/chimerax_singing_bowl.blood) | Sustained tones building into a chord | [▶ 13s](https://nodetool.ai/retake/instruments.html#singing_bowl) |
 | [Handpan](instruments/chimerax_handpan.blood) | A repeating low D surrounded by ringing accents | [▶ 10s](https://nodetool.ai/retake/instruments.html#handpan) |
 
+## Global shuffle
+
+Drag **Shuffle** horizontally in the transport. Release to render one change, or use **−** and **+** for single percentage points. Double-click the percentage to reset. **Cmd+Z** undoes a change.
+
+At **50%** the sixteenths are straight. **60%** delays the second sixteenth of each pair by 20% of a sixteenth, about 29 ms at 105 BPM. **67%** is close to triplets. The maximum is **75%**. The song stores the percentage in `song.json` as `"shuffle": 60`. Omitting the field gives 50%.
+
+Shuffle moves note and audio slice starts on all tracks. It preserves manual offsets and leaves the timing inside recorded audio intact. Pattern swing adds to the global delay up to a combined half-sixteenth. To match a recording with a variable groove, cut the hits individually and use their shifts for the remaining timing differences.
+
+## Loop playback
+
+Drag across the numbered bar ruler to set a loop. The orange band snaps to the visible grid. Drag either edge to resize it, or drag the middle to move it. Hold Shift to draw a new range over an existing loop. Hold Command while starting a drag to bypass snapping. Escape cancels a drag.
+
+Click **Loop** or press **L** to toggle playback looping. A selection or open mark takes priority over the last ruler range. With no range, Retake loops the current section. Press **Space** to play or pause.
+
 ## Mark a moment
 
 - Hold `M` while something bothers you. The mark starts 1.5 s before the press.
@@ -227,6 +241,22 @@ On macOS, the menu bar has these commands. On Linux and Windows, they are button
 
 - Click **+ Track** in the track header column next to **Mix** (or press `Cmd+Shift+N`) to add a new track with any [built-in instrument](#instruments) or any instrument from the current song. The new track arms automatically for MIDI playing and recording.
 - To delete a track, click its name to open its strip and click **Delete track**, or press `Cmd+Backspace` while the track is open or armed. `Cmd+Z` restores the track along with all of its patterns and clips.
+
+## Audio tracks
+
+On macOS, choose **+ Track → Audio Track…** and select a mono or stereo file such as a WAV, MP3, AIFF or M4A. Set the source start and end in seconds, pitch in whole semitones, and the first bar. The default bar follows the playhead. Click **+** beside the track name to add another clip in empty bars.
+
+Select the clip header and click **Edit Clip…** in the bottom strip to change the source range or pitch. Repeats share those settings. Import the file again for an independent cut. Retake reuses the project WAV when the decoded file and name match. Drag the clip header to move it and extend the right edge to loop the pattern. Undo works with **Cmd+Z**.
+
+Set **Stretch to (beats)** to fit the selected audio to the song tempo. In 4/4, enter **4** for one bar or **8** for two bars. Fractional beats work too. Pitch then changes independently of duration, so you can transpose a loop without losing its timing. For a stretched clip, resizing the note changes the target length. Very large changes can soften attacks or introduce audible repetition.
+
+Leave the value at **0** for tape speed. At +12 semitones a one-second region then plays in half a second. New clips occupy whole bars, with silence after the source ends. The song end limits new clips, and the pattern end limits edits.
+
+Retake stores decoded WAVs in the song’s `audio/` folder. Keep it with `song.json` when moving the project. Removing a clip leaves its file available to older takes. The renderer on all platforms also accepts WAV references in `samples/`. An `rt_audio` lane uses notes like this one, with C4 at original pitch. With `stretch` enabled, `len` specifies the target in sixteenths. Otherwise it caps playback.
+
+```json
+{"at":"1.1.1","len":4,"pitch":"C5","audio":{"file":"audio/voice.wav","start":0.25,"end":1.25,"stretch":true}}
+```
 
 ## MIDI Learn
 

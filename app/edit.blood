@@ -21,6 +21,7 @@ pub struct Pending { pub seq: u64, pub note: u64, pub after: retake.song.Note }
 
 /// One change that Cmd+Z can take back, oldest first.
 pub enum Change {
+    Shuffle { seq: u64, before: u64 }
     Band { band: u64, hz: retake.mixer.Entry, db: retake.mixer.Entry }
     Mix { lane_id: str, control: retake.mixer.Control, entry: retake.mixer.Entry }
     /// The edits of one gesture, in the order they were made.
@@ -190,6 +191,11 @@ priv fn dragged(base: retake.song.Note, kind: DragKind, pitched: bool, dy: f32, 
         } else {
             louder(base, signed(std.f32.round(0.0 - dy / PT_PER_HALF_DB)))
         },
+    }
+    if base.audio is .Some(source) && source.stretch != .Some(true) && out.pitch != base.pitch {
+        let was = retake.song.parse_pitch(base.pitch ?? "C4") ?? 60.0
+        let now = retake.song.parse_pitch(out.pitch ?? "C4") ?? 60.0
+        out.len = std.f64.min((total - step_of(base, bpb)).to_f64(), base.len * std.f64.pow(2.0, (was - now) / 12.0))
     }
     if !retake.song.same_note(out, base) { out.hand = .Some(true) }
     out
@@ -887,6 +893,7 @@ pub fn take_back(mut s: State, edits: Vec<HandEdit>) {
 /// The io task is done with the edits up to `upto`.
 pub fn hand_done(mut s: State, upto: u64, error: str) {
     if error.is_empty() {
+        s.shuffle_pending = [p for p in s.shuffle_pending if p.0 > upto]
         let left: Vec<Pending> = [Pending { seq: p.seq, note: p.note, after: retake.song.note_copy(p.after) } for p in s.pending if p.seq > upto]
         s.pending = left
         s.clip_pending = [ClipPending { seq: p.seq, edit: clip_edit_copy(p.edit) } for p in s.clip_pending if p.seq > upto]
@@ -896,6 +903,8 @@ pub fn hand_done(mut s: State, upto: u64, error: str) {
     }
     // Only failed edits up to `upto` go back; still-queued jobs (seq > upto) stay.
     let failed: Set<u64> = Set.new()
+    for p in s.shuffle_pending { if p.0 <= upto { let _ = failed.insert(p.0) } }
+    s.shuffle_pending = [p for p in s.shuffle_pending if p.0 > upto]
     for p in s.pending { if p.seq <= upto { let _ = failed.insert(p.seq) } }
     for p in s.clip_pending { if p.seq <= upto { let _ = failed.insert(p.seq) } }
     for seq in s.track_pending { if seq <= upto { let _ = failed.insert(seq) } }
@@ -903,6 +912,7 @@ pub fn hand_done(mut s: State, upto: u64, error: str) {
     let k: u64 = 0
     while k < s.undo.len() {
         let gone = match s.undo[k] {
+            .Shuffle { seq, before: _ } => failed.contains(seq),
             .Notes { edits } => {
                 let hit = false
                 for e in edits { if failed.contains(e.seq) { hit = true; break } }

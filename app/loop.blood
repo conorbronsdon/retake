@@ -1,0 +1,84 @@
+namespace retake.app
+
+@derive(Copy, Eq)
+pub enum LoopPart { Draw, Left, Right, Body }
+
+@derive(Copy)
+pub struct LoopRange { pub start: f32, pub end: f32 }
+
+@derive(Copy)
+pub struct LoopDrag {
+    pub x: f32, pub time: f32, pub part: LoopPart, pub base: LoopRange,
+    pub step: f32, pub preview: Option<LoopRange> = .None,
+}
+
+priv fn loop_part(s: State, x: f32, w: f32) -> LoopPart {
+    let .Some(r) = s.loop_on else { return .Draw }
+    if s.keys.shift { return .Draw }
+    let span = shown_span(s)
+    let a = span.x(r.start, w)
+    let b = span.x(r.end, w)
+    let grip = std.f32.min(7.0, (b - a) * 0.3)
+    if (x - a).abs() <= grip { return .Left }
+    if (x - b).abs() <= grip { return .Right }
+    if x > a && x < b { return .Body }
+    .Draw
+}
+
+pub fn ruler_cursor(mut s: State, x: f32, w: f32) {
+    s.cursor = .Default
+    s.grab = .None
+    match loop_part(s, x, w) {
+        .Left | .Right => s.cursor = .ResizeEW,
+        .Body => s.grab = .Open,
+        .Draw => s.grab = .Cross,
+    }
+}
+
+pub fn begin_loop(mut s: State, x: f32, w: f32, time: f32) {
+    let .Some(t) = s.cur else { return }
+    let part = loop_part(s, x, w)
+    let base = if s.loop_on is .Some(r) { LoopRange { start: r.start, end: r.end } }
+        else { LoopRange { start: time, end: time } }
+    let step = if s.keys.cmd { 0.0 } else { grid_step(t, shown_span(s), w, 18.0) * t.beat_s() }
+    s.loop_drag = .Some(LoopDrag { x, time, part, base, step })
+    if part == .Body { s.grab = .Closed }
+}
+
+priv fn snap_loop(time: f32, step: f32) -> f32 {
+    if step <= 0.0 { time } else { std.f32.round(time / step) * step }
+}
+
+/// Preview locally so the audio thread gets just one new loop on release.
+pub fn drag_loop(mut s: State, x: f32, w: f32) {
+    let .Some(d) = s.loop_drag else { return }
+    if (x - d.x).abs() < 4.0 && d.preview is .None { return }
+    let limit = song_seconds(s)
+    if limit < 0.05 { return }
+    let time = shown_span(s).time(x, w)
+    let at = std.f32.clamp(snap_loop(time, d.step), 0.0, limit)
+    let a = d.base.start
+    let b = d.base.end
+    match d.part {
+        .Draw => {
+            let from = std.f32.clamp(snap_loop(d.time, d.step), 0.0, limit)
+            a = std.f32.min(from, at)
+            b = std.f32.max(from, at)
+        },
+        .Left => a = std.f32.min(at, b - std.f32.min(std.f32.max(d.step, 0.05), b - a)),
+        .Right => b = std.f32.max(at, a + std.f32.min(std.f32.max(d.step, 0.05), b - a)),
+        .Body => {
+            let delta = std.f32.clamp(snap_loop(time - d.time, d.step), -a, limit - b)
+            a += delta
+            b += delta
+        },
+    }
+    let preview: Option<LoopRange> = if b - a >= 0.04999 { .Some(LoopRange { start: a, end: b }) } else { .None }
+    s.loop_drag = .Some(LoopDrag { preview, ..d })
+}
+
+pub fn cancel_loop_drag(mut s: State) {
+    s.loop_drag = .None
+    s.cursor = .Default
+    s.grab = .None
+}

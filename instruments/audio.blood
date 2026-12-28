@@ -1,0 +1,138 @@
+namespace retake.instruments
+
+/// A staged edit has its own score directory, but shares the project's media.
+pub fn WithBuiltins.load_audio<K: retake.engine.Kit>(mut kit: WithBuiltins<K>, score: str, project: str) needs { std.sys.Fs } fails { retake.song.SongError } {
+    let loaded = retake.song.load_song(score)?
+    let bank = sampler.Bank.new()
+    for p in loaded.song.patterns {
+        for n in p.notes {
+            let .Some(a) = n.audio else { continue }
+            let path = std.path.join(project, a.file)
+            if bank.find(a.file).is_none() { bank.insert(a.file.clone(), sampler.load(path)?) }
+            if bank.find(a.file) is .Some(k) {
+                let rate = bank.samples[k].rate.to_f64()
+                if (a.end * rate).round() > bank.samples[k].frames().to_f64() || (a.end * rate).round() <= (a.start * rate).round() {
+                    fail retake.song.problem(path, p.name, "audio range is empty or outside the file")
+                }
+            }
+        }
+    }
+    kit.audio_bank = .Some(move bank)
+}
+
+/// C4 plays at original speed. Never interpolate past the source out point.
+pub fn play_audio(t: retake.engine.Trigger, bank: sampler.Bank) -> retake.engine.Sound {
+    let .Some(a) = t.audio else { return retake.engine.Sound.new(0.0) }
+    let .Some(k) = bank.find(a.file) else { return retake.engine.Sound.new(0.0) }
+    let sample = bank.samples[k]
+    let rate = sample.rate.to_f64()
+    let first = (a.start * rate).round().to_u64()
+    let end = (a.end * rate).round().to_u64()
+    let root = retake.song.pitch_hz(60.0)
+    let hz = t.frequency(root)
+    let step = hz / root * rate / 48000.0
+    if end <= first || end > sample.frames() || step <= 0.0 { return retake.engine.Sound.new(0.0) }
+    if a.stretch == .Some(true) {
+        let duration = if t.audio_seconds > 0.0 { t.audio_seconds } else { t.gate }
+        let frames = (duration * 48000.0).round().to_u64()
+        if ((end - first).to_f64() / step - frames.to_f64()).abs() > 0.5 {
+            return stretch_audio(t, sample, first, end, step, frames, hz)
+        }
+    }
+    let out = retake.engine.Sound.new_capped(std.f64.min(t.gate, (end - first).to_f64() / step / 48000.0), t.max_frames)
+    for i in 0..out.frames() {
+        let pos = first.to_f64() + i.to_f64() * step
+        let j = pos.to_u64()
+        if j >= end { break }
+        let next = if j + 1 < end { j + 1 } else { j }
+        let f = pos - j.to_f64()
+        let gain = t.gain * std.f64.min(1.0, i.to_f64() / 48.0)
+        let l = sample.pcm[j * 2].to_f64() * (1.0 - f) + sample.pcm[next * 2].to_f64() * f
+        let r = sample.pcm[j * 2 + 1].to_f64() * (1.0 - f) + sample.pcm[next * 2 + 1].to_f64() * f
+        out.set(i, l * gain, r * gain)
+        out.trace("pitch", "Hz", i, hz)
+    }
+    out
+}
+
+/// Find a stereo phase match against the previous grain's overlapping tail.
+/// Search coarsely, then refine at single-frame resolution near the best match.
+priv fn align_audio(pcm: Vec<f32>, tail: Vec<f32>, expected: u64, last: u64, hop: u64) -> u64 {
+    let radius = std.num.min(hop / 2, 480)
+    let best = expected
+    let score = -2.0
+    for pass in 0..2u64 {
+        let center = best
+        let span = if pass == 0 { radius } else { 6u64 }
+        let stride = if pass == 0 { 6u64 } else { 1u64 }
+        let high = std.num.min(center + span, last)
+        let at = center - std.num.min(center, span)
+        while at <= high {
+            let dot = 0.0
+            let energy = 0.0
+            let j: u64 = 0
+            while j < hop {
+                let x = j * 2
+                let y = (at + j) * 2
+                let l = tail[x].to_f64()
+                let r = tail[x + 1].to_f64()
+                let a = pcm[y].to_f64()
+                let b = pcm[y + 1].to_f64()
+                dot += l * a + r * b
+                energy += l * l + r * r + a * a + b * b
+                j += 8
+            }
+            let distance = (at.to_f64() - expected.to_f64()).abs() / (radius + 1).to_f64()
+            let similarity = 2.0 * dot / (energy + 0.000000001) - 0.025 * distance
+            if similarity > score { score = similarity; best = at }
+            at += stride
+        }
+    }
+    best
+}
+
+/// Waveform-similarity overlap-add. Pitch sets the read rate within each grain.
+/// The absolute beat grid sets grain positions so alignment never accumulates drift.
+priv fn stretch_audio(t: retake.engine.Trigger, sample: sampler.Sample, first: u64, end: u64, step: f64, frames: u64, hz: f64) -> retake.engine.Sound {
+    let out = retake.engine.Sound.new_capped(std.f64.min(t.gate, frames.to_f64() / 48000.0), t.max_frames)
+    if out.frames() == 0 { return out }
+    let source = std.num.max(1u64, ((end - first).to_f64() / step).round().to_u64())
+    let hop = std.num.clamp(std.num.min(source, frames) / 4, 1, 960)
+    let last = source - std.num.min(source, 2 * hop)
+    let travel = std.num.max(frames, 2 * hop + 1) - 2 * hop
+    // Keep only one search window and one stereo tail, even for long takes.
+    let pcm = Vec.filled<f32>(hop * 6, 0.0)
+    let tail = Vec.filled<f32>(hop * 2, 0.0)
+    let offset: u64 = 0
+    while offset < out.frames() {
+        let expected = (std.num.min(offset, travel).to_f64() * last.to_f64() / travel.to_f64()).round().to_u64()
+        let low = expected - std.num.min(expected, hop / 2)
+        let high = std.num.min(last, expected + hop / 2)
+        for i in 0..(high - low + 2 * hop) {
+            let pos = first.to_f64() + std.num.min(low + i, source - 1).to_f64() * step
+            let j = std.num.min(pos.to_u64(), end - 1)
+            let next = std.num.min(j + 1, end - 1)
+            let f = pos - j.to_f64()
+            for ch in 0..2u64 {
+                pcm[i * 2 + ch] = (sample.pcm[j * 2 + ch].to_f64() * (1.0 - f) + sample.pcm[next * 2 + ch].to_f64() * f).to_f32()
+            }
+        }
+        let at = if offset == 0 || last == 0 { 0u64 } else { align_audio(pcm, tail, expected - low, high - low, hop) }
+        for i in 0..std.num.min(hop, out.frames() - offset) {
+            let frame = offset + i
+            // Finish on the last grain's tail instead of repeating its attack.
+            let x = if offset == 0 { 1.0 } else if offset + hop >= frames { 0.0 } else { i.to_f64() / hop.to_f64() }
+            let mix = x * x * (3.0 - 2.0 * x)
+            let a = i * 2
+            let b = (at + i) * 2
+            let gain = t.gain * std.f64.min(1.0, frame.to_f64() / 48.0)
+            let l = tail[a].to_f64() * (1.0 - mix) + pcm[b].to_f64() * mix
+            let r = tail[a + 1].to_f64() * (1.0 - mix) + pcm[b + 1].to_f64() * mix
+            out.set(frame, l * gain, r * gain)
+            out.trace("pitch", "Hz", frame, hz)
+        }
+        for j in 0..(hop * 2) { tail[j] = pcm[(at + hop) * 2 + j] }
+        offset += hop
+    }
+    out
+}

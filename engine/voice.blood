@@ -129,6 +129,9 @@ pub struct Trigger {
     pub gate: f64,
     /// One frequency per note of a chord; empty for drums without a pitch.
     pub hz: Vec<f64>,
+    pub audio: Option<retake.song.AudioSource> = .None,
+    /// Full pattern duration before an arrangement trim shortens the gate.
+    pub audio_seconds: f64 = 0.0,
     /// Optional per-key MIDI dynamics in the same order as hz.
     pub velocities: Vec<u64> = [],
     /// The frequency a glide starts from, or 0.

@@ -25,6 +25,7 @@ priv fn pattern_lane_either(before: retake.song.Song, after: retake.song.Song, p
 priv fn take_note_ops(before: retake.song.Song, after: retake.song.Song, ops: Vec<retake.song.HandOp>) -> str {
     let rest = ops.len() - 1
     let head = match ops[rest] {
+        .Shuffle { percent } => "By hand: shuffle ${percent}%",
         .Track { edit } => "By hand: ${retake.song.track_words(edit)}",
         .Record { edit } => "By hand: ${retake.song.record_words(edit)}",
         .Clip { edit } => "By hand: ${retake.song.clip_words(edit)}",
@@ -42,7 +43,7 @@ priv fn new_hand_take(root: str, song: str, files: Vec<(str, str)>, note: str) -
     let built = build_song(root, copy)?
     let compiled = std.perf.now_ns()
     let out = std.path.join(song, "cache/hand")
-    run_render(built, copy, out)?
+    run_render(built, copy, out, song)?
     let rendered = std.perf.now_ns()
     let info = retake.song.hand_take(song, files, note)?
     let cache = retake.song.cache_dir(song, info.number)

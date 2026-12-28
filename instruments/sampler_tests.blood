@@ -1,0 +1,180 @@
+namespace retake.instruments
+
+priv fn make_sine_sample(hz: f64, seconds: f64, rate: u64) -> retake.instruments.sampler.Sample {
+    let frames = (seconds * rate.to_f64()).round().to_u64()
+    let pcm: Vec<f32> = Vec.with_capacity(frames * 2)
+    let r = rate.to_f64()
+    for i in 0..frames {
+        let v = (TAU * hz * i.to_f64() / r).sin().to_f32() * 0.8
+        pcm.push(v)
+        pcm.push(v)
+    }
+    retake.instruments.sampler.Sample { pcm, rate }
+}
+
+priv fn count_zero_crossings(s: retake.engine.Sound, from_f: u64, to_f: u64) -> u64 {
+    let lo = std.num.max(1u64, from_f)
+    let hi = std.num.min(s.frames(), to_f)
+    let count: u64 = 0
+    for i in lo..hi {
+        if s.samples[i * 2] > 0.0 && s.samples[(i - 1) * 2] <= 0.0 { count += 1 }
+    }
+    count
+}
+
+test "sampler WAV float32 round-trip and Bank directory loading" {
+    let orig = make_sine_sample(440.0, 0.05, 44100)
+    let wav = retake.instruments.sampler.encode_wav_f32(orig)
+    let .Some(decoded) = retake.instruments.sampler.decode_wav(wav.view_of()) else {
+        assert false
+        return
+    }
+    assert decoded.rate == 44100
+    assert decoded.frames() == orig.frames()
+    for i in 0..orig.pcm.len() {
+        assert (decoded.pcm[i] - orig.pcm[i]).abs() < 1.0e-5
+    }
+
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("song/samples")?
+        std.sys.Fs.write("song/samples/amen.wav", wav)?
+        retake.song.atomic_write_text("song/samples/notes.txt", "ignore")?
+        let bank = retake.instruments.sampler.Bank.load_dir("song/samples")?
+        assert bank.len() == 1
+        assert bank.find("amen") == .Some(0)
+        assert bank.find("notes") is .None
+        let opt = retake.instruments.sampler.Bank.load_dir_optional("song/missing")?
+        assert opt.len() == 0
+    }
+}
+
+test "sampler varispeed repitches accurately across source sample rates" {
+    // 44.1 kHz sample of 261.6256 Hz (C4) played an octave up (C5 = 523.25 Hz)
+    let src = make_sine_sample(261.625565, 0.5, 44100)
+    let t = trig("sam", [523.25113], 0.30, 501)
+    let out = retake.instruments.sampler.play(t, src, retake.instruments.sampler.clean())
+    assert_healthy(out, 0.05)
+    // 523.25 Hz over 0.20 s (9600 frames) -> ~104.6 cycles
+    let cycles = count_zero_crossings(out, 2400, 12000)
+    assert cycles >= 100 && cycles <= 110
+}
+
+test "sampler onset detector and key-to-slice isolate distinct breakbeat hits" {
+    let brk = retake.instruments.sampler.builtin_sample(retake.instruments.sampler.SRC_BREAK)
+    let detected = brk.detect_slices(0.5, 45.0)
+    assert detected.len() >= 4
+    let grid = brk.grid_slices(16)
+    assert grid.len() == 16
+
+    let p = retake.instruments.sampler.break_chop()
+    let s0 = retake.instruments.sampler.play(trig("chop", [261.625565], 0.20, 601), brk, p)
+    let s4 = retake.instruments.sampler.play(trig("chop", [329.627557], 0.20, 601), brk, p) // E4 = slice 4 (snare)
+    assert_healthy(s0, 0.01)
+    assert_healthy(s4, 0.01)
+    let diff: f64 = 0.0
+    for i in 0..std.num.min(s0.samples.len(), s4.samples.len()) {
+        diff += (s0.samples[i] - s4.samples[i]).to_f64().abs()
+    }
+    assert diff > 25.0
+}
+
+test "sampler drill-n-bass accelerating ratchets, micro-loop, tape-stop, and stretch all render cleanly" {
+    let snare = retake.instruments.sampler.builtin_sample(retake.instruments.sampler.SRC_SNARE)
+    let vocal = retake.instruments.sampler.builtin_sample(retake.instruments.sampler.SRC_VOCAL)
+    let sub = retake.instruments.sampler.builtin_sample(retake.instruments.sampler.SRC_ACID_SUB)
+    let metal = retake.instruments.sampler.builtin_sample(retake.instruments.sampler.SRC_METAL)
+
+    // Drill'n'bass accelerating snare rush
+    let drill = retake.instruments.sampler.play(trig("drill", [261.63], 0.55, 701), snare, retake.instruments.sampler.drill_snare())
+    assert_healthy(drill, 0.01)
+    assert has_trace(drill, "level")
+    assert has_trace(drill, "cutoff")
+    assert has_trace(drill, "position")
+
+    // Windowlicker slow-mo granular vocal stretch (independent of pitch)
+    let stretch_t = trig("stretch", [261.63, 329.63], 0.45, 702)
+    let stretched = retake.instruments.sampler.play(stretch_t, vocal, retake.instruments.sampler.window_stretch())
+    assert_healthy(stretched, 0.01)
+
+    // Tape-stop brake slows frequency over time
+    let brake = retake.instruments.sampler.play(trig("brake", [65.41], 0.45, 703), sub, retake.instruments.sampler.tape_brake())
+    assert_healthy(brake, 0.01)
+    let early_z = count_zero_crossings(brake, 1200, 7200)
+    let late_z = count_zero_crossings(brake, 14000, 20000)
+    assert early_z > late_z
+
+    // Shrinking audio-rate micro-loop + phase FM + wavefold
+    let glitch = retake.instruments.sampler.play(trig("glitch", [220.0], 0.35, 704), snare, retake.instruments.sampler.micro_glitch())
+    assert_healthy(glitch, 0.01)
+
+    // Metallic comb + ring mod + acid filter
+    let comb = retake.instruments.sampler.play(trig("comb", [261.63], 0.40, 705), metal, retake.instruments.sampler.acid_comb())
+    assert_healthy(comb, 0.01)
+
+    // Resampling any Retake Sound directly into the sampler
+    let raw_synth = retake.instruments.junox.play(trig("src", [261.63], 0.30, 706), retake.instruments.junox.warm_strings())
+    let resampled = retake.instruments.sampler.Sample.from_sound(raw_synth)
+    let mangled = retake.instruments.sampler.play(trig("mangle", [196.0], 0.35, 707), resampled, retake.instruments.sampler.lofi_12bit())
+    assert_healthy(mangled, 0.008)
+}
+
+test "all built-in rt_sampler_* presets are deterministic and preserve exact max_frames prefixes" {
+    let names = [
+        "rt_sampler_break", "rt_sampler_drill", "rt_sampler_bounce", "rt_sampler_stretch",
+        "rt_sampler_brake", "rt_sampler_glitch", "rt_sampler_comb", "rt_sampler_lofi",
+        "rt_sampler_wl_vocal", "rt_sampler_wl_drill", "rt_sampler_wl_brake",
+        "rt_sampler_wl_bubble", "rt_sampler_wl_outro",
+    ]
+    let cache: Option<retake.instruments.sampler.BuiltinBank> = .Some(retake.instruments.sampler.BuiltinBank.new())
+    for name in names {
+        let t = trig(name, [261.63], 0.32, 809)
+        let .Some(a) = play_builtin_with_banks(t, .None, .None, cache) else { assert false; continue }
+        let .Some(b) = play_builtin_with_banks(t, .None, .None, cache) else { assert false; continue }
+        assert_healthy(a, 0.005)
+        assert_bit_identical(a, b)
+        let cap = retake.engine.Trigger { max_frames: 4800, ..t.clone() }
+        let .Some(prefix) = play_builtin_with_banks(cap, .None, .None, cache) else { assert false; continue }
+        assert_prefix_bit_identical(a, prefix, 4800)
+    }
+}
+
+test "Windowlicker-inspired sampler bank renders finite, punchy, distinct sections" {
+    let vocal = retake.instruments.sampler.builtin_sample(retake.instruments.sampler.SRC_VOCAL)
+    let snare = retake.instruments.sampler.builtin_sample(retake.instruments.sampler.SRC_SNARE)
+    let wall = retake.instruments.sampler.builtin_sample(retake.instruments.sampler.SRC_CHOIR_WALL)
+
+    let v_chop = retake.instruments.sampler.play(trig("v", [392.0], 0.35, 910), vocal, retake.instruments.sampler.wl_vocal_chop())
+    let drill = retake.instruments.sampler.play(trig("d", [261.63], 0.55, 911), snare, retake.instruments.sampler.wl_drill_rush())
+    let brake = retake.instruments.sampler.play(trig("b", [261.63, 311.13, 392.0], 0.85, 912), vocal, retake.instruments.sampler.wl_stutter_brake())
+    let bubble = retake.instruments.sampler.play(trig("p", [329.63], 0.22, 913), retake.instruments.sampler.builtin_sample(retake.instruments.sampler.SRC_DROP), retake.instruments.sampler.wl_bubble_pop())
+    let outro = retake.instruments.sampler.play(trig("o", [65.41], 0.55, 914), wall, retake.instruments.sampler.wl_outro_crush())
+
+    assert_healthy(v_chop, 0.008)
+    assert_healthy(drill, 0.008)
+    assert_healthy(brake, 0.008)
+    assert_healthy(bubble, 0.005)
+    assert_healthy(outro, 0.03)
+}
+
+test "sampler slap preserves the echo of a short note after release" {
+    let source = make_sine_sample(440.0, 0.1, 48000)
+    let p = retake.instruments.sampler.Patch {
+        track_pitch: false, release: 0.004, slap_ms: 60.0, slap_mix: 0.5, slap_feedback: 0.0,
+    }
+    let s = retake.instruments.sampler.play(trig("echo", [], 0.02, 27), source, p)
+    assert s.frames() > 4800
+    assert s.samples[1920 * 2].abs() < 0.0001
+    assert s.samples[3360 * 2].abs() > 0.05
+    assert s.samples[3360 * 2 + 1].abs() < 0.0001
+}
+
+test "sampler forward wrap continues from the end of the crossfade" {
+    let source = make_sine_sample(125.0, 0.1, 48000)
+    let p = retake.instruments.sampler.Patch {
+        track_pitch: false, loop_mode: .Forward, loop_xfade_ms: 10.0,
+    }
+    let s = retake.instruments.sampler.play(trig("loop", [], 0.15, 23), source, p)
+    // 480 frames of the next cycle have played by the first wrap.
+    assert (s.samples[4800 * 2] - s.samples[480 * 2]).abs() < 0.001
+    assert s.samples[4800 * 2] > 0.2
+}

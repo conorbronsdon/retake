@@ -328,3 +328,38 @@ test "HandFile ordered heterogeneous ops round-trip JSON, preserve legacy fields
     let .Some(mridx) = ms.pattern_index("lead rec 1") else { assert false; return }
     assert ms.patterns[mridx].notes[0].pitch == .Some("D4")
 }
+
+test "audio source survives track insertion, region edits and exact undo" {
+    let n = Note { at: "1.1.1", len: 4.0, sound: .Some("rt_audio"), pitch: .Some("C4"),
+        audio: .Some(AudioSource { file: "audio/voice.wav", start: 0.1, end: 0.6 }),
+        level: .None, shift: .None, from: .None, vowel: .None, hand: .Some(true) }
+    let track = TrackEdit { add: true, index: 2, lane: Lane { id: "audio", name: "Audio", sounds: ["rt_audio"] },
+        patterns: [Pattern { name: "voice", lane: "audio", bars: 1, notes: [note_copy(n)] }],
+        clips: [ClipPlace { pattern: "voice", bar: 2, skip: 0, bars: 1 }] }
+    let added = apply_track(song_text(), track)?
+    assert same_note(notes_of(added.text, 2)?[0], n)
+    let next = note_copy(n)
+    next.audio = .Some(AudioSource { file: "audio/voice.wav", start: 0.25, end: 0.5, stretch: .Some(true) })
+    let change = edit("voice", note_copy(n), note_copy(next))
+    let done = apply_edit(added.text, change)?
+    assert same_note(notes_of(done.text, 2)?[0], next)
+    assert apply_edit(done.text, inverse(change, done.old))?.text == added.text
+    let invalid = decode_json<Song>("song.json", added.text.replace("audio/voice.wav", "../voice.wav"))?
+    assert !validate_song(invalid).is_empty()
+}
+
+test "shuffle persists, respects pattern swing and merges without touching notes" {
+    let source = "  ${song_text()}"
+    let ops: Vec<HandOp> = [.Shuffle { percent: 60 }]
+    let changed = apply_hand_ops(source, ops)?
+    let loaded = parse_song("song.json", changed)?
+    assert loaded.song.shuffle == .Some(60)
+    assert loaded.song.swing(loaded.song.patterns[0]) == 0.5
+    assert loaded.song.swing(loaded.song.patterns[1]) == 0.2
+    let working = source.replace("F1", "G1")
+    let merged = merge_hand_ops(working, source, changed, ops)?
+    assert apply_shuffle(merged, 50)?.text == working
+    let rejected = false
+    try { let _ = apply_shuffle(source, 76)? } catch { _ => rejected = true }
+    assert rejected
+}

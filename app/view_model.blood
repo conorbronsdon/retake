@@ -61,8 +61,10 @@ pub struct TakeView {
     pub lane_names: Vec<str>
     /// Sorted by start, per lane.
     pub blocks: Vec<Vec<Block>>
+    pub audio_peaks: Vec<Vec<f32>> = []
     pub peaks: Vec<f32>
     pub frames: u64
+    pub shuffle: u64 = 50
     pub tempo: f32
     pub beats_per_bar: u64
     pub sections: Vec<SectionView>

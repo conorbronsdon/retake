@@ -566,3 +566,68 @@ test "open automation lane renders cleanly during group note drag without double
     release(mut s, from.0 + wide(s, 0.125))
     step(mut w, mut sh, s)
 }
+
+test "audio track and pitched clip are one undoable edit" {
+    let s = loaded()
+    let .Some(t) = s.cur else { assert false; return }
+    let c = AudioChoice { file: "audio/v.wav", start: 1.0, end: 2.0, pitch: 12, bar: 2 }
+    apply_audio_clip(mut s, t, .None, .None, c)
+    assert s.undo.len() == 1 && s.auto_arm_lane.is_none()
+    let .Track { edit, .. } = s.undo[0] else { assert false; return }
+    assert edit.add && edit.clips[0].bar == 2 && edit.lane.sounds[0] == "rt_audio"
+    let n = edit.patterns[0].notes[0]
+    assert n.pitch == .Some("C5") && n.len == 4.0 && n.audio is .Some(a) && a.start == 1.0
+    undo(mut s)
+    assert s.undo.is_empty()
+}
+
+test "audio stretch fits the beat grid and pitch drag leaves its length intact" {
+    let s = loaded()
+    let .Some(t) = s.cur else { assert false; return }
+    let c = AudioChoice { file: "audio/test.wav", start: 0.0, end: 0.5, pitch: 12, bar: 1, beats: 4.0 }
+    apply_audio_clip(mut s, t, .None, .None, c)
+    let .Track { edit, .. } = s.undo[0] else { assert false; return }
+    let n = edit.patterns[0].notes[0]
+    assert n.len == 16.0 && n.audio is .Some(a) && a.stretch == .Some(true)
+    let raised = dragged(n, .Value, true, -12.0 * PT_PER_SEMITONE, 0.0, true, 16.0, 4, false)
+    assert raised.len == n.len && raised.pitch == .Some("C6")
+    let shorter = resized(raised, -8.0, true, 16.0, 4)
+    assert shorter.len == 8.0 && shorter.audio is .Some(b) && b.stretch == .Some(true)
+}
+
+test "shuffle steps queue, reset, undo and roll back only the failed batch" {
+    let s = loaded()
+    update(mut s, Msg.Shuffle { delta: -1 })
+    assert s.out.is_empty()
+    update(mut s, Msg.Shuffle { delta: 1 })
+    update(mut s, Msg.Shuffle { delta: 1 })
+    let .Some(t) = s.cur else { assert false; return }
+    assert shown_shuffle(s,t) == 52 && s.undo.len() == 2
+    hand_done(mut s, 1, "")
+    hand_done(mut s, 2, "failed")
+    assert s.shuffle_pending.is_empty() && s.undo.len() == 1
+    update(mut s, Msg.Shuffle { delta: 30 })
+    assert shown_shuffle(s,t) == 75
+    update(mut s, Msg.Shuffle { delta: 0 })
+    assert shown_shuffle(s,t) == 50
+    undo(mut s)
+    assert shown_shuffle(s,t) == 75
+    let items: Vec<HandItem> = [.Shuffle { seq: 1, percent: 53 }, .Shuffle { seq: 2, percent: 56 }]
+    let texts: Map<u64,str> = Map.new()
+    let (file, _) = prepare_hand_ops("{}", move items, [], texts)
+    let decoded = retake.song.decode_json<retake.song.HandFile>("hand", std.json.encode(file))?
+    assert decoded.ops.len() == 2 && decoded.ops[1] is .Shuffle { percent: 56 }
+}
+
+test "shuffle dragging submits a single edit on release and double-click resets" {
+    let s = loaded()
+    update(mut s, .ShuffleDrag { ev: .Grab { x: 100.0 } })
+    for x in [125.0f32, 150.0, 185.0] {
+        update(mut s, .ShuffleDrag { ev: .Drag { x, fine: false, travel: 125.0 } })
+    }
+    assert s.out.is_empty()
+    update(mut s, .ShuffleDrag { ev: .Drop })
+    assert s.out.len() == 1 && s.shuffle_pending[0].1 == 67
+    update(mut s, .ShuffleDrag { ev: .Release })
+    assert s.shuffle_pending[1].1 == 50
+}

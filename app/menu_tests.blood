@@ -1,6 +1,6 @@
 namespace retake.app
 
-test "on macOS the top bar has no buttons; the menu does their work" {
+test "the song folder opens from the title on both desktop layouts" {
     let s = with_clips()
     let top = ui.key("root").child("top")
     for native in [false, true] {
@@ -11,6 +11,12 @@ test "on macOS the top bar has no buttons; the menu does their work" {
         step(mut w, mut sh, s)
         for name in ["menu", "settings", "export"] { assert w.rect_of(top.child(name)).is_some() != native }
         assert w.rect_of(top.child("take")).is_some() == native
+        let .Some(link) = w.rect_of(top.child("project").child("folder")) else { assert false; return }
+        assert link.y >= 24.0 && link.w > 0.0 && link.y + link.h <= 48.0
+        s.out = []
+        w.input_with(mut s, ui.Input.Down { x: link.x + 5.0, y: link.y + 10.0 }, draw, on)
+        w.input_with(mut s, ui.Input.Up { x: link.x + 5.0, y: link.y + 10.0 }, draw, on)
+        assert s.out.len() == 1 && s.out[0] is .Io { cmd: .OpenSongFolder }
     }
 
     assert menu_msg(1) is .Some(.Settings) && menu_msg(2) is .Some(.Export) && menu_msg(3) is .Some(.Drawer)

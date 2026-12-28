@@ -8,13 +8,32 @@ pub struct WithBuiltins<K: retake.engine.Kit> {
     pub song: K,
     pub grainy_bank: Option<grainy.GrainyBank> = .None,
     pub wt_bank: Option<fablesynth.Bank> = .None,
+    pub audio_bank: Option<sampler.Bank> = .None,
+    pub sampler_bank: Option<sampler.BuiltinBank> = .None,
 }
 
 /// Creates a `WithBuiltins` wrapper with precomputed Grainy and FableSynth banks.
 pub fn WithBuiltins.with_banks<K: retake.engine.Kit>(
     move song: K, move grainy_bank: Option<grainy.GrainyBank>, move wt_bank: Option<fablesynth.Bank>,
 ) -> WithBuiltins<K> {
-    WithBuiltins { song, grainy_bank, wt_bank }
+    WithBuiltins { song, grainy_bank, wt_bank, sampler_bank: .None }
+}
+
+/// Builds a minimal `sampler.BuiltinBank` containing only the procedural sample sources
+/// required by built-in `rt_sampler_*` presets referenced in `sounds`.
+pub fn sampler_bank_for_sounds(sounds: [str]) -> Option<sampler.BuiltinBank> {
+    let ids: Vec<u64> = []
+    for s in sounds {
+        if s == "rt_sampler_break" || s == "rt_sampler_glitch" { ids.push(sampler.SRC_BREAK) }
+        else if s == "rt_sampler_drill" || s == "rt_sampler_bounce" || s == "rt_sampler_wl_drill" { ids.push(sampler.SRC_SNARE) }
+        else if s == "rt_sampler_wl_bubble" { ids.push(sampler.SRC_DROP) }
+        else if s == "rt_sampler_stretch" || s == "rt_sampler_lofi" || s == "rt_sampler_wl_vocal" || s == "rt_sampler_wl_brake" { ids.push(sampler.SRC_VOCAL) }
+        else if s == "rt_sampler_comb" { ids.push(sampler.SRC_METAL) }
+        else if s == "rt_sampler_brake" { ids.push(sampler.SRC_ACID_SUB) }
+        else if s == "rt_sampler_wl_outro" { ids.push(sampler.SRC_CHOIR_WALL) }
+    }
+    if ids.is_empty() { return .None }
+    .Some(sampler.BuiltinBank.for_subset(ids))
 }
 
 /// Builds a minimal `GrainyBank` containing only the factory sources and window LUTs
@@ -56,6 +75,7 @@ pub fn WithBuiltins.for_sounds<K: retake.engine.Kit>(move song: K, sounds: [str]
         song,
         grainy_bank: grainy_bank_for_sounds(needed.view_of()),
         wt_bank: .None,
+        sampler_bank: sampler_bank_for_sounds(needed.view_of()),
     }
 }
 
@@ -98,6 +118,19 @@ pub fn builtin_sounds() -> Vec<retake.engine.SoundInfo> {
         binfo("rt_hat_open", "instruments/drumx.blood", "hat_open", false),
         binfo("rt_tom", "instruments/drumx.blood", "tom", false),
         binfo("rt_crash", "instruments/drumx.blood", "crash", false),
+        binfo("rt_sampler_break", "instruments/sampler.blood", "break_chop", true),
+        binfo("rt_sampler_drill", "instruments/sampler.blood", "drill_snare", true),
+        binfo("rt_sampler_bounce", "instruments/sampler.blood", "bouncing_ball", true),
+        binfo("rt_sampler_stretch", "instruments/sampler.blood", "window_stretch", false),
+        binfo("rt_sampler_brake", "instruments/sampler.blood", "tape_brake", true),
+        binfo("rt_sampler_glitch", "instruments/sampler.blood", "micro_glitch", true),
+        binfo("rt_sampler_comb", "instruments/sampler.blood", "acid_comb", false),
+        binfo("rt_sampler_lofi", "instruments/sampler.blood", "lofi_12bit", false),
+        binfo("rt_sampler_wl_vocal", "instruments/sampler.blood", "wl_vocal_chop", false),
+        binfo("rt_sampler_wl_drill", "instruments/sampler.blood", "wl_drill_rush", true),
+        binfo("rt_sampler_wl_brake", "instruments/sampler.blood", "wl_stutter_brake", false),
+        binfo("rt_sampler_wl_bubble", "instruments/sampler.blood", "wl_bubble_pop", true),
+        binfo("rt_sampler_wl_outro", "instruments/sampler.blood", "wl_outro_crush", false),
         binfo("rt_grand_piano", "instruments/chimerax_grand_piano.blood", "play", false),
         binfo("rt_violin", "instruments/chimerax_violin.blood", "play", true),
         binfo("rt_double_bass", "instruments/cremona_double_bass.blood", "play", true),
@@ -126,6 +159,7 @@ pub fn play_builtin_with_banks(
     t: retake.engine.Trigger,
     grainy_bank: Option<grainy.GrainyBank>,
     wt_bank: Option<fablesynth.Bank>,
+    sampler_bank: Option<sampler.BuiltinBank> = .None,
 ) -> Option<retake.engine.Sound> {
     let s = t.sound
     if !s.starts_with("rt_") { return .None }
@@ -184,6 +218,45 @@ pub fn play_builtin_with_banks(
     if s == "rt_hat_open" { return .Some(drumx.hat_open(t, drumx.hat_open_wash())) }
     if s == "rt_tom" { return .Some(drumx.tom(t, drumx.tom_mid())) }
     if s == "rt_crash" { return .Some(drumx.crash(t, drumx.crash_bronze())) }
+    if s == "rt_sampler_break" {
+        return .Some(if sampler_bank is .Some(sb) { sampler.play_builtin_cached(t, sampler.SRC_BREAK, sampler.break_chop(), sb) } else { sampler.play_builtin(t, sampler.SRC_BREAK, sampler.break_chop()) })
+    }
+    if s == "rt_sampler_drill" {
+        return .Some(if sampler_bank is .Some(sb) { sampler.play_builtin_cached(t, sampler.SRC_SNARE, sampler.drill_snare(), sb) } else { sampler.play_builtin(t, sampler.SRC_SNARE, sampler.drill_snare()) })
+    }
+    if s == "rt_sampler_bounce" {
+        return .Some(if sampler_bank is .Some(sb) { sampler.play_builtin_cached(t, sampler.SRC_SNARE, sampler.bouncing_ball(), sb) } else { sampler.play_builtin(t, sampler.SRC_SNARE, sampler.bouncing_ball()) })
+    }
+    if s == "rt_sampler_stretch" {
+        return .Some(if sampler_bank is .Some(sb) { sampler.play_builtin_cached(t, sampler.SRC_VOCAL, sampler.window_stretch(), sb) } else { sampler.play_builtin(t, sampler.SRC_VOCAL, sampler.window_stretch()) })
+    }
+    if s == "rt_sampler_brake" {
+        return .Some(if sampler_bank is .Some(sb) { sampler.play_builtin_cached(t, sampler.SRC_ACID_SUB, sampler.tape_brake(), sb) } else { sampler.play_builtin(t, sampler.SRC_ACID_SUB, sampler.tape_brake()) })
+    }
+    if s == "rt_sampler_glitch" {
+        return .Some(if sampler_bank is .Some(sb) { sampler.play_builtin_cached(t, sampler.SRC_BREAK, sampler.micro_glitch(), sb) } else { sampler.play_builtin(t, sampler.SRC_BREAK, sampler.micro_glitch()) })
+    }
+    if s == "rt_sampler_comb" {
+        return .Some(if sampler_bank is .Some(sb) { sampler.play_builtin_cached(t, sampler.SRC_METAL, sampler.acid_comb(), sb) } else { sampler.play_builtin(t, sampler.SRC_METAL, sampler.acid_comb()) })
+    }
+    if s == "rt_sampler_lofi" {
+        return .Some(if sampler_bank is .Some(sb) { sampler.play_builtin_cached(t, sampler.SRC_VOCAL, sampler.lofi_12bit(), sb) } else { sampler.play_builtin(t, sampler.SRC_VOCAL, sampler.lofi_12bit()) })
+    }
+    if s == "rt_sampler_wl_vocal" {
+        return .Some(if sampler_bank is .Some(sb) { sampler.play_builtin_cached(t, sampler.SRC_VOCAL, sampler.wl_vocal_chop(), sb) } else { sampler.play_builtin(t, sampler.SRC_VOCAL, sampler.wl_vocal_chop()) })
+    }
+    if s == "rt_sampler_wl_drill" {
+        return .Some(if sampler_bank is .Some(sb) { sampler.play_builtin_cached(t, sampler.SRC_SNARE, sampler.wl_drill_rush(), sb) } else { sampler.play_builtin(t, sampler.SRC_SNARE, sampler.wl_drill_rush()) })
+    }
+    if s == "rt_sampler_wl_brake" {
+        return .Some(if sampler_bank is .Some(sb) { sampler.play_builtin_cached(t, sampler.SRC_VOCAL, sampler.wl_stutter_brake(), sb) } else { sampler.play_builtin(t, sampler.SRC_VOCAL, sampler.wl_stutter_brake()) })
+    }
+    if s == "rt_sampler_wl_bubble" {
+        return .Some(if sampler_bank is .Some(sb) { sampler.play_builtin_cached(t, sampler.SRC_DROP, sampler.wl_bubble_pop(), sb) } else { sampler.play_builtin(t, sampler.SRC_DROP, sampler.wl_bubble_pop()) })
+    }
+    if s == "rt_sampler_wl_outro" {
+        return .Some(if sampler_bank is .Some(sb) { sampler.play_builtin_cached(t, sampler.SRC_CHOIR_WALL, sampler.wl_outro_crush(), sb) } else { sampler.play_builtin(t, sampler.SRC_CHOIR_WALL, sampler.wl_outro_crush()) })
+    }
     if s == "rt_grand_piano" { return .Some(grand_piano.play(t)) }
     if s == "rt_violin" { return .Some(violin.play(t)) }
     if s == "rt_double_bass" { return .Some(double_bass.play(t)) }
@@ -217,6 +290,7 @@ impl<K: retake.engine.Kit> retake.engine.Kit for WithBuiltins<K> {
         let out = retake.engine.Kit.sounds(kit.song)
         let seen: Set<str> = Set.new()
         for s in out { let _ = seen.insert(s.sound.clone()) }
+        if !seen.contains("rt_audio") { out.push(binfo("rt_audio", "instruments/audio.blood", "play_audio", false)) }
         for b in move builtin_sounds() {
             if !seen.contains(b.sound) { out.push(move b) }
         }
@@ -227,7 +301,8 @@ impl<K: retake.engine.Kit> retake.engine.Kit for WithBuiltins<K> {
         for s in retake.engine.Kit.sounds(kit.song) {
             if s.sound == t.sound { return retake.engine.Kit.play(kit.song, t) }
         }
-        match play_builtin_with_banks(t, kit.grainy_bank, kit.wt_bank) {
+        if t.sound == "rt_audio" && kit.audio_bank is .Some(bank) { return play_audio(t, bank) }
+        match play_builtin_with_banks(t, kit.grainy_bank, kit.wt_bank, kit.sampler_bank) {
             .Some(sound) => sound,
             .None => retake.engine.Kit.play(kit.song, t),
         }
