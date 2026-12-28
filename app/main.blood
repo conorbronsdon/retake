@@ -3,6 +3,8 @@
 /// Extra flags for checks:
 ///   --probe SECONDS   play, move a fader every second and print latency, frame and underrun figures
 ///   --probe-shot PNG  with --probe: save one picture during playback
+///   --probe-capture FILE  with --probe: capture up to 15 s of stereo callback output
+///   --probe-ui DIR   run the destructive UI test on a disposable song and export to DIR
 ///   --size WxH        window size
 ///   --dark / --light  do not follow the system
 ///   --probe-pinch     post one real pinch event to this app each second
@@ -24,6 +26,8 @@ pub struct Options {
     pub shot: str = ""
     /// The probe saves one picture here while the song plays.
     pub probe_shot: str = ""
+    pub probe_capture: str = ""
+    pub probe_ui: str = ""
     /// Draw as on Windows.
     pub few: bool = false
 }
@@ -77,6 +81,12 @@ pub fn parse_options(args: Vec<str>) -> Option<Options> {
         } else if a == "--probe-shot" && i + 1 < args.len() {
             i += 1
             o.probe_shot = args[i].clone()
+        } else if a == "--probe-capture" && i + 1 < args.len() {
+            i += 1
+            o.probe_capture = args[i].clone()
+        } else if a == "--probe-ui" && i + 1 < args.len() {
+            i += 1
+            o.probe_ui = args[i].clone()
         } else if a == "--open" && i + 1 < args.len() {
             i += 1
             o.open = std.num.parse_u64(args[i]) ?? 0
@@ -227,6 +237,7 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
     let last_present: u64 = 0
     let start = last_tick
     let figures = Figures {}
+    let script = WindowProbe {}
     let probe_at: u64 = 0
     let probe_up = false
     let probing = false
@@ -373,11 +384,27 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
             }
         }
 
+        if !o.probe_ui.is_empty() && now >= script.due && last_present != 0 {
+            if now - start > 90000000000 { say("UI timeout at step ${script.stage}: ${s.notice}"); return 1u8 }
+            match script.step(mut w, mut s, seen_reconfig) {
+                .Wait => {},
+                .Failed { why } => { say("UI step ${script.stage} failed: ${why}"); return 1u8 },
+                .Done => { say("UI completed: ${s.notice}"); return 0u8 },
+                .Next => {
+                    say("UI step ${script.stage} passed")
+                    script.stage += 1
+                    w.invalidate()
+                },
+            }
+            script.due = now + 200000000
+        }
+
         // The probe drives the same messages a person does.
         if o.probe > 0 && s.cur is .Some(_) && now - start > 2000000000 {
             if !probing {
                 probing = true
-                update(mut s, Msg.TogglePlay)
+                w.input_with(mut s, ui.Input.Key { key: .Space }, draw, on)
+                if !s.playing { say("probe: Space did not start playback"); return 1u8 }
                 if !o.master_fx { update(mut s, Msg.OpenLane { lane: o.open }) }
                 probe_at = now + 1000000000
                 w.invalidate()
@@ -398,9 +425,6 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
             if s.cur is .Some(t) && s.pos > t.seconds() - 2.0 {
                 s.out.push(.Seek { frame: 0 })
             }
-            if !s.playing && now + 100000000 < probe_at {
-                update(mut s, Msg.TogglePlay)
-            }
             if now - start > (o.probe + 3) * 1000000000 { break }
         }
 
@@ -419,7 +443,8 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
             match action {
                 .Io { cmd: _ } => {},
                 .ChooseExportFolder { take } => {
-                    export_choice(mut s, take, choose_export_folder())
+                    let choice = if o.probe_ui.is_empty() { choose_export_folder() } else { script.choice(o.probe_ui) }
+                    export_choice(mut s, take, move choice)
                     w.invalidate()
                 },
                 .Mix { proposals_done: _ } => mix_due = true,
@@ -607,9 +632,18 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
         say(summary("fader mark to speaker (before limiter)", figures.latency.clone()))
         say("limiter=${retake.mixer.LIMITER_LATENCY} frames, ramp=${retake.mixer.SMOOTH_FRAMES} frames")
         say("moves=${figures.moves} underruns=${st.underruns} underrun_frames=${st.underrun_frames} overloads=${st.overloads} device=${st.device_frames}@${st.device_rate} played_s=${st.position / 48000}")
+        if !o.probe_capture.is_empty() {
+            let samples: Vec<f32> = Vec.filled(CAPTURE_FRAMES * 2, 0.0f32)
+            let count = out.capture_read(0, mut samples.items.slice_mut(0, CAPTURE_FRAMES * 2))
+            say("captured=${count} transport=${controls.position()} callbacks=${st.callbacks} lost=${st.lost} running=${st.running}")
+            try { retake.song.write_f32(o.probe_capture, samples.view_of()[0..count * 2])? }
+            catch { _ => { say("probe: cannot save callback audio"); return 1u8 } }
+        }
     }
     0u8
 }
+
+priv const CAPTURE_FRAMES: u64 = 15 * 48000
 
 priv fn o_stats(o: retake.audio.Output) -> retake.audio.Stats needs { retake.audio.Device } { o.stats() }
 
@@ -628,6 +662,9 @@ priv fn start(o: Options, reopen: str) -> u8 needs { ui.WindowHost, Background, 
     }
     if !saved.audio_device.is_empty() {
         try { out.configure(saved.audio_device.clone(), saved.buffer_frames, target_for_buffer(saved.buffer_frames))? } catch { _ => {} }
+    }
+    if o.probe > 0 && !o.probe_capture.is_empty() {
+        try { out.capture_start(CAPTURE_FRAMES)? } catch { _ => { out.close(); return 2u8 } }
     }
     let title = "Retake"
     let dark = o.dark ?? system_dark()
@@ -737,6 +774,12 @@ pub fn main() -> u8 {
                 2u8
             },
             .Some(o) => {
+                if !o.probe_ui.is_empty() && (std.sys.Env.var("RETAKE_BACKGROUND") != .Some("1") ||
+                    std.sys.Env.var("RETAKE_AUDIO") != .Some("null") || std.sys.Env.var("RETAKE_MIDI") != .Some("null") ||
+                    std.sys.Env.var("RETAKE_HOME").is_none()) {
+                    say("Run the window interaction test through tests/smoke.py on a temporary song.")
+                    return 2u8
+                }
                 if !retake.song.file_exists(retake.song.song_path(o.dir)) {
                     say("${o.dir} is not a song folder (no song.json)")
                     2u8
@@ -745,7 +788,7 @@ pub fn main() -> u8 {
                         if !o.shot.is_empty() {
                             let dir = o.shot.clone()
                             shots(o, dir)
-                        } else if o.probe > 0 { start(o, "") }
+                        } else if o.probe > 0 || !o.probe_ui.is_empty() { start(o, "") }
                         else {
                             try { show_song(o)? } catch {
                                 e => { say("retake: cannot open the song window (${e.kind})"); 1u8 },

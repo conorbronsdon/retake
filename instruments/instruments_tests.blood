@@ -1041,3 +1041,31 @@ test "perf: max_frames truncation is bit-identical to full render across all ins
         2400,
     )
 }
+
+test "factory basses, keys and pads render finite audible stereo with headroom" {
+    let low = trig("bass", [82.407], 0.32, 127)
+    let key = trig("keys", [329.63], 0.54, 128)
+    assert_healthy(retake.instruments.moogx.play(low, retake.instruments.moogx.sub_bass_1971()), 0.002)
+    assert_healthy(retake.instruments.moogx.play(key, retake.instruments.moogx.berlin_sequence()), 0.002)
+    assert_healthy(retake.instruments.dxxx.play(low, retake.instruments.dxxx.solid_fm_bass()), 0.002)
+    assert_healthy(retake.instruments.dxxx.play(key, retake.instruments.dxxx.clav1()), 0.002)
+    assert_healthy(retake.instruments.prophetx.play(low, retake.instruments.prophetx.punchy_synth_bass()), 0.002)
+    assert_healthy(retake.instruments.prophetx.play(key, retake.instruments.prophetx.cem3320_pluck()), 0.002)
+    assert_healthy(retake.instruments.prophetx.play(key, retake.instruments.prophetx.blade_swell()), 0.002)
+    for patch in [retake.instruments.junox.dreamy_pad(), retake.instruments.junox.funky_clav(), retake.instruments.junox.synthwave_pluck()] {
+        assert_healthy(retake.instruments.junox.play(key, patch), 0.002)
+    }
+}
+
+test "factory organ, choir and tom presets render audible tails with headroom" {
+    let chord = trig("chord", [164.81, 246.94, 311.13], 0.45, 130)
+    for patch in [retake.instruments.hammondx.full_organ(), retake.instruments.hammondx.green_onions(), retake.instruments.hammondx.whiter_shade()] {
+        assert_healthy(retake.instruments.hammondx.play(chord, patch), 0.002)
+    }
+    for patch in [retake.instruments.choirx.epic_fortissimo(), retake.instruments.choirx.gregorian_basses(), retake.instruments.choirx.sacred_hum()] {
+        assert_healthy(retake.instruments.choirx.play(chord, patch), 0.002)
+    }
+    let drum = trig("tom", [], 0.2, 131)
+    assert_healthy(retake.instruments.drumx.tom(drum, retake.instruments.drumx.tom_mid()), 0.002)
+    assert_healthy(retake.instruments.drumx.tom(drum, retake.instruments.drumx.tom_high()), 0.002)
+}

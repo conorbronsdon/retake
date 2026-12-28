@@ -1,0 +1,61 @@
+namespace retake.audio
+
+test "device callbacks preserve stereo through ring wrap, clamp unsafe samples and count starvation" {
+    provide { Device } {
+        let o = open(Config { offline: true, ceiling: 0.75 })?
+        defer o.close()
+        o.capture_start(33000)?
+        o.start()?
+        let block: Vec<f32> = Vec.filled(512, 0.0f32)
+        let heard: Vec<f32> = Vec.filled(512, 0.0f32)
+        for k in 0..129u64 {
+            for i in 0..256u64 {
+                let v = ((i + k) % 127).to_f32() / 256.0
+                block[2 * i] = v
+                block[2 * i + 1] = -v
+            }
+            assert o.write(block.view_of()) == 256
+            o.pull(mut heard.items.slice_mut(0, 512))
+            for i in 0..512u64 { assert heard[i] == block[i] }
+        }
+        assert o.stats().underruns == 0 && o.position() == 33024
+        assert o.capture_read(32768, mut heard.items.slice_mut(0, 512)) == 232
+        for i in 0..464u64 { assert heard[i] == block[i] }
+        assert o.capture_read(33000, mut heard.items.slice_mut(0, 512)) == 0
+        let bad: Vec<f32> = [2.0, -2.0, std.f32.NAN, 0.25]
+        assert o.write(bad.view_of()) == 2
+        o.pull(mut heard.items.slice_mut(0, 512))
+        assert heard[0] == 0.75 && heard[1] == -0.75 && heard[2] == 0.0 && heard[3] == 0.25
+        for i in 4..512u64 { assert heard[i] == 0.0 }
+        let st = o.stats()
+        assert st.underruns == 1 && st.underrun_frames == 254 && st.frames_out == 33280
+        assert st.written == st.position && st.position == 33026
+        o.stop()
+    }
+}
+
+test "device switch and reopen discard stale audio, preserve run state and resume cleanly" {
+    provide { Device } {
+        let o = open(Config { offline: true })?
+        defer o.close()
+        let old: Vec<f32> = [0.25, -0.25]
+        let fresh: Vec<f32> = [-0.5, 0.5]
+        let out: Vec<f32> = [0.0, 0.0]
+        o.start()?
+        for name in ["Monitor USB", ""] {
+            assert o.write(old.view_of()) == 1
+            o.configure(name, 256u32, 768u32)?
+            assert o.stats().running == 1 && !o.lost() && o.wait(1u32, 0u32) == 768
+            assert o.write(fresh.view_of()) == 1
+            o.pull(mut out.items.slice_mut(0, 2))
+            assert out[0] == -0.5 && out[1] == 0.5
+            assert o.write(old.view_of()) == 1
+            o.reopen()?
+            o.pull(mut out.items.slice_mut(0, 2))
+            assert out[0] == 0.0 && out[1] == 0.0 && o.stats().underruns == 0
+        }
+        o.stop()
+        o.reopen()?
+        assert o.stats().running == 0
+    }
+}

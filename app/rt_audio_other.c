@@ -141,6 +141,10 @@ static int32_t device_open(rt_audio *a) {
     const char *want = getenv("RETAKE_AUDIO");
     ma_backend nothing[] = {ma_backend_null};
     int silent = want && strcmp(want, "null") == 0;
+    // The timer-driven null backend drains several periods in a burst on
+    // shared CI hosts. Give it scheduling headroom without raising the
+    // latency of a musician's output device.
+    if (silent && atomic_load(&a->target) < 4096) atomic_store(&a->target, 4096);
 
     ma_device_config c = ma_device_config_init(ma_device_type_playback);
     c.playback.format = ma_format_f32;

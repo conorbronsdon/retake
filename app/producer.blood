@@ -147,8 +147,11 @@ pub fn produce(o: retake.audio.Output, controls: retake.mixer.Controls, link: Li
     let midi_msgs: Vec<u32> = Vec.filled(64u64, 0u32)
     let midi_times: Vec<u64> = Vec.filled(64u64, 0u64)
     let _ = retake.audio.realtime_thread(64u32)
-    let _ = o.write(block.view_of())
-    let _ = o.write(block.view_of())
+    // Prime the negotiated queue before the first callback. A shared device
+    // can ask for more than two mixer blocks in a single request.
+    while o.wait(64u32, 0u32) >= BLOCK {
+        if o.write(block.view_of()) != BLOCK { break }
+    }
     try { o.start()? } catch { retake.audio.DeviceError { .. } => link.lost.store(true, std.sync.Ordering.Release) }
     while !link.stop.load(std.sync.Ordering.Acquire) {
         while sets.try_recv() is .Ok(msg) {

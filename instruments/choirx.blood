@@ -87,6 +87,7 @@ pub fn gregorian_basses() -> Patch {
 
 pub fn sacred_hum() -> Patch {
     Patch {
+        output_gain: 0.30,
         section: 0, ensemble_size: 2, vowel_x: 0.50, vowel_y: 0.02, vowel_morph: 0.06,
         tract_shift: -0.03, softness: 0.68, effort: 0.42, breath: 0.22, whisper: 0.0,
         detune_spread: 0.48, stereo_width: 0.70, vibrato_depth: 0.26, vibrato_rate: 5.15, vibrato_delay: 0.48,

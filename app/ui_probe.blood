@@ -1,0 +1,95 @@
+/// Scripted interaction with the running window for tests/smoke.py. Each step
+/// uses the last rendered layout. The regular event loop handles all effects.
+namespace retake.app
+
+struct WindowProbe {
+    stage: u64 = 0
+    due: u64 = 0
+    before: f32 = 0.0
+    choices: u64 = 0
+}
+
+priv fn press_control(mut w: ui.Scene<Msg>, mut s: State, id: ui.Id) -> bool {
+    let .Some(box) = w.rect_of(id) else { return false }
+    let x = box.x + box.w * 0.5
+    let y = box.y + box.h * 0.5
+    if box.w <= 0.0 || box.h <= 0.0 || x < 0.0 || y < 0.0 || x >= s.win_w || y >= s.win_h { return false }
+    w.input_with(mut s, ui.Input.Move { x, y }, draw, on)
+    w.input_with(mut s, ui.Input.Down { x, y }, draw, on)
+    w.input_with(mut s, ui.Input.Up { x, y }, draw, on)
+    true
+}
+
+fn WindowProbe.choice(mut p: WindowProbe, dir: str) -> ExportChoice {
+    p.choices += 1
+    if p.choices == 1 { return .Cancel }
+    if p.choices == 2 { return .Folder { path: std.path.join(dir, "not-a-directory") } }
+    .Folder { path: dir.clone() }
+}
+
+priv fn press_export(mut w: ui.Scene<Msg>, mut s: State) -> bool {
+    if !s.native_menu { return press_control(mut w, mut s, ui.key("root").child("top").child("export")) }
+    let .Some(msg) = menu_msg(2) else { return false }
+    update(mut s, msg)
+    true
+}
+
+enum ProbeStep { Wait, Next, Failed { why: str }, Done }
+
+fn WindowProbe.step(mut p: WindowProbe, mut w: ui.Scene<Msg>, mut s: State, reconfigured: u64) -> ProbeStep {
+    let root = ui.key("root")
+    let bar = root.child("transport")
+    let sheet = root.child("body").child("settings_at").child("settings").child("body")
+    if s.lost.is_some() { return .Failed { why: "device lost" } }
+    if p.stage == 0 {
+        if s.cur.is_none() || w.rect_of(bar.child("play").child("hit")).is_none() { return .Wait }
+        w.input_with(mut s, ui.Input.Key { key: ch(','), mods: ui.Mods { ctrl: true } }, draw, on)
+        if !s.settings_open { return .Failed { why: "settings shortcut" } }
+    } else if p.stage == 1 {
+        let id = sheet.child("audio").child("buf_row").child("sizes").child("b256")
+        if !press_control(mut w, mut s, id) || s.settings.buffer_frames != 256 { return .Failed { why: "buffer size" } }
+    } else if p.stage == 2 {
+        if reconfigured == 0 { return .Wait }
+        let id = sheet.child("midi").child("ch_row").child("pick").child("next")
+        if !press_control(mut w, mut s, id) || s.settings.midi_channel != 1 { return .Failed { why: "MIDI channel" } }
+    } else if p.stage == 3 {
+        w.input_with(mut s, ui.Input.Key { key: .Escape }, draw, on)
+        if s.settings_open { return .Failed { why: "dismiss settings" } }
+    } else if p.stage == 4 {
+        if !press_control(mut w, mut s, bar.child("play").child("hit")) || !s.playing { return .Failed { why: "play click" } }
+    } else if p.stage == 5 {
+        if !s.playing || s.pos < 0.45 { return .Wait }
+        w.input_with(mut s, ui.Input.Key { key: .Space }, draw, on)
+        if s.playing { return .Failed { why: "pause shortcut" } }
+    } else if p.stage == 6 {
+        if s.playing { return .Failed { why: "pause did not reach mixer" } }
+        p.before = s.pos
+        w.input_with(mut s, ui.Input.Key { key: .Right }, draw, on)
+    } else if p.stage == 7 {
+        if s.pos <= p.before + 0.1 { return .Wait }
+        p.before = shown_span(s).dur
+        if !press_control(mut w, mut s, bar.child("zoom").child("in")) { return .Failed { why: "zoom click" } }
+    } else if p.stage == 8 {
+        if shown_span(s).dur >= p.before { return .Failed { why: "timeline zoom" } }
+        if !press_control(mut w, mut s, bar.child("mark")) || s.field.is_none() { return .Failed { why: "mark click" } }
+    } else if p.stage == 9 {
+        w.input_with(mut s, ui.Input.Commit { text: "Bring the bass forward" }, draw, on)
+        if s.field is .Some(f) && f.words == "Bring the bass forward" {
+            w.input_with(mut s, ui.Input.Key { key: .Enter }, draw, on)
+        } else { return .Failed { why: "mark text focus" } }
+        if s.field.is_some() { return .Failed { why: "submit mark" } }
+    } else if p.stage == 10 {
+        if s.marks.is_empty() || s.marks[0].state != .Working { return .Wait }
+        if !press_export(mut w, mut s) { return .Failed { why: "export command" } }
+    } else if p.stage == 11 {
+        if p.choices != 1 || s.notice == "Exporting" { return .Failed { why: "cancel export" } }
+        if !press_export(mut w, mut s) { return .Failed { why: "retry export" } }
+    } else if p.stage == 12 {
+        if !s.notice.starts_with("Export failed") { return .Wait }
+        if !press_export(mut w, mut s) { return .Failed { why: "export after failure" } }
+    } else {
+        if !s.notice.starts_with("Exported ") { return .Wait }
+        return .Done
+    }
+    .Next
+}
