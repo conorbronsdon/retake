@@ -1,0 +1,207 @@
+namespace retake.instruments
+
+test "CHIMERAX separate builtins render healthy audio and exact live prefixes" {
+    let seen: Set<str> = Set.new()
+    let files: Set<str> = Set.new()
+    for b in builtin_sounds() {
+        if !b.file.starts_with("instruments/chimerax_") { continue }
+        assert !seen.contains(b.sound)
+        assert !files.contains(b.file)
+        let _ = seen.insert(b.sound.clone())
+        let _ = files.insert(b.file.clone())
+        let notes: Vec<f64> = if b.mono { [220.0] } else { [220.0, 329.63] }
+        let t = trig(b.sound, notes, 0.32, 217)
+        let .Some(s) = play_builtin(t) else { assert false; continue }
+        assert_healthy(s, 0.002)
+        assert has_trace(s, "level")
+        assert has_trace(s, "pitch")
+        let cap = retake.engine.Trigger { max_frames: 4800, ..t.clone() }
+        let .Some(prefix) = play_builtin(cap) else { assert false; continue }
+        assert_prefix_bit_identical(s, prefix, 4800)
+        let tail = 0.0
+        for i in s.samples.len()-480..s.samples.len() {
+            tail = std.f64.max(tail, s.samples[i].to_f64().abs())
+        }
+        assert tail < 0.02
+    }
+    assert seen.len() == 26
+}
+
+test "CHIMERAX bowed resonators sustain the requested fundamental without DC" {
+    for name in ["rt_singing_bowl", "rt_cello", "rt_violin"] {
+        let .Some(s) = play_builtin(trig(name, [220.0], 0.42, 420)) else { assert false; continue }
+        let dc = 0.0
+        let a = 0.0
+        let b = 0.0
+        for i in 9600..19200 {
+            let v = s.samples[i*2].to_f64()
+            let angle = TAU * 220.0 * i.to_f64() / RATE
+            dc += v
+            a += v * angle.sin()
+            b += v * angle.cos()
+        }
+        assert dc.abs() / 9600.0 < 0.006
+        assert (a*a+b*b).sqrt() / 4800.0 > 0.01
+    }
+}
+
+test "CHIMERAX expression is applied by the lane renderer only" {
+    for name in ["rt_trumpet", "rt_violin", "rt_tenor_sax", "rt_wood_flute"] {
+        let t = trig(name, [220.0], 0.18, 19)
+        let half = retake.engine.Trigger {
+            controls: [retake.engine.ControlLane {
+                name: "expression", cc: .Some(11), times: [0.0], values: [0.5],
+            }], ..t.clone()
+        }
+        let .Some(a) = play_builtin(t) else { assert false; continue }
+        let .Some(b) = play_builtin(half) else { assert false; continue }
+        assert_bit_identical(a, b)
+    }
+}
+
+test "CHIMERAX chord order leaves the mix unchanged" {
+    for name in ["rt_grand_piano", "rt_gong", "rt_nylon_guitar", "rt_vocal_tract"] {
+        let t = retake.engine.Trigger {
+            max_frames: 12000, ..trig(name, [220.0, 261.63, 329.63, 440.0], 0.32, 217)
+        }
+        let reversed = retake.engine.Trigger { hz: [440.0, 329.63, 261.63, 220.0], ..t.clone() }
+        let .Some(a) = play_builtin(t) else { assert false; continue }
+        let .Some(b) = play_builtin(reversed) else { assert false; continue }
+        assert_bit_identical(a, b)
+    }
+}
+
+test "CHIMERAX soft strikes match prepared keys through the monitor velocity filter" {
+    let kit = WithBuiltins { song: EmptyKit {} }
+    for name in ["rt_marimba", "rt_taiko", "rt_grand_piano", "rt_tine_piano", "rt_handpan"] {
+        let lane = retake.song.Lane { id: "keys", name: "Keys", sounds: [name.clone()] }
+        let meta = retake.engine.probe_sound(kit, lane, name, 0.5)
+        assert meta.soft_strike
+        let key = retake.engine.prepare_key(kit, meta, 93, 0.5)
+        let hz = retake.song.pitch_hz(93.0)
+        let t = retake.engine.Trigger { gain: 0.25, max_frames: 4800, ..trig(name, [hz], 0.32, 217) }
+        let .Some(s) = play_builtin(t) else { assert false; continue }
+        let filter = retake.engine.Strike.new(hz, t.gain)
+        for i in 0..s.frames() {
+            let (l, r) = filter.tick(key[i*2].to_f64(), key[i*2+1].to_f64())
+            assert (l*t.gain - s.samples[i*2].to_f64()).abs() < 0.000001
+            assert (r*t.gain - s.samples[i*2+1].to_f64()).abs() < 0.000001
+        }
+    }
+}
+
+test "CHIMERAX coupled winds speak promptly and sustain the played pitch" {
+    for name in ["rt_trumpet", "rt_french_horn", "rt_trombone", "rt_tuba", "rt_clarinet", "rt_tenor_sax"] {
+        for hz in [220.0f64, 466.16, 587.33] {
+            let t = trig(name, [hz], 0.45, 217)
+            let .Some(s) = play_builtin(t) else { assert false; continue }
+            assert_healthy(s, 0.01)
+            assert has_trace(s, "pressure")
+            assert has_trace(s, "lip_aperture") || has_trace(s, "reed_displacement")
+            let attack = 0.0
+            for i in 0..2400 {
+                let v = s.samples[i*2].to_f64()
+                attack += v*v
+            }
+            assert (attack/2400.0).sqrt() > 0.005
+            let a = 0.0
+            let b = 0.0
+            for i in 12000..16800 {
+                let angle = TAU * hz * i.to_f64() / RATE
+                let v = s.samples[i*2].to_f64()
+                a += v*angle.sin()
+                b += v*angle.cos()
+            }
+            assert (a*a+b*b).sqrt()/2400.0 > 0.025
+        }
+    }
+}
+
+test "CHIMERAX decaying prepared keys follow the original tail past the monitor loop point" {
+    let kit = WithBuiltins { song: EmptyKit {} }
+    for name in ["rt_grand_piano", "rt_harp", "rt_steel_guitar"] {
+        let lane = retake.song.Lane { id: "keys", name: "Keys", sounds: [name.clone()] }
+        let meta = retake.engine.probe_sound(kit, lane, name, 0.5)
+        assert meta.decays && !meta.one_shot
+        let key = retake.engine.prepare_key(kit, meta, 36, 0.5)
+        let t = retake.engine.Trigger {
+            gain: 1.0, max_frames: 396000,
+            ..trig(name, [retake.song.pitch_hz(36.0)], 9.0, retake.engine.seed_of("prep/keys/${name}/36"))
+        }
+        let .Some(s) = play_builtin(t) else { assert false; continue }
+        assert key.len() > 2*216000
+        for frame in [240000u64, 384000] {
+            for i in frame*2..frame*2+12000 {
+                let live = if i < key.len() { key[i] } else { 0.0f32 }
+                assert (s.samples[i] - live).abs() <= 0.00011
+            }
+        }
+    }
+}
+
+test "CHIMERAX each chord key retains its own velocity and strike response" {
+    for name in ["rt_grand_piano", "rt_marimba", "rt_glockenspiel"] {
+        let t = retake.engine.Trigger {
+            max_frames: 4800, gain: 0.5, velocities: [32, 96],
+            ..trig(name, [110.0, 1760.0], 0.25, 217)
+        }
+        let .Some(chord) = play_builtin(t) else { assert false; continue }
+        let .Some(reversed) = play_builtin(retake.engine.Trigger {
+            hz: [1760.0, 110.0], velocities: [96, 32], ..t.clone()
+        }) else { assert false; continue }
+        assert_bit_identical(chord, reversed)
+        let .Some(low) = play_builtin(retake.engine.Trigger {
+            hz: [110.0], velocities: [], gain: 0.5/3.0, ..t.clone()
+        }) else { assert false; continue }
+        let .Some(high) = play_builtin(retake.engine.Trigger {
+            hz: [1760.0], velocities: [], ..t.clone()
+        }) else { assert false; continue }
+        for i in 0..chord.samples.len() {
+            assert (chord.samples[i] - (low.samples[i]+high.samples[i])).abs() < 0.000001
+        }
+    }
+}
+
+test "CHIMERAX recorded pitch bends move the audible fundamental in both directions" {
+    for name in ["rt_grand_piano", "rt_tine_piano", "rt_nylon_guitar", "rt_steel_guitar",
+                 "rt_harp", "rt_sitar", "rt_singing_bowl"] {
+        for amount in [-1.0f64, 1.0] {
+            let t = retake.engine.Trigger {
+                max_frames: 31200,
+                controls: [retake.engine.ControlLane {
+                    name: "pitch_bend", cc: .None, times: [0.0, 0.2], values: [0.0, amount],
+                }], ..trig(name, [220.0], 0.7, 217)
+            }
+            let .Some(s) = play_builtin(t) else { assert false; continue }
+            let w = TAU*220.0*std.f64.exp2(amount/6.0)/RATE
+            let a = 0.0
+            let b = 0.0
+            for i in 12000..31200 {
+                let v = s.samples[i*2].to_f64()
+                a += v*(w*i.to_f64()).cos()
+                b += v*(w*i.to_f64()).sin()
+            }
+            assert (a*a+b*b).sqrt()/9600.0 > 0.015
+        }
+    }
+}
+
+test "CHIMERAX rim friction and pickup stay centered at playing level" {
+    for name in ["rt_singing_bowl", "rt_tine_piano"] {
+        let t = retake.engine.Trigger {
+            gain: 0.82, max_frames: 38400, ..trig(name, [220.0], 0.9, 217)
+        }
+        let .Some(s) = play_builtin(t) else { assert false; continue }
+        for channel in 0..2 {
+            let sum = 0.0
+            let energy = 0.0
+            for i in 9600..38400 {
+                let v = s.samples[i*2+channel].to_f64()
+                sum += v
+                energy += v*v
+            }
+            assert sum.abs()/28800.0 < 0.002
+            assert (energy/28800.0).sqrt() > 0.02
+        }
+    }
+}

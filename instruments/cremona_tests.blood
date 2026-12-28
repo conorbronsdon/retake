@@ -1,0 +1,87 @@
+namespace retake.instruments
+
+test "Cremona bowed tracks use the stereo plate and prepare matching keys" {
+    let kit = WithBuiltins { song: EmptyKit {} }
+    for name in ["rt_violin","rt_cello","rt_double_bass","rt_sul_ponticello"] {
+        let lane = retake.song.Lane { id: "bow", name: "Bow", sounds: [name.clone()] }
+        let meta = retake.engine.probe_sound(kit,lane,name,0.5)
+        assert meta.mono && meta.pitched && !meta.one_shot && !meta.decays
+        let n = if name == "rt_double_bass" { 28u64 } else if name == "rt_cello" { 50u64 } else { 62u64 }
+        let key = retake.engine.prepare_key(kit,meta,n,0.5)
+        let t = retake.engine.Trigger {
+            gain: 1.0, ..trig(name,[retake.song.pitch_hz(n.to_f64())],0.5,retake.engine.seed_of("prep/bow/${name}/${n}"))
+        }
+        let .Some(s) = play_builtin(t) else { assert false; continue }
+        assert_healthy(s,0.01)
+        assert has_trace(s,"bow_force") && has_trace(s,"contact")
+        let side = 0.0
+        for i in 0..24000 {
+            let d = (s.samples[2*i]-s.samples[2*i+1]).to_f64()
+            side += d*d
+            assert key[2*i] == s.samples[2*i] && key[2*i+1] == s.samples[2*i+1]
+        }
+        assert side/24000.0 > 0.000001
+    }
+}
+
+test "Cremona double stops preserve pitch and velocity order and share a bridge" {
+    let t = retake.engine.Trigger {
+        velocities: [96,64], ..trig("rt_violin",[293.665,440.0],0.4,120)
+    }
+    let .Some(s) = play_builtin(t) else { assert false; return }
+    let .Some(reverse) = play_builtin(retake.engine.Trigger {
+        hz: [440.0,293.665], velocities: [64,96], ..t.clone()
+    }) else { assert false; return }
+    assert_bit_identical(s,reverse)
+    assert_healthy(s,0.01)
+    for hz in t.hz {
+        let a = 0.0
+        let b = 0.0
+        for i in 4800..14400 {
+            let x = s.samples[i*2].to_f64()
+            let angle = TAU*hz*i.to_f64()/RATE
+            a += x*angle.sin()
+            b += x*angle.cos()
+        }
+        assert (a*a+b*b).sqrt()/4800.0 > 0.003
+    }
+}
+
+test "Cremona recorded bend retunes a sounding string" {
+    let t = retake.engine.Trigger {
+        controls: [retake.engine.ControlLane {
+            name: "pitch_bend", cc: .None, times: [0.0,0.15], values: [0.0,1.0],
+        }], ..trig("rt_violin",[440.0],0.55,217)
+    }
+    let .Some(s) = play_builtin(t) else { assert false; return }
+    let a = 0.0
+    let b = 0.0
+    for i in 9600..16800 {
+        let x = s.samples[i*2].to_f64()
+        let angle = TAU*493.883*i.to_f64()/RATE
+        a += x*angle.sin()
+        b += x*angle.cos()
+    }
+    assert (a*a+b*b).sqrt()/3600.0 > 0.01
+}
+
+test "Cremona double bass prepares and sounds all four open strings at concert pitch" {
+    let keys = retake.engine.pitched_keys("rt_double_bass")
+    assert keys.len() == 61 && keys[0] == 36 && keys.contains(24) && keys.contains(84)
+    assert retake.engine.pitched_keys("rt_cello") == retake.engine.middle_out_keys(60)
+    for midi in [28u64,33,38,43] {
+        assert keys.contains(midi)
+        let hz = retake.song.pitch_hz(midi.to_f64())
+        let .Some(s) = play_builtin(trig("rt_double_bass",[hz],0.95,217)) else { assert false; continue }
+        assert_healthy(s,0.01)
+        let a = 0.0
+        let b = 0.0
+        for i in 16800..43200 {
+            let angle = TAU*hz*i.to_f64()/RATE
+            let x = 0.5*(s.samples[2*i]+s.samples[2*i+1]).to_f64()
+            a += x*angle.sin()
+            b += x*angle.cos()
+        }
+        assert (a*a+b*b).sqrt()/13200.0 > 0.006
+    }
+}

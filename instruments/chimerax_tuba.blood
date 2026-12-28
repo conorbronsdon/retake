@@ -1,0 +1,9 @@
+namespace retake.instruments.tuba
+
+/// CHIMERAX Orchestral Tuba (factory 24).
+pub fn play(t: retake.engine.Trigger) -> retake.engine.Sound {
+    retake.instruments.chimerax.brass(t, .Tuba, retake.instruments.chimerax.Air {
+        attack: 0.011, rate: 4.5, cents: 4.8, noise: 0.14,
+        cutoff: 1150.0, formant: 285.0, flare: 0.10, shock: 0.64,
+    })
+}

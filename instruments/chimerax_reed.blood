@@ -1,0 +1,133 @@
+namespace retake.instruments.chimerax
+
+/// Dynamic reed and passive oral impedance, reduced from pasp_reed.hpp.
+/// Solve the Bernoulli pressure drop and the contact with the lay before
+/// updating the two integrators. Displacement 1 closes the channel.
+priv struct Reed {
+    position: f64 = 0.0, speed: f64 = 0.0, g: f64, loss: f64,
+}
+
+priv fn Reed.step(mut r: Reed, head: f64, resistance: f64, aperture: f64, tongue: f64) -> f64 {
+    let contact = std.f64.clamp((r.position-0.95)*20.0, 0.0, 1.0)
+    let k = r.loss + 1.5*(1.0-tongue) + 6.8*contact
+    let a = 1.0/(1.0+r.g*(r.g+k))
+    let b = a*r.g
+    let c = b*r.g
+    let history = (1.0-c)*r.position + b*r.speed
+    // Solve for signed sqrt(drop). The pressure residual changes sign
+    // between zero and sqrt(abs(head)), including reverse flow.
+    let sign = if head < 0.0 { -1.0 } else { 1.0 }
+    let lo: f64 = 0.0
+    let hi = head.abs().sqrt()
+    let x = hi
+    for _ in 0..10 {
+        let y = history + c*sign*x*x
+        let opening = std.f64.max(0.0, 1.0-y)
+        let f = x*x + resistance*aperture*opening*x - head.abs()
+        if f.abs() < 1.0e-10 { break }
+        if f < 0.0 { lo = x } else { hi = x }
+        let derivative = 2.0*x + resistance*aperture*(opening - 2.0*sign*c*x*x)
+        let next = x - f/std.f64.max(1.0e-9, derivative)
+        x = if next > lo && next < hi { next } else { 0.5*(lo+hi) }
+    }
+    let drop = sign*x*x
+    let free = history + c*drop
+    let force = 15.0*std.f64.max(0.0, free-1.0)/(1.0+15.0*c)
+    let y = free - c*force
+    let speed = a*r.speed + b*(drop-force-r.position)
+    r.speed = std.f64.clamp(2.0*speed-r.speed, -6.0, 6.0)
+    r.position = std.f64.clamp(2.0*y-r.position, -3.0, 2.0)
+    sign*x*aperture*std.f64.max(0.0, 1.0-y)
+}
+
+pub fn reed(t: retake.engine.Trigger, tenor: bool, p: Air) -> retake.engine.Sound {
+    let out = retake.engine.Sound.new_capped(t.gate + 0.25, t.max_frames)
+    let notes = retake.instruments.trigger_pitches(t, 220.0)
+    let order = voice_order(notes)
+    for rank in 0..order.len() {
+        let k = order[rank]
+        let voice = retake.instruments.chimerax.Voice.new(t, k, notes[k], false)
+        let target = std.f64.clamp(notes[k], 16.0, 12550.0)
+        let rng = retake.engine.Rng.new(retake.instruments.mix_seed(t.seed, rank+1))
+        let bore = retake.instruments.DelayLine.new(3000)
+        let base = if tenor { 2480.0 } else { 3625.0 }
+        let natural = std.f64.clamp(base + 300.0*(p.stiffness.abs()-0.35), std.f64.min((if tenor { 5.6 } else { 3.85 })*target, 5600.0), 5600.0)
+        let cane = Reed { g: (std.f64.PI*natural/RATE).tan(), loss: if tenor { 1.18 } else { 0.56 } }
+        let load: Vec<Section> = []
+        let direct: f64 = 0.0
+        let fits: Vec<(f64, f64, f64)> = if tenor { tenor_modes(target) } else { [] }
+        for fit in fits {
+            let mode = Section {}
+            direct += Section.tune(mut mode, fit.0, fit.0/fit.1, fit.2*0.001)
+            load.push(mode)
+        }
+        let oral1 = Section {}
+        let oral2 = Section {}
+        direct += Section.tune(mut oral1, if tenor { 545.0 } else { 565.0 }, 2.6, 0.07)
+        direct += Section.tune(mut oral2, if tenor { 1465.0 } else { 1565.0 }, 2.5, 0.09)
+        load.push(oral1)
+        load.push(oral2)
+        let bell = retake.instruments.Biquad {}
+        bell.set_bandpass(p.formant, 1.4)
+        let dc = retake.instruments.DcBlocker.new(32.0)
+        let tone = retake.instruments.OnePole.new(p.cutoff)
+        let lp = 0.0
+        let cone = 0.0
+        let chamber = 0.0
+        let zeta = p.aperture * if tenor { 1.52 } else { 1.08 }
+        let pole = (-TAU * std.f64.max(1.95*target, if tenor { 1200.0 } else { 1650.0 })/RATE).exp()
+        for i in 0..out.frames() {
+            let time = i.to_f64()/RATE
+            let hz = pitch(t, target, time, p.rate, p.cents, p.glide)
+            let w = TAU*hz/RATE
+            let env = release(time, t.gate, 0.25)
+            let tongue = (1.0-(-time/0.002).exp())*release(time, t.gate, 0.06)
+            let mouth = (0.62 - 0.16*(-time/p.attack).exp())*env
+            // Truncated cone apex and series-damped mouthpiece compliance.
+            let g = if tenor { (0.375*w).tan() } else { 0.0 }
+            let apex = g/(1.0+g)
+            let compliance = if tenor { 0.35/(2.0*g) } else { 0.0 }
+            let mp = compliance/(1.0+0.20*compliance)
+            let alpha = (1.0-0.20*compliance)/(1.0+0.20*compliance)
+            let cone_delay = if tenor {
+                let w0 = (0.5*w).tan()
+                1.958*(w0/std.f64.max(1.0e-9, 2.0*g-compliance*w0*w0)).atan()/w
+            } else { 0.0 }
+            let high = std.f64.clamp((hz-880.0)/630.0, 0.0, 1.0)
+            // Compensate for the bell low-pass and the fractional delay of
+            // the moving reed. The latter shortens across the upper register.
+            let lag = if tenor { 1.15 - 0.52*std.f64.clamp((hz-530.0)/450.0, 0.0, 1.0) }
+                else { 1.16 - 0.31*high }
+            let delay = (if tenor { RATE } else { RATE*0.5 })/hz - 1.0 - cone_delay - pole/(1.0-pole) - lag
+            let raw = bore.read_hermite(delay)
+            lp = pole*lp + (1.0-pole)*raw
+            let reflection = -(0.87 + 0.11*tongue)*lp
+            let free = (1.0-apex)*(reflection-cone)
+            let denom = 1.0+apex+(1.0-apex)*mp
+            let resistance = (1.0-apex)/denom
+            let history = 0.0
+            for j in 0..load.len() { history += Section.read_pressure(mut load[j]) }
+            let noise = rng.noise()*p.noise
+            let burst = (0.18 + noise*0.1)*tongue*(-time/0.003).exp()
+            let head = mouth-history - (2.0*free + (1.0-apex)*(burst+chamber))/denom
+            let flow = cane.step(head, resistance+direct, zeta*tongue, tongue)
+            for j in 0..load.len() { Section.push_flow(mut load[j], flow) }
+            let pressure = (2.0*free + (1.0-apex)*(burst+chamber+flow))/denom
+            let shunt = mp*pressure - chamber
+            chamber = mp*(1.0+alpha)*pressure - alpha*chamber
+            let incoming = (free + flow + burst - shunt)/(1.0+apex)
+            let filtered = apex*(incoming+reflection) + (1.0-apex)*cone
+            cone = 2.0*filtered-cone
+            bore.write(retake.instruments.soft_knee_limit(incoming-filtered, 0.90, 1.55))
+            let rise = 1.0 - (-time/p.attack).exp()
+            let wave = dc.process(tone.lp(raw + 0.25*noise*flow.abs()))
+            let color = bell.process(wave + noise*(0.14 + 0.56*(1.0-rise)))
+            voice.mix(mut out, i, hz, env*tongue, (if tenor { 0.23 } else { 0.36 })*env*(0.38 + 0.62*rise)*(0.96 + 0.04*(TAU*p.rate*time).sin())*(wave + (if tenor { 1.18 } else { 0.57 })*color), 0.022*env*color)
+            if k == 0 {
+                out.trace("pressure", "", i, mouth)
+                out.trace("reed_displacement", "", i, cane.position)
+            }
+        }
+    }
+    finish_keys(move out, false)
+}

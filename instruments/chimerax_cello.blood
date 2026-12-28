@@ -1,0 +1,6 @@
+namespace retake.instruments.cello
+
+/// Cremona Cello. Preserve the existing Retake sound ID for saved songs.
+pub fn play(t: retake.engine.Trigger) -> retake.engine.Sound {
+    retake.instruments.cremona.render(t, .Cello)
+}

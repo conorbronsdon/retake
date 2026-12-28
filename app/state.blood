@@ -1625,7 +1625,7 @@ priv fn tag_opt_bool(x: Option<bool>) -> str {
 }
 
 priv fn exact_note_key(pk: str, sound: str, n: retake.song.Note) -> str {
-    "${pk}|${sound.len()}:${sound}|${n.at.len()}:${n.at}|${norm_f64_bits(n.len)}|${tag_opt_str(n.sound)}|${tag_opt_str(n.pitch)}|${tag_opt_db(n.level)}|${tag_opt_str(n.from)}|${tag_opt_str(n.vowel)}|${tag_opt_f64(n.shift)}|${tag_opt_bool(n.hand)}|${tag_opt_bool(n.off)}"
+    "${pk}|${sound.len()}:${sound}|${n.at.len()}:${n.at}|${norm_f64_bits(n.len)}|${tag_opt_str(n.sound)}|${tag_opt_str(n.pitch)}|${std.json.encode(n.velocities)}|${tag_opt_db(n.level)}|${tag_opt_str(n.from)}|${tag_opt_str(n.vowel)}|${tag_opt_f64(n.shift)}|${tag_opt_bool(n.hand)}|${tag_opt_bool(n.off)}"
 }
 
 /// Per-transition O(N + P) lookup index so remapping `picked`, `group`, and `pending`

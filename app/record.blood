@@ -439,6 +439,18 @@ priv fn build_notes(
             }
         }
         pitches.sort()
+        // The chord stays one editable event. Preserve dynamics in the
+        // sorted pitch order, taking the strongest strike for duplicate keys.
+        let velocities: Vec<u64> = []
+        if pitches.len() > 1 {
+            for pitch in pitches {
+                let v: u64 = 1
+                for index in i..j {
+                    if sorted[index].pitch == pitch { v = std.num.max(v, sorted[index].vel.to_u64()) }
+                }
+                velocities.push(v)
+            }
+        }
         let note_snd = if drum && !drum_sounds.is_empty() {
             let k = first.pitch.to_u64()
             let idx = if k >= 36 { (k - 36) % drum_sounds.len() } else { k % drum_sounds.len() }
@@ -477,6 +489,7 @@ priv fn build_notes(
             len,
             sound: snd_field,
             pitch: pitch_str,
+            velocities,
             level: .Some(retake.song.Db { db: vel_to_db(max_vel) }),
             from: .None,
             vowel: .None,

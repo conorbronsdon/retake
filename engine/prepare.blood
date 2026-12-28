@@ -4,10 +4,13 @@ namespace retake.engine
 
 pub const PREP_LOW_MIDI: u64 = 36
 pub const PREP_HIGH_MIDI: u64 = 96
-/// Maximum prepared length per key (4.5 s stereo f32; 61 keys <= ~94 MB).
+/// Maximum prepared length per looping key (4.5 s stereo f32; 61 keys <= ~94 MB).
 priv const PREP_MAX_FRAMES: u64 = 216000
 /// Gate duration used for sustained pitched notes (4.0 s).
 priv const PREP_GATE_S: f64 = 4.0
+/// The longest CHIMERAX bass course takes 13 s to decay by 60 dB.
+/// Render through this point for decaying keys, trimming silent ends.
+priv const DECAY_GATE_S: f64 = 13.0
 
 /// Measured behavior of an armed sound: whether pitch and key-hold affect it, its release
 /// fade time, and (for unpitched drum tracks) the list of track sounds mapped across keys.
@@ -19,6 +22,8 @@ pub struct PrepMeta {
     pub one_shot: bool,
     pub release_s: f64,
     pub mono: bool = false,
+    pub soft_strike: bool = false,
+    pub decays: bool = false,
     @std.Json(omit_empty)
     pub drum_sounds: Vec<str> = [],
 }
@@ -28,15 +33,26 @@ pub fn prep_key_path(out_dir: str, midi: u64) -> str { std.path.join(out_dir, "$
 
 /// 61 keys (C2..C7) ordered middle-out starting from `center` (typically 60 = C4).
 pub fn middle_out_keys(center: u64) -> Vec<u64> {
-    let c = std.num.clamp(center, PREP_LOW_MIDI, PREP_HIGH_MIDI)
+    ordered_keys(center, PREP_LOW_MIDI, PREP_HIGH_MIDI)
+}
+
+priv fn ordered_keys(center: u64, low: u64, high: u64) -> Vec<u64> {
+    let c = std.num.clamp(center, low, high)
     let out: Vec<u64> = [c]
     let d: u64 = 1
-    while out.len() < PREP_HIGH_MIDI - PREP_LOW_MIDI + 1 {
-        if c + d <= PREP_HIGH_MIDI { out.push(c + d) }
-        if c >= PREP_LOW_MIDI + d { out.push(c - d) }
+    while out.len() < high - low + 1 {
+        if c + d <= high { out.push(c + d) }
+        if c >= low + d { out.push(c - d) }
         d += 1
     }
     out
+}
+
+/// Keep a 61-key bank, starting the double bass near its open strings.
+/// Shift its window down an octave to include E1 and extended low C.
+pub fn pitched_keys(sound: str) -> Vec<u64> {
+    if sound == "rt_double_bass" { ordered_keys(36, 24, 84) }
+    else { middle_out_keys(60) }
 }
 
 priv fn rms_diff(a: Sound, b: Sound, from_frame: u64, to_frame: u64) -> (f64, f64) {
@@ -112,6 +128,8 @@ pub fn probe_sound<K: Kit>(kit: K, lane: retake.song.Lane, sound: str, beat_s: f
         one_shot,
         release_s,
         mono,
+        soft_strike: med_n.soft_strike,
+        decays: med_n.decays,
         drum_sounds,
     }
 }
@@ -120,7 +138,9 @@ pub fn probe_sound<K: Kit>(kit: K, lane: retake.song.Lane, sound: str, beat_s: f
 pub fn prepare_key<K: Kit>(kit: K, meta: PrepMeta, midi: u64, beat_s: f64) -> Vec<f32> {
     let sound_name = meta.sound.clone()
     let hz: Vec<f64> = []
-    let gate = PREP_GATE_S
+    let natural = meta.decays && meta.pitched && !meta.one_shot
+    let gate = if natural { DECAY_GATE_S } else { PREP_GATE_S }
+    let limit = if natural { ((DECAY_GATE_S + 0.4) * 48000.0).to_u64() } else { PREP_MAX_FRAMES }
     if meta.pitched {
         hz.push(retake.song.pitch_hz(midi.to_f64()))
         if meta.one_shot { gate = 0.25 }
@@ -140,10 +160,10 @@ pub fn prepare_key<K: Kit>(kit: K, meta: PrepMeta, midi: u64, beat_s: f64) -> Ve
         vowel: "",
         seed: seed_of("prep/${meta.lane}/${sound_name}/${midi}"),
         beat: beat_s,
-        max_frames: PREP_MAX_FRAMES,
+        max_frames: limit,
     })
-    let max_f = std.num.min(rendered.frames(), PREP_MAX_FRAMES)
-    let sustain_floor = if meta.pitched && !meta.one_shot { std.num.min((gate * 48000.0).to_u64(), max_f) } else { 0u64 }
+    let max_f = std.num.min(rendered.frames(), limit)
+    let sustain_floor = if meta.pitched && !meta.one_shot && !natural { std.num.min((gate * 48000.0).to_u64(), max_f) } else { 0u64 }
     let last: u64 = max_f
     while last > sustain_floor {
         let idx = (last - 1) * 2
@@ -158,6 +178,16 @@ pub fn prepare_key<K: Kit>(kit: K, meta: PrepMeta, midi: u64, beat_s: f64) -> Ve
         std.num.min(last + 256, max_f)
     }
     let Sound { samples, .. } = move rendered
+    if natural {
+        // A cap can fall mid-cycle. Fade only the final 3 ms.
+        let fade = std.num.min(144u64, keep)
+        for i in 0..fade {
+            let at = (keep-1-i)*2
+            let gain = i.to_f32()/fade.to_f32()
+            samples[at] *= gain
+            samples[at+1] *= gain
+        }
+    }
     samples.truncate(keep * 2)
     samples
 }
@@ -183,7 +213,7 @@ pub fn prepare_needed_sounds(
         let want: Vec<u64> = if !keys.is_empty() {
             [k for k in keys if k < 128]
         } else if meta.pitched {
-            middle_out_keys(60)
+            pitched_keys(meta.sound)
         } else {
             [PREP_LOW_MIDI + i for i in 0..std.num.min(meta.drum_sounds.len(), 61u64)]
         }
@@ -225,7 +255,7 @@ pub fn prepare_sound<K: Kit>(
     let want: Vec<u64> = if !keys.is_empty() {
         [k for k in keys if k < 128]
     } else if meta.pitched {
-        middle_out_keys(60)
+        pitched_keys(meta.sound)
     } else {
         [PREP_LOW_MIDI + i for i in 0..std.num.min(meta.drum_sounds.len(), 61u64)]
     }

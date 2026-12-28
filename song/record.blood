@@ -31,6 +31,7 @@ priv fn note_text(n: Note) -> str {
     let parts: Vec<str> = ["\"at\": ${std.json.encode(n.at)}", "\"len\": ${num_text(n.len)}"]
     if n.sound is .Some(s) { parts.push("\"sound\": ${std.json.encode(s)}") }
     if n.pitch is .Some(p) { parts.push("\"pitch\": ${std.json.encode(p)}") }
+    if !n.velocities.is_empty() { parts.push("\"velocities\": ${std.json.encode(n.velocities)}") }
     if n.level is .Some(d) { parts.push("\"level\": ${num_text(d.db)}") }
     if n.from is .Some(f) { parts.push("\"from\": ${std.json.encode(f)}") }
     if n.vowel is .Some(v) { parts.push("\"vowel\": ${std.json.encode(v)}") }

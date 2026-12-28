@@ -1,0 +1,9 @@
+namespace retake.instruments.trumpet
+
+/// CHIMERAX Solo Trumpet (factory 06).
+pub fn play(t: retake.engine.Trigger) -> retake.engine.Sound {
+    retake.instruments.chimerax.brass(t, .Trumpet, retake.instruments.chimerax.Air {
+        attack: 0.014, rate: 5.13, cents: 12.0, noise: 0.14,
+        cutoff: 7200.0, formant: 1800.0, flare: 0.48, shock: 0.50,
+    })
+}

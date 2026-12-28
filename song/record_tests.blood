@@ -25,7 +25,7 @@ test "apply_record adds a MIDI pattern with controllers, validates, and undo res
         bars: 2,
         swing: .None,
         notes: [
-            Note { at: "1.1.1", len: 4.0, sound: .None, pitch: .Some("F2 A2 C3"), level: .Some(Db { db: -3.5 }), from: .None, vowel: .None, shift: .Some(0.1) },
+            Note { at: "1.1.1", len: 4.0, sound: .None, pitch: .Some("F2 A2 C3"), velocities: [54, 127, 92], level: .Some(Db { db: -3.5 }), from: .None, vowel: .None, shift: .Some(0.1) },
             Note { at: "2.1.1", len: 2.0, sound: .None, pitch: .Some("G2"), level: .Some(Db { db: -1.0 }), from: .None, vowel: .None, shift: .None },
         ],
         controllers: [
@@ -42,6 +42,15 @@ test "apply_record adds a MIDI pattern with controllers, validates, and undo res
     let parsed = parse_song("song.json", applied.text)?.song
     let .Some(pi) = parsed.pattern_index("bass rec 1") else { assert false; return }
     assert parsed.patterns[pi].notes.len() == 2
+    assert parsed.patterns[pi].notes[0].velocities == [54u64, 127, 92]
+    let changed = note_copy(parsed.patterns[pi].notes[0])
+    changed.velocities = [54, 127]
+    assert !same_note(changed, parsed.patterns[pi].notes[0])
+    let invalid = parsed.clone()
+    invalid.patterns[pi].notes[0].velocities = [54, 127]
+    assert !validate_song(invalid).is_empty()
+    invalid.patterns[pi].notes[0].velocities = [54, 128, 92]
+    assert !validate_song(invalid).is_empty()
     assert parsed.patterns[pi].controllers.len() == 2
     assert parsed.patterns[pi].controllers[0].name == "cutoff" && parsed.patterns[pi].controllers[0].cc == .Some(74)
     assert parsed.patterns[pi].controllers[1].name == "pitch_bend" && parsed.patterns[pi].controllers[1].points[1].value == -0.5

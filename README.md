@@ -80,7 +80,7 @@ The timeline starts with the entire song in view. **Song** beside **Sections** s
 
 ## Instruments
 
-Nine instruments come with Retake, with more than 80 presets. All of them are Blood source: no plugins and no recordings. Your agent can play them, read them and change them, or write a new one for your song.
+Retake includes nine synths and drum instruments with more than 80 presets, plus 23 CHIMERAX instruments and four Cremona bowed strings. All run in Blood without plugins or recordings. Your agent can play them, read them and change them, or write a new one for your song.
 
 | Instrument | Sound |
 |---|---|
@@ -93,6 +93,8 @@ Nine instruments come with Retake, with more than 80 presets. All of them are Bl
 | [CHOIRX](instruments/choirx.blood) | A solo singer or a full choir, from a model of the throat and mouth. |
 | [STRATA](instruments/grainy.blood) | Clouds of tiny grains, cut from textures that the code computes. |
 | [DRUMX](instruments/drumx.blood) | Kick, snare, clap, toms, hats and cymbals, modeled as skins and metal plates. |
+
+Choose **Add Track** to play a [physically modeled instrument](references/instrument-guide.md#physical-instruments), including concert grand, solo strings, guitars, brass, winds and tuned percussion. Each has its own track entry and Blood source file.
 
 ## Mark a moment
 
@@ -236,4 +238,4 @@ A song folder contains code that runs on your computer. Retake builds only the e
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Two parts have their own license: miniaudio (`app/vendor/miniaudio-LICENSE.txt`) and the fonts of the page (`docs/fonts/OFL.txt`).
+Retake’s original code uses the [MIT license](LICENSE). The Blood port of [Cremona](https://github.com/georgi/violin/tree/4d498b1) in `instruments/cremona.blood`, `cremona_body.blood`, `cremona_plate.blood` and `cremona_string.blood` uses [AGPL-3.0](licenses/Cremona-AGPL-3.0.txt). The default build includes this port. Miniaudio (`app/vendor/miniaudio-LICENSE.txt`) and the page fonts (`docs/fonts/OFL.txt`) also have their own licenses.

@@ -1,0 +1,9 @@
+namespace retake.instruments.french_horn
+
+/// CHIMERAX French Horn (factory 07).
+pub fn play(t: retake.engine.Trigger) -> retake.engine.Sound {
+    retake.instruments.chimerax.brass(t, .FrenchHorn, retake.instruments.chimerax.Air {
+        attack: 0.028, rate: 4.85, cents: 6.5, noise: 0.16,
+        cutoff: 1800.0, formant: 680.0, flare: 0.22, shock: 0.48,
+    })
+}

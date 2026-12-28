@@ -18,6 +18,14 @@ pub struct TrackTemplate {
     pub sounds: Vec<str>
 }
 
+priv fn physical_track(id: str, label: str) -> TrackTemplate {
+    let family = if id == "violin" || id == "cello" || id == "double_bass" || id == "sul_ponticello" { "Cremona" } else { "CHIMERAX" }
+    TrackTemplate {
+        label: label.clone(), subtitle: "${family} · physical model",
+        id: id.clone(), name: label.clone(), sounds: ["rt_${id}"],
+    }
+}
+
 pub fn builtin_templates() -> Vec<TrackTemplate> {
     [
         TrackTemplate {
@@ -55,6 +63,33 @@ pub fn builtin_templates() -> Vec<TrackTemplate> {
             id: "drums", name: "Drums",
             sounds: ["rt_kick", "rt_snare", "rt_clap", "rt_hat", "rt_hat_open", "rt_tom", "rt_crash"],
         },
+        physical_track("grand_piano", "Concert Grand Piano"),
+        physical_track("tine_piano", "Vintage Tine Piano"),
+        physical_track("nylon_guitar", "Nylon Acoustic Guitar"),
+        physical_track("steel_guitar", "Steel Acoustic Guitar"),
+        physical_track("harp", "Concert Harp"),
+        physical_track("sitar", "Sitar Jawari Spring"),
+        physical_track("violin", "Solo Violin"),
+        physical_track("cello", "Solo Cello"),
+        physical_track("double_bass", "Double Bass"),
+        physical_track("sul_ponticello", "Sul Ponticello Strings"),
+        physical_track("trumpet", "Solo Trumpet"),
+        physical_track("french_horn", "French Horn"),
+        physical_track("trombone", "Orchestral Trombone"),
+        physical_track("tuba", "Orchestral Tuba"),
+        physical_track("clarinet", "Warm Clarinet"),
+        physical_track("tenor_sax", "Tenor Saxophone"),
+        physical_track("wood_flute", "Concert Wood Flute"),
+        physical_track("shakuhachi", "Shakuhachi Bamboo"),
+        physical_track("ocarina", "Terracotta Ocarina"),
+        physical_track("vocal_tract", "Choir Vocal Tract"),
+        physical_track("marimba", "Concert Marimba"),
+        physical_track("glockenspiel", "Glockenspiel & Bells"),
+        physical_track("taiko", "Taiko & Timpani"),
+        physical_track("conga", "Hand Drum / Conga"),
+        physical_track("gong", "Tibetan Gong"),
+        physical_track("singing_bowl", "Bowed Tibetan Bowl"),
+        physical_track("handpan", "Handpan"),
     ]
 }
 

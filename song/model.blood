@@ -70,6 +70,9 @@ pub struct Note {
     /// "F1", "C#4", or several for a chord: "F3 Ab3 C4".
     @std.Json(omit_empty)
     pub pitch: Option<str>,
+    /// MIDI velocities in pitch order. The loudest key follows the note level.
+    @std.Json(omit_empty)
+    pub velocities: Vec<u64> = [],
     @std.Json(omit_empty)
     pub level: Option<Db>,
     /// The pitch a glide starts from.

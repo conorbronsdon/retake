@@ -1,0 +1,6 @@
+namespace retake.instruments.sul_ponticello
+
+/// Cremona Ponticello. Preserve the existing Retake sound ID for saved songs.
+pub fn play(t: retake.engine.Trigger) -> retake.engine.Sound {
+    retake.instruments.cremona.render(t, .Ponticello)
+}

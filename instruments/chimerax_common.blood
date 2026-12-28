@@ -1,0 +1,99 @@
+namespace retake.instruments.chimerax
+
+pub const RATE: f64 = 48000.0
+pub const TAU: f64 = std.f64.TAU
+
+/// Render in frequency order for reproducible sums and random streams.
+/// Keep original chord indices for the editor's per-note pitch traces.
+pub fn voice_order(notes: Vec<f64>) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for k in 0..notes.len() {
+        order.push(k)
+        let j = k
+        while j > 0 && notes[order[j-1]] > notes[k] {
+            order[j] = order[j-1]
+            j -= 1
+        }
+        order[j] = k
+    }
+    order
+}
+
+/// Each key has its own dynamics, just as in the prepared MIDI monitor.
+/// Velocity ratios are relative to the loudest key, so edits to the chord
+/// level still scale the entire performance.
+pub struct Voice {
+    gain: f64, strike: retake.engine.Strike, index: u64, chord: bool,
+}
+
+pub fn Voice.new(t: retake.engine.Trigger, k: u64, hz: f64, soft: bool) -> Voice {
+    let gain = t.gain
+    if !t.velocities.is_empty() && t.velocities.len() == t.hz.len() {
+        let peak: u64 = 1
+        for v in t.velocities { peak = std.num.max(peak, v) }
+        let velocity = std.f64.max(0.03, t.velocities[k].to_f64()/127.0)
+        gain *= velocity/std.f64.max(0.03, peak.to_f64()/127.0)
+    }
+    let strike = if soft { retake.engine.Strike.new(hz, gain) } else { retake.engine.Strike {} }
+    Voice { gain, strike, index: k, chord: t.hz.len() > 1 }
+}
+
+pub fn Voice.mix(mut v: Voice, mut out: retake.engine.Sound,
+    i: u64, hz: f64, level: f64, sample: f64, width: f64) {
+    let pan = std.f64.clamp(0.09 * std.f64.log2(hz / 330.0), -0.3, 0.3)
+    // Condition each dry key independently before summing. Never limit
+    // the running partial sum, which would favor later chord members.
+    let l = retake.instruments.soft_knee_limit((1.0-pan)*sample + width, 0.45, 0.62)
+    let r = retake.instruments.soft_knee_limit((1.0+pan)*sample - width, 0.45, 0.62)
+    let (left, right) = v.strike.tick(l.to_f32().to_f64(), r.to_f32().to_f64())
+    out.samples[2*i] += (v.gain*left).to_f32()
+    out.samples[2*i+1] += (v.gain*right).to_f32()
+    if v.chord {
+        out.trace_note(v.index, "pitch", "Hz", i, hz)
+        out.trace_note(v.index, "level", "", i, level*v.gain)
+    } else {
+        out.trace("pitch", "Hz", i, hz)
+        out.trace("level", "", i, level*v.gain)
+    }
+}
+
+pub fn finish_keys(move out: retake.engine.Sound, soft_strike: bool) -> retake.engine.Sound {
+    out.soft_strike = soft_strike
+    for i in 0..out.samples.len() {
+        let x = out.samples[i].to_f64()
+        if x.abs() > 0.62 { out.samples[i] = retake.instruments.soft_knee_limit(x, 0.62, 0.68).to_f32() }
+    }
+    out
+}
+
+/// Short noise burst from contact with a mallet, pick or hammer.
+/// Keep its texture tied to the key across live and rendered strikes.
+pub struct Contact {
+    filter: retake.instruments.Biquad, rng: retake.engine.Rng,
+    energy: f64 = 1.0, loss: f64,
+}
+
+pub fn Contact.new(hz: f64, center: f64, seconds: f64) -> Contact {
+    let filter = retake.instruments.Biquad {}
+    filter.set_bandpass(center, 1.15)
+    Contact { filter, rng: retake.engine.Rng.new(317 + (hz*100.0).to_u64()),
+        loss: (-6.908/(RATE*seconds)).exp() }
+}
+
+pub fn Contact.tick(mut c: Contact) -> f64 {
+    if c.energy < 0.00001 { return 0.0 }
+    c.energy *= c.loss
+    c.filter.process(c.rng.noise()*c.energy)
+}
+
+pub fn release(time: f64, gate: f64, tail: f64) -> f64 {
+    if time <= gate { 1.0 } else { (-6.908 * (time - gate) / tail).exp() }
+}
+
+pub fn pitch(t: retake.engine.Trigger, hz: f64, time: f64, rate: f64, cents: f64, glide: f64) -> f64 {
+    let vib = cents * (TAU * rate * time).sin() * std.f64.clamp((time - 0.08) * 4.0, 0.0, 1.0)
+    let slide = if glide > 0.0 && t.from_hz > 0.0 {
+        std.f64.log2(t.from_hz / hz) * (-time / glide).exp()
+    } else { 0.0 }
+    std.f64.clamp(hz * std.f64.exp2(slide + vib / 1200.0 + t.pitch_bend(time) / 6.0), 16.0, 12550.0)
+}

@@ -1,0 +1,9 @@
+namespace retake.instruments.harp
+
+/// CHIMERAX Concert Harp (factory 02).
+pub fn play(t: retake.engine.Trigger) -> retake.engine.Sound {
+    retake.instruments.chimerax.plucked(t, retake.instruments.chimerax.Pluck {
+        position: 0.36, detune: 1.25, coupling: 0.22, loss: 0.23,
+        decay: 7.0, body: 164.0, brilliance: 0.13, snap: 0.68,
+    })
+}

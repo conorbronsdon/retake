@@ -1,0 +1,6 @@
+namespace retake.instruments.violin
+
+/// Cremona Violin. Preserve the existing Retake sound ID for saved songs.
+pub fn play(t: retake.engine.Trigger) -> retake.engine.Sound {
+    retake.instruments.cremona.render(t, .Violin)
+}

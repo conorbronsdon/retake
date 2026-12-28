@@ -1,0 +1,23 @@
+namespace retake.engine
+
+/// Additional contact smoothing for softer hammer and mallet strikes.
+/// The prepared buffer contains the hard strike. Use the same relaxation
+/// on the monitor and on a bounce, with a cutoff above the played pitch.
+@derive(Copy)
+pub struct Strike {
+    pole: f64 = 0.0, left: f64 = 0.0, right: f64 = 0.0,
+}
+
+pub fn Strike.new(hz: f64, velocity: f64) -> Strike {
+    let v = std.f64.clamp(velocity, 0.0, 1.0)
+    let cutoff = std.f64.max(1.7 * hz, 800.0 + 6200.0 * v*v)
+    Strike { pole: (1.0 - v*v) * (-std.f64.TAU * cutoff / 48000.0).exp() }
+}
+
+@inline
+pub fn Strike.tick(mut s: Strike, l: f64, r: f64) -> (f64, f64) {
+    if s.pole == 0.0 { return (l, r) }
+    s.left = l + s.pole * (s.left - l)
+    s.right = r + s.pole * (s.right - r)
+    (s.left, s.right)
+}

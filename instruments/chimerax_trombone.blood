@@ -1,0 +1,9 @@
+namespace retake.instruments.trombone
+
+/// CHIMERAX Orchestral Trombone (factory 08).
+pub fn play(t: retake.engine.Trigger) -> retake.engine.Sound {
+    retake.instruments.chimerax.brass(t, .Trombone, retake.instruments.chimerax.Air {
+        attack: 0.023, rate: 4.51, cents: 8.6, noise: 0.18,
+        cutoff: 4300.0, formant: 1050.0, flare: 0.36, shock: 0.55, glide: 0.045,
+    })
+}

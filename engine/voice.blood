@@ -129,6 +129,8 @@ pub struct Trigger {
     pub gate: f64,
     /// One frequency per note of a chord; empty for drums without a pitch.
     pub hz: Vec<f64>,
+    /// Optional per-key MIDI dynamics in the same order as hz.
+    pub velocities: Vec<u64> = [],
     /// The frequency a glide starts from, or 0.
     pub from_hz: f64,
     /// Linear gain of the note's `level`.
@@ -172,6 +174,10 @@ pub fn Trigger.pitch_bend(t: Trigger, at_s: f64) -> f64 {
 
 /// Interleaved stereo being written by one note. Index 0 is the note's onset.
 pub struct Sound {
+    /// Prepared keys reproduce this instrument's velocity-dependent strike filter.
+    pub soft_strike: bool = false,
+    /// Naturally decaying keys stop at the end of their prepared buffer.
+    pub decays: bool = false,
     pub samples: Vec<f32>,
     /// What the instrument recorded with `trace`.
     pub traces: Vec<Trace> = [],

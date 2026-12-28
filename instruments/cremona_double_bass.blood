@@ -1,0 +1,6 @@
+namespace retake.instruments.double_bass
+
+/// Arco double bass at sounding pitch, E1 A1 D2 G2.
+pub fn play(t: retake.engine.Trigger) -> retake.engine.Sound {
+    retake.instruments.cremona.render(t, .DoubleBass)
+}

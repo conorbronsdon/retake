@@ -1,0 +1,43 @@
+namespace retake.app
+
+test "MIDI monitor applies soft strike once per voice with no audio thread allocation" {
+    let m = MonitorSynth.new()
+    let retired = std.sync.Channel<RetiredBuf>.new(16)
+    m.apply_prep(.Reset { meta: retake.engine.PrepMeta {
+        lane: "keys", sound: "rt_marimba", pitched: true, one_shot: true,
+        release_s: 0.1, soft_strike: true,
+    } }, retired)
+    let samples = Vec.filled<f32>(2048, 0.0)
+    samples[0] = 0.5
+    samples[1] = -0.25
+    m.apply_prep(.Key { midi: 69u8, samples }, retired)
+    assert m.handle(.Msg { msg: midi_note_on(69u8, 32u8) }) is .None
+    let out = Vec.filled<f32>(128, 0.0)
+    assert rt_render_live_zero_alloc(mut m, mut out.items.slice_mut(0, 128))
+    let vel = 32.0f64 / 127.0
+    let strike = retake.engine.Strike.new(440.0, vel)
+    for i in 0..64 {
+        let v = if i == 0 { 0.5 } else { 0.0 }
+        let (l, r) = strike.tick(v, -0.5*v)
+        assert (out[i*2].to_f64() - l*vel).abs() < 0.000001
+        assert (out[i*2+1].to_f64() - r*vel).abs() < 0.000001
+    }
+    std.sync.Channel.close_drain(move retired) { move item => let _ = item }
+}
+
+test "MIDI monitor stops a decaying prepared key instead of looping it" {
+    let m = MonitorSynth.new()
+    let retired = std.sync.Channel<RetiredBuf>.new(16)
+    m.apply_prep(.Reset { meta: retake.engine.PrepMeta {
+        lane: "keys", sound: "rt_grand_piano", pitched: true, one_shot: false,
+        release_s: 0.1, decays: true,
+    } }, retired)
+    let samples = Vec.filled<f32>(60000*2, 0.2)
+    m.apply_prep(.Key { midi: 60u8, samples }, retired)
+    assert m.handle(.Msg { msg: midi_note_on(60u8, 127u8) }) is .None
+    let out = Vec.filled<f32>(512, 0.0)
+    for i in 0..235 { assert rt_render_live_zero_alloc(mut m, mut out.items.slice_mut(0, 512)) }
+    assert !rt_render_live_zero_alloc(mut m, mut out.items.slice_mut(0, 512))
+    for sample in out { assert sample == 0.0 }
+    std.sync.Channel.close_drain(move retired) { move item => let _ = item }
+}

@@ -1,0 +1,136 @@
+namespace retake.instruments.cremona
+
+// SPDX-License-Identifier: AGPL-3.0-only
+// Cremona BowedString, adapted from georgi/violin 4d498b1 for Blood.
+// Ring heads point to the next write, so an integer tap of one is the latest sample.
+@inline
+fn tap(line: Vec<f64>, head: u64, delay: f64) -> f64 {
+    let n = delay.to_u64()
+    let at = head + 16384 - n
+    let f = delay - n.to_f64()
+    let p = f + 1.0
+    let q = f - 1.0
+    let r = f - 2.0
+    -f*q*r/6.0*line[(at+1)&16383] + p*q*r/2.0*line[at&16383]
+        - p*f*r/2.0*line[(at-1)&16383] + p*f*q/6.0*line[(at-2)&16383]
+}
+
+@inline
+fn twist(line: Vec<f64>, head: u64, delay: f64) -> f64 {
+    let d = std.f64.max(1.0, delay/5.2)
+    let n = d.to_u64()
+    let at = head + 4096 - n
+    let f = d - n.to_f64()
+    line[at&4095]*(1.0-f) + line[(at-1)&4095]*f
+}
+
+struct Course {
+    nut: Vec<f64>, bridge: Vec<f64>, tn: Vec<f64>, tb: Vec<f64>,
+    rng: retake.engine.Rng, index: u64, open_hz: f64, hz: f64, target: f64,
+    head: u64 = 0, key: u64 = 0, level: f64 = 1.0,
+    dn: f64 = 0.0, db: f64 = 0.0, inc_n: f64 = 0.0, inc_b: f64 = 0.0,
+    pole: f64 = 0.0, pole_b: f64 = 0.0, loss: f64 = 1.0, ap: f64 = 0.0,
+    low_n: f64 = 0.0, low_b: f64 = 0.0, x1: f64 = 0.0, y1: f64 = 0.0, y2: f64 = 0.0,
+    incoming: f64 = 0.0, friction: f64 = 0.0, gain: f64 = 0.0,
+    stick: bool = true, force: f64 = 0.0, speed: f64 = 0.0, dv: f64 = 0.0, df: f64 = 0.0,
+    grain: f64 = 0.0, clump: f64 = 0.0, ga: f64 = 0.0, ca: f64 = 0.0,
+    fine: f64 = 0.0, coarse: f64 = 0.0, beta: f64 = 0.11,
+    way: f64 = 0.0, ways: f64 = 0.0, squares: f64 = 0.0, cycles: f64 = 0.0,
+    odd: u64 = 0, aid: f64 = 0.0, help: f64 = 0.0, near: f64 = 0.0, care: f64 = 1.0,
+}
+
+fn Course.new(index: u64, hz: f64, seed: u64) -> Course {
+    Course {
+        nut: Vec.filled<f64>(16384, 0.0), bridge: Vec.filled<f64>(16384, 0.0),
+        tn: Vec.filled<f64>(4096, 0.0), tb: Vec.filled<f64>(4096, 0.0),
+        rng: retake.engine.Rng.new(retake.instruments.mix_seed(seed, index+1)),
+        index, open_hz: hz, target: hz, hz,
+    }
+}
+
+// Remove the phase delay of the finger, bridge and stiffness filters.
+// Glide the fractional delays over 16 host frames (64 internal steps).
+fn Course.tune(mut s: Course, decay: f64, cutoff: f64, bridge_hz: f64) {
+    let w = TAU*s.hz/FS
+    let p = (-TAU*cutoff/FS).exp()
+    let q = (-TAU*bridge_hz/FS).exp()
+    let ap = -0.8 + 0.09*s.index.to_f64()
+    s.ap = ap
+    s.pole = p
+    s.pole_b = q
+    s.loss = (-6.907755/(s.hz*decay)).exp()
+    let tb = (q*w.sin()/(1.0-q*w.cos())).atan()/w
+    let tn = (p*w.sin()/(1.0-p*w.cos())).atan()/w + 2.0 - 4.0*(ap*w.sin()/(1.0+ap*w.cos())).atan()/w
+    let db = std.f64.max(2.0, s.beta*FS/s.hz - tb)
+    let dn = std.f64.clamp(FS/s.hz-db-tb-tn, 2.0, 16376.0)
+    if s.dn == 0.0 { s.dn = dn; s.db = db }
+    s.inc_b = (db-s.db)/64.0
+    s.inc_n = (dn-s.dn)/64.0
+}
+
+fn Course.bow(mut s: Course, speed: f64, force: f64, noise: f64, rough: f64) {
+    s.dv = (speed-s.speed)/64.0
+    s.df = (force-s.force)/64.0
+    let v = speed.abs() + 0.02
+    s.ga = 1.0 - (-TAU*std.f64.min(14000.0, v/0.000025)/FS).exp()
+    s.ca = 1.0 - (-TAU*v/0.0004/FS).exp()
+    s.fine = 0.5*noise*(3.0*(2.0-s.ga)/s.ga).sqrt()
+    s.coarse = 0.33*rough*noise*(3.0*(2.0-s.ca)/s.ca).sqrt()
+}
+
+@inline
+fn Course.arrive(mut s: Course) -> f64 {
+    s.dn += s.inc_n
+    s.db += s.inc_b
+    s.incoming = tap(s.bridge, s.head, s.db)
+    s.incoming
+}
+
+fn Course.advance(mut s: Course, mobility: f64, hair: f64) {
+    let i = s.head
+    s.speed += s.dv
+    s.force += s.df
+    s.low_b += (1.0-s.pole_b)*(s.incoming-s.low_b)
+    let vb = mobility - 0.9985*s.low_b
+    s.low_n += (1.0-s.pole)*(tap(s.nut, i, s.dn)-s.low_n)
+    let a = s.ap*s.low_n + s.x1 - s.ap*s.y1
+    s.x1 = s.low_n
+    s.y2 = s.ap*a + s.y1 - s.ap*s.y2
+    s.y1 = a
+    let vn = -s.loss*s.y2
+    let u = 0.0
+    let tb = 0.0
+    let tn = 0.0
+    if s.force > 0.0000001 {
+        tb = -0.65*twist(s.tb, i, s.db)
+        tn = -0.8*twist(s.tn, i, s.dn)
+        s.grain += s.ga*(s.rng.noise()-s.grain)
+        s.clump += s.ca*(s.rng.noise()-s.clump)
+        let noise = s.fine*s.grain + s.coarse*s.clump
+        let e = s.speed-hair + 0.1*noise*s.force - (vb+vn+tb+tn)
+        let force = std.f64.max(0.0, s.force*(1.0+noise))
+        let load = 1.3*force
+        // Friedlander intersection with hysteresis at the static friction limit.
+        let slip = 0.0
+        if !s.stick || e.abs() > 0.8*load {
+            let c = e.abs()-0.3*load
+            let d = (0.1+c)*(0.1+c)-0.2*load
+            if d >= 0.0 { slip = 0.5*(c-0.1+d.sqrt()) }
+        }
+        s.stick = slip <= 0.0
+        if s.stick {
+            u = e/1.3
+            if s.way > 0.0 { s.ways += s.way; s.squares += s.way*s.way; s.way = 0.0 }
+        } else {
+            s.way += slip
+            u = force*(0.3+0.05/(0.1+slip))
+            if e < 0.0 { u = -u }
+        }
+    } else { s.stick = true }
+    s.friction = u
+    s.bridge[i] = vn+u
+    s.nut[i] = vb+u
+    s.tb[i&4095] = tn+0.3*u
+    s.tn[i&4095] = tb+0.3*u
+    s.head = (i+1)&16383
+}

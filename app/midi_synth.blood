@@ -49,6 +49,7 @@ priv struct MonVoice {
     /// Precomputed base frequency (Hz) for `note` at note-on, avoiding per-sample `pow()`.
     base_hz: f64 = 0.0
     vel: f64 = 0.0
+    strike: retake.engine.Strike = retake.engine.Strike {}
     /// Plain synth oscillator phase (0..1).
     phase: f64 = 0.0
     /// Prepared buffer fractional frame position (and elapsed frames for fallback synth).
@@ -489,6 +490,10 @@ priv fn MonitorSynth.note_on(mut m: MonitorSynth, note: u8, vel: f64) -> Option<
         raw_note: note,
         base_hz,
         vel: v_gain,
+        strike: match m.bank.meta {
+            .Some(meta) => if meta.soft_strike { retake.engine.Strike.new(base_hz, v_gain) } else { retake.engine.Strike {} },
+            .None => retake.engine.Strike {},
+        },
         phase: 0.0,
         play_pos: 0.0,
         env: start_env,
@@ -553,6 +558,7 @@ pub fn MonitorSynth.render_live(mut m: MonitorSynth, mut out: [f32]) -> bool {
     let alpha: f64 = 1.0 - (-1.0f64 / (0.005 * MON_RATE)).exp()
     let atk: f64 = 1.0 - (-1.0f64 / (0.004 * MON_RATE)).exp()
     let plain_rel: f64 = 1.0 - (-1.0f64 / (0.090 * MON_RATE)).exp()
+    let loop_allowed = match m.bank.meta { .Some(meta) => !meta.decays, .None => true }
     let rel_s = match m.bank.meta { .Some(meta) => std.f64.clamp(meta.release_s, 0.025, 2.5), .None => 0.12 }
     // Exponential release decay reaching -40 dB (0.01) in `rel_s` seconds.
     let prep_rel_mul: f64 = (-4.605170186f64 / (rel_s * MON_RATE)).exp()
@@ -594,7 +600,7 @@ pub fn MonitorSynth.render_live(mut m: MonitorSynth, mut out: [f32]) -> bool {
                 }
                 let (sl, sr) = sample_stereo(m.bank.slots[idx], pos)
                 // Crossfade looping for notes held longer than the 4 s prepared buffer.
-                if m.voices[i].held && !m.voices[i].one_shot && buf_frames > LOOP_SPAN + LOOP_XFADE + 4800.0 {
+                if loop_allowed && m.voices[i].held && !m.voices[i].one_shot && buf_frames > LOOP_SPAN + LOOP_XFADE + 4800.0 {
                     let loop_end = std.f64.min(buf_frames - 2400.0, 187200.0)
                     let loop_start = loop_end - LOOP_SPAN
                     if pos >= loop_end - LOOP_XFADE {
@@ -630,8 +636,9 @@ pub fn MonitorSynth.render_live(mut m: MonitorSynth, mut out: [f32]) -> bool {
                     }
                 }
                 let g = m.voices[i].env * m.voices[i].vel
-                sum_l += sl * g
-                sum_r += sr * g
+                let (l, r) = m.voices[i].strike.tick(sl, sr)
+                sum_l += l * g
+                sum_r += r * g
             } else {
                 any_plain = true
                 m.voices[i].play_pos += 1.0

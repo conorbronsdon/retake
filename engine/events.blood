@@ -332,6 +332,7 @@ pub fn plan(loaded: retake.song.Loaded, infos: Vec<SoundInfo>, sources: Vec<str>
                         sound,
                         gate,
                         hz: std.mem.take(mut pitched.0),
+                        velocities: n.velocities.clone(),
                         from_hz,
                         gain: level.gain(),
                         vowel: if n.vowel is .Some(v) { v.clone() } else { "" },

@@ -52,6 +52,7 @@ pub struct Applied { pub text: str, pub old: str }
 pub fn note_copy(n: Note) -> Note {
     Note {
         at: n.at.clone(), len: n.len, sound: n.sound.clone(), pitch: n.pitch.clone(), level: n.level,
+        velocities: n.velocities.clone(),
         from: n.from.clone(), vowel: n.vowel.clone(), shift: n.shift, hand: n.hand, off: n.off,
     }
 }
@@ -61,7 +62,7 @@ priv fn db_of(x: Option<Db>) -> Option<f64> { match x { .Some(d) => .Some(d.db),
 /// Every value the same.
 pub fn same_note(a: Note, b: Note) -> bool {
     a.at == b.at && a.len == b.len && a.sound == b.sound && a.pitch == b.pitch && db_of(a.level) == db_of(b.level)
-        && a.from == b.from && a.vowel == b.vowel && a.shift == b.shift && a.hand == b.hand && a.off == b.off
+        && a.velocities == b.velocities && a.from == b.from && a.vowel == b.vowel && a.shift == b.shift && a.hand == b.hand && a.off == b.off
 }
 
 /// The same sound starting at the same place.
@@ -180,6 +181,7 @@ priv fn fields(n: Note) -> Vec<(str, Option<str>)> {
         ("len", .Some(num_text(n.len))),
         ("sound", quoted(n.sound)),
         ("pitch", quoted(n.pitch)),
+        ("velocities", if n.velocities.is_empty() { .None } else { .Some(std.json.encode(n.velocities)) }),
         ("level", numbered(db_of(n.level))),
         ("from", quoted(n.from)),
         ("vowel", quoted(n.vowel)),

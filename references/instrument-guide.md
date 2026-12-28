@@ -17,6 +17,7 @@ Sample 0 is the onset. The sound must start in the first 10 ms (a slow pad is th
 |---|---|
 | `gate` | Seconds until release. Add your release time to the length |
 | `hz` | One frequency per pitch. `t.frequency(fallback)` gives the first |
+| `velocities` | Optional MIDI velocities (1–127) in pitch order. CHIMERAX and Cremona scale each key relative to the loudest key at the note's `gain` |
 | `from_hz` | Glide start, or 0 |
 | `gain` | The note `level` as a factor. Multiply the output by it |
 | `vowel` | `a e i o u` |
@@ -50,6 +51,62 @@ Every song built by Retake also has access to the pure-Blood headless instrument
 - `retake.instruments.choirx`: CHOIRX (Rosenberg glottal source, Sundberg 6-vowel 2D formant plane, Auto-SATB, 5-formant parallel SVF bank, multi-singer ensemble; honors `t.vowel`) — e.g. `choirx.play(t, choirx.cathedral_satb_aah())`, `nordic_ooh()`, `epic_fortissimo()`, `solo_soprano()`, `gregorian_basses()`, `sacred_hum()`, `gothic_whisper()`
 - `retake.instruments.grainy`: STRATA (deterministic procedural source bank, windowed grain cloud engine, harmonic halo, sub-osc, ZDF filter) — e.g. `grainy.play(t, grainy.nordic_horizon())`, `glass_cathedral()`, `submerged_monolith()`, `pharlight_choir()`, `felt_nocturne()`, `koto_rain()`
 - `retake.instruments.fablesynth`: FableSynth WT-1 (dual morphing wavetable oscillators, 6 procedural tables × 16 frames × 11 FFT band-limited mip levels, up to 16 unison voices, all 10 warp modes including Hard Sync & cross-osc FM/AM/RM, sub + Kellet pink/white noise, dual ZDF SVF / Comb / Vowel filters with 11th-order HIIR 2x oversampled ADAA1 drive in Serial/Parallel/Split routing, 2 ADSRs, 2 LFOs, 4-slot mod matrix, optional post-voice Drive/Chorus/EQ) — use `fablesynth.play(t, preset)` standalone or precompute `Bank.new()` once on `Band` and call `fablesynth.play_bank(t, preset, bank)`. 23 presets: `init()`, `velvet_pad()`, `acid_line()`, `crystal_pluck()`, `hyper_saw()`, `vowel_talk()`, `cathedral_bell()`, `neuro_wobble()`, `reese_bass()`, `power_fifths()`, `growl_bass()`, `future_chord()`, `screech_lead()`, `donk_stab()`, `harpsi_comb()`, `ghost_choir()`, `twin_sky()`, `talkbox_bass()`, `glass_morph()`, `blade_brass()`, `notch_sweep()`, `sync_lead()`, `fm_bell()`
+
+## Physical instruments
+
+Choose an instrument in **Add Track**, or put its sound ID in a lane and use that ID on notes in the lane. Each module also exports a single-note renderer, for example `retake.instruments.violin.play(t)`. Solo tracks stop the preceding note at the next onset. The pitched percussion instruments follow the note frequency.
+
+| Instrument and source | Sound ID | Track |
+|---|---|---|
+| [Concert Grand Piano](../instruments/chimerax_grand_piano.blood) | `rt_grand_piano` | Polyphonic |
+| [Vintage Tine Piano](../instruments/chimerax_tine_piano.blood) | `rt_tine_piano` | Polyphonic |
+| [Nylon Acoustic Guitar](../instruments/chimerax_nylon_guitar.blood) | `rt_nylon_guitar` | Polyphonic |
+| [Steel Acoustic Guitar](../instruments/chimerax_steel_guitar.blood) | `rt_steel_guitar` | Polyphonic |
+| [Concert Harp](../instruments/chimerax_harp.blood) | `rt_harp` | Polyphonic |
+| [Sitar Jawari Spring](../instruments/chimerax_sitar.blood) | `rt_sitar` | Polyphonic |
+| [Solo Violin](../instruments/chimerax_violin.blood) | `rt_violin` | Solo |
+| [Solo Cello](../instruments/chimerax_cello.blood) | `rt_cello` | Solo |
+| [Double Bass](../instruments/cremona_double_bass.blood) | `rt_double_bass` | Solo |
+| [Sul Ponticello Strings](../instruments/chimerax_sul_ponticello.blood) | `rt_sul_ponticello` | Solo |
+| [Solo Trumpet](../instruments/chimerax_trumpet.blood) | `rt_trumpet` | Solo |
+| [French Horn](../instruments/chimerax_french_horn.blood) | `rt_french_horn` | Solo |
+| [Orchestral Trombone](../instruments/chimerax_trombone.blood) | `rt_trombone` | Solo |
+| [Orchestral Tuba](../instruments/chimerax_tuba.blood) | `rt_tuba` | Solo |
+| [Warm Clarinet](../instruments/chimerax_clarinet.blood) | `rt_clarinet` | Solo |
+| [Tenor Saxophone](../instruments/chimerax_tenor_sax.blood) | `rt_tenor_sax` | Solo |
+| [Concert Wood Flute](../instruments/chimerax_wood_flute.blood) | `rt_wood_flute` | Solo |
+| [Shakuhachi Bamboo](../instruments/chimerax_shakuhachi.blood) | `rt_shakuhachi` | Solo |
+| [Terracotta Ocarina](../instruments/chimerax_ocarina.blood) | `rt_ocarina` | Solo |
+| [Choir Vocal Tract](../instruments/chimerax_vocal_tract.blood) | `rt_vocal_tract` | Polyphonic |
+| [Concert Marimba](../instruments/chimerax_marimba.blood) | `rt_marimba` | Polyphonic |
+| [Glockenspiel & Bells](../instruments/chimerax_glockenspiel.blood) | `rt_glockenspiel` | Polyphonic |
+| [Taiko & Timpani](../instruments/chimerax_taiko.blood) | `rt_taiko` | Polyphonic |
+| [Hand Drum / Conga](../instruments/chimerax_conga.blood) | `rt_conga` | Polyphonic |
+| [Tibetan Gong](../instruments/chimerax_gong.blood) | `rt_gong` | Polyphonic |
+| [Bowed Tibetan Bowl](../instruments/chimerax_singing_bowl.blood) | `rt_singing_bowl` | Polyphonic |
+| [Handpan](../instruments/chimerax_handpan.blood) | `rt_handpan` | Polyphonic |
+
+### Cremona bowed strings
+
+Solo Violin, Solo Cello and Sul Ponticello keep their original sound IDs. The [Cremona player](../instruments/cremona.blood) drives [four coupled strings](../instruments/cremona_string.blood) at 192 kHz. A [stereo body](../instruments/cremona_body.blood) uses [208 resonances](../instruments/cremona_plate.blood) at 48 kHz. Solo Cello uses C2, G2, D3 and A3 with a scaled violin body. Sul Ponticello moves the bow closer to the bridge. All four follow recorded pitch bends.
+
+Double Bass uses a slower bow attack and four strings tuned in fourths (E1, A1, D2, G2). Enter sounding pitches. Its live bank spans C1–C6 and starts preparing at C2.
+
+Write a double stop as a single chord such as `"pitch": "D4 A4"`. Up to four pitches in one trigger share a bow and bridge. Additional pitches start a second player. Each new trigger starts with fresh physical state. Live monitoring plays prepared keys individually, so the shared bow between keys is audible in the render. Use lane effects for room sound. The port omits Cremona’s browser interface, ensemble, repertoire and recorded gestures.
+
+### CHIMERAX instruments
+
+The other 23 physical instruments are reduced per-note Blood models of the CHIMERAX factory instruments. They use the playing parameters from `plugin_shell/Presets.h`, the mode tables from `morph_resonator.hpp` and `pasp_bell_shell.hpp`, and the vowel areas from `pasp_vocal.hpp`. They run without the C++ engine or samples. They omit the plugin’s shared soundboard, phrase performers, room simulation and master effects.
+
+- Plucked strings use two coupled delay lines.
+- [Brass](../instruments/chimerax_brass.blood) couples a moving lip and lip edge to 12 trumpet or 14 low-brass bore modes. Use `from_hz` for valve travel or trombone slide movement. Each note starts with fresh physical state.
+- [Clarinet and sax](../instruments/chimerax_reed.blood) use a moving reed with contact against the mouthpiece and a pressure-driven air jet. The sax adds a truncated cone, mouthpiece compliance and four measured impedance modes per fingering from `tenor_modes.hpp`. The table covers MIDI 44–76 and uses the nearest endpoint outside that range.
+- Flutes use a delayed jet and the ocarina uses a vessel resonance. Shakuhachi supports `from_hz`. Winds and brass follow pitch bend. Retake applies CC11 expression once at the lane level.
+- The grand uses one to three wires per key. CC64 slows damping within its 1.5-second tail. The tine piano uses a nonlinear pickup.
+- Pianos and struck percussion apply a separate [velocity filter](../engine/strike.blood) to each key in live and rendered chords. Softer strikes damp higher frequencies. Recorded chords share one start, duration and level.
+- Pianos, plucked strings and the singing bowl follow recorded pitch bends up to two semitones in either direction. The monitor plays piano and plucked keys through their natural decay (up to 13.4 seconds per prepared key). Sustained instruments still loop. The monitor applies its own release envelope.
+- The vocal tract uses eight scattering sections. Set `vowel` to `a`, `e`, `i`, `o` or `u`.
+- Bars, membranes, plates and shells use damped modes. The singing bowl sustains while held. The other percussion instruments ring out independently of gate length.
 
 ## Trace: show what drives the sound
 

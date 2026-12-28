@@ -1,0 +1,55 @@
+namespace retake.instruments.cremona
+
+// SPDX-License-Identifier: AGPL-3.0-only
+// Adapted from Cremona (georgi/violin, 4d498b1). See licenses/Cremona-AGPL-3.0.txt.
+const TAU: f64 = std.f64.TAU
+const RATE: f64 = 48000.0
+const FS: f64 = 192000.0
+
+struct Resonance {
+    b: f64, a1: f64, a2: f64, left: f64, right: f64,
+    y1: f64 = 0.0, y2: f64 = 0.0,
+}
+
+struct Body {
+    modes: Vec<Resonance>,
+    hp_l: retake.instruments.Biquad, hp_r: retake.instruments.Biquad,
+    x1: f64 = 0.0, x2: f64 = 0.0, mobility: f64 = 0.0,
+    low: f64 = 0.0, skin: f64 = 0.0, edge: f64 = 0.0, air: f64 = 0.0,
+}
+
+fn Body.new(scale: f64) -> Body {
+    let modes: Vec<Resonance> = []
+    for (hz, q, left, right) in plate() {
+        let w = TAU*hz*scale/RATE
+        let a = w.sin()/(2.0*q)
+        modes.push(Resonance { b: a/(1.0+a), a1: 2.0*w.cos()/(1.0+a),
+            a2: (a-1.0)/(1.0+a), left, right })
+    }
+    let hp_l = retake.instruments.Biquad {}
+    hp_l.set_highpass(330.0*scale, 0.95)
+    Body { modes, hp_l, hp_r: hp_l }
+}
+
+fn Body.tick(mut b: Body, x: f64) -> (f64, f64) {
+    let d = x - b.x2
+    b.x2 = b.x1
+    b.x1 = x
+    let l = 0.0
+    let r = 0.0
+    b.mobility = 0.0
+    for j in 0..b.modes.len() {
+        let y = b.modes[j].b*d + b.modes[j].a1*b.modes[j].y1 + b.modes[j].a2*b.modes[j].y2
+        b.modes[j].y2 = b.modes[j].y1
+        b.modes[j].y1 = y
+        l += y*b.modes[j].left
+        r += y*b.modes[j].right
+        if j < 4 { b.mobility += y }
+    }
+    // Small direct bridge path fills gaps between plate resonances.
+    b.low += 0.28847*(x-b.low)
+    b.skin += 0.34222*(x-b.skin)
+    b.edge += 0.34222*(x-b.skin-b.edge)
+    b.air += 0.44515*(0.09*(x-b.skin-b.edge)-b.air)
+    (b.hp_l.process(0.85*(l+b.air)+0.06*b.low), b.hp_r.process(0.85*(r+b.air)+0.06*b.low))
+}

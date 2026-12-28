@@ -59,19 +59,6 @@ priv fn run_prepare_batch(song: str, lane_id: str, sound: str, out_dir: str, key
     } catch { _ => false }
 }
 
-/// Middle-out 61 keys (C2..C7) around `center`.
-priv fn outward_keys(center: u64) -> Vec<u64> {
-    let c = std.num.clamp(center, 36u64, 96u64)
-    let out: Vec<u64> = [c]
-    let d: u64 = 1
-    while out.len() < 61 {
-        if c + d <= 96 { out.push(c + d) }
-        if c >= 36 + d { out.push(c - d) }
-        d += 1
-    }
-    out
-}
-
 priv struct PrepState {
     stop: bool = false
     active: Option<(str, str, str, u64)> = .None
@@ -105,8 +92,10 @@ priv fn drain_prep_cmds(mut st: PrepState, cmds: std.sync.Channel<PrepCmd>) -> b
             },
             .Arm { song, lane_id, sound, take } => {
                 let print = instrument_print(song, take)
+                // Keep the other instruments' prepared banks when replacing the bowed model.
+                let version = if sound == "rt_violin" || sound == "rt_cello" || sound == "rt_double_bass" || sound == "rt_sul_ponticello" { "cremona1" } else { "v4" }
                 let dir = std.path.join(
-                    std.path.join(std.path.join(std.path.join(song, "cache"), "prep"), print),
+                    std.path.join(std.path.join(std.path.join(song, "cache"), "prep"), "${version}-${print}"),
                     "${safe_dir_part(lane_id)}-${safe_dir_part(sound)}",
                 )
                 st.active = .Some((song, lane_id, sound, take))
@@ -171,7 +160,7 @@ pub fn prep_task(
         if st.meta_opt is .None {
             let meta_path = std.path.join(st.out_dir, "meta.json")
             if !retake.song.file_exists(meta_path) {
-                let first_key: Vec<u64> = [60u64]
+                let first_key: Vec<u64> = [retake.engine.pitched_keys(sound)[0]]
                 let ok = run_prepare_batch(song, lane_id, sound, st.out_dir, first_key)
                 if drain_prep_cmds(mut st, cmds) { continue }
                 if !ok {
@@ -181,20 +170,13 @@ pub fn prep_task(
             }
             let loaded_meta = try { retake.song.read_json<retake.engine.PrepMeta>(meta_path)? } catch { _ => { st.active = .None; continue } }
             let want: Vec<u64> = if loaded_meta.pitched {
-                outward_keys(60)
+                retake.engine.pitched_keys(loaded_meta.sound)
             } else {
                 [36u64 + i for i in 0..std.num.min(loaded_meta.drum_sounds.len(), 61u64)]
             }
             st.total_keys = want.len()
             st.queue = want
-            let _ = to_audio.try_send(.Reset { meta: retake.engine.PrepMeta {
-                lane: loaded_meta.lane.clone(),
-                sound: loaded_meta.sound.clone(),
-                pitched: loaded_meta.pitched,
-                one_shot: loaded_meta.one_shot,
-                release_s: loaded_meta.release_s,
-                drum_sounds: [s.clone() for s in loaded_meta.drum_sounds],
-            } })
+            let _ = to_audio.try_send(.Reset { meta: loaded_meta.clone() })
             let _ = status_out.try_send(PrepStatus {
                 lane_id: lane_id.clone(), sound: sound.clone(), ready: 0, total: st.total_keys,
                 pitched: loaded_meta.pitched, drum_sounds: [s.clone() for s in loaded_meta.drum_sounds],

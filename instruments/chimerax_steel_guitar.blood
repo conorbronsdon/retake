@@ -1,0 +1,9 @@
+namespace retake.instruments.steel_guitar
+
+/// CHIMERAX Steel Acoustic Guitar (factory 01).
+pub fn play(t: retake.engine.Trigger) -> retake.engine.Sound {
+    retake.instruments.chimerax.plucked(t, retake.instruments.chimerax.Pluck {
+        position: 0.206, detune: 1.32, coupling: 0.14, loss: 0.12,
+        decay: 6.0, body: 118.0, brilliance: 0.92, snap: 0.78,
+    })
+}

@@ -684,3 +684,18 @@ test "prepare_needed_sounds and song_lane_sounds identify only uncached / refere
         assert prepare_needed_sounds("s", "pad", "rt_strata_horizon", "out_p", [60, 62]) == ["rt_strata_horizon"]
     }
 }
+
+test "recorded chord velocities follow the original pitch order into the trigger" {
+    let chord = text().replace(r#""pitch": "F1""#, r#""pitch": "A3 F2", "velocities": [38, 104]"#)
+    let loaded = retake.song.parse_song("song.json", chord)?
+    let hits = plan(loaded, Kit.sounds(Probe {}), ["x:1", "y:2", "z:3"])?
+    let found = false
+    for hit in hits {
+        if hit.trigger.hz.len() == 2 {
+            found = true
+            assert hit.trigger.velocities == [38u64, 104]
+            assert hit.trigger.hz[0] > hit.trigger.hz[1]
+        }
+    }
+    assert found
+}

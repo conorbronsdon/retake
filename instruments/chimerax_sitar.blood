@@ -1,0 +1,9 @@
+namespace retake.instruments.sitar
+
+/// CHIMERAX Sitar Jawari Spring (factory 23).
+pub fn play(t: retake.engine.Trigger) -> retake.engine.Sound {
+    retake.instruments.chimerax.plucked(t, retake.instruments.chimerax.Pluck {
+        position: 0.14, detune: 1.5, coupling: 0.12, loss: 0.08,
+        decay: 4.0, body: 375.0, brilliance: 0.73, snap: 0.85, jawari: true,
+    })
+}

@@ -64,6 +64,7 @@ test "MIDI recording captures chords, sustain pedal, CC sweeps, pitch bend and a
     // Chord grouped into one note entry covering 3 pitches, lasting ~2.5 s (20 sixteenths).
     assert rh.edit.pattern.notes.len() == 1
     assert rh.edit.pattern.notes[0].pitch == .Some("C3 E3 G3")
+    assert rh.edit.pattern.notes[0].velocities == [110u64, 100, 105]
     assert rh.edit.pattern.notes[0].len >= 19.5 && rh.edit.pattern.notes[0].len <= 20.5
     // All 5 controllers captured: sustain, cutoff, mod, pitch_bend, aftertouch.
     let cnames: Vec<str> = [c.name.clone() for c in rh.edit.pattern.controllers]
