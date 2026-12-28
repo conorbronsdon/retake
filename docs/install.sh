@@ -13,7 +13,7 @@ set -eu
 
 BLOOD_VERSION=0.0.25
 WGPU_VERSION=v29.0.1.1
-LINUX_PACKAGES="git curl unzip clang-19 lld-19 pkg-config libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev fonts-inter fonts-dejavu-core"
+LINUX_PACKAGES="git curl unzip clang-19 lld-19 pkg-config libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev fonts-inter fonts-dejavu-core zenity"
 REPO=${RETAKE_REPO:-https://github.com/nodetool-ai/retake.git}
 
 say() { printf '%s\n' "$*"; }
@@ -47,6 +47,9 @@ check_linux() {
     [ -e "/usr/include/$h" ] || missing="$missing $h"
   done
   [ -n "$CLANG" ] || missing="$missing clang-19"
+  if ! command -v zenity >/dev/null && ! command -v kdialog >/dev/null; then
+    say "For the export folder picker, install Zenity or KDialog."
+  fi
   [ -z "$missing" ] || die "Some packages are missing:$missing
 On Debian or Ubuntu, run: sudo apt-get install $LINUX_PACKAGES
 On another system, install the packages with the same content."

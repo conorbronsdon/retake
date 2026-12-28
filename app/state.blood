@@ -4,6 +4,7 @@ namespace retake.app
 
 pub enum Action {
     Io { cmd: IoCmd }
+    ChooseExportFolder { take: u64 }
     /// The mixer changed: write it to the live graph and to mixer.json.
     Mix { proposals_done: bool }
     Play
@@ -350,6 +351,17 @@ priv fn no_ids() -> Vec<str> { [] }
 
 pub fn new_state(dir: str) -> State {
     State { dir: dir.clone(), mix: retake.mixer.default_state(no_ids().view_of()) }
+}
+
+fn export_choice(mut s: State, take: u64, move choice: ExportChoice) {
+    match move choice {
+        .Cancel => {},
+        .Error { message } => s.notice = move message,
+        .Folder { path } => {
+            s.out.push(.Io { cmd: .Export { take, folder: move path } })
+            s.notice = "Exporting"
+        },
+    }
 }
 
 // ---- reading the state ----
@@ -1502,8 +1514,7 @@ pub fn update(mut s: State, move msg: Msg) {
         },
         .Drawer => s.drawer = !s.drawer,
         .Export => {
-            s.out.push(.Io { cmd: .Export })
-            s.notice = "Exporting"
+            if s.cur is .Some(t) { s.out.push(.ChooseExportFolder { take: t.take }) }
         },
         .Continue => {
             s.lost = .None

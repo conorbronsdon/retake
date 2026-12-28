@@ -66,6 +66,27 @@ fn read(path: str) -> str needs { std.sys.Fs } {
     try { retake.song.read_file_text(path)? } catch { _ => "" }
 }
 
+test "export writes the WAV directly into the selected folder and keeps previous mixes" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let parent = temp()
+        defer drop_dir(parent)
+        let song = std.path.join(parent, "my-song")
+        let folder = std.path.join(parent, "Mélodie mixes")
+        song_fixture(song)
+        let first = std.path.join(folder, "my-song-take-1.wav")
+        let second = std.path.join(folder, "my-song-take-1 (2).wav")
+        put(first, "old mix")
+        let done = session(song) { s, events, cmds =>
+            export_choice(mut s, 1, .Folder { path: folder.clone() })
+        }
+        assert done.notice == "Exported my-song-take-1 (2).wav to Mélodie mixes"
+        assert read(first) == "old mix"
+        let bytes = std.sys.Fs.read(second)?
+        assert bytes.len() > 44 && bytes[0..4] == b"RIFF" && bytes[8..12] == b"WAVE"
+        assert !std.sys.Fs.exists(std.path.join(song, "export"))?
+    }
+}
+
 test "a held control does not change after a proposal for it, through the files" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let dir = temp()

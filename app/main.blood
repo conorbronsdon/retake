@@ -157,7 +157,7 @@ priv fn describe(a: Action) -> Option<str> {
             .Send { mark: _, words } => .Some("send mark '${words}'"),
             .Discard { mark: _ } => .Some("discard mark"),
             .UndoMark { id } => .Some("undo mark ${id}"),
-            .Export => .Some("export"),
+            .Export { take, folder } => .Some("export take ${take} to ${folder}"),
             _ => .None,
         },
         _ => .None,
@@ -418,6 +418,10 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
         for action in forward(mut s, cmds) {
             match action {
                 .Io { cmd: _ } => {},
+                .ChooseExportFolder { take } => {
+                    export_choice(mut s, take, choose_export_folder())
+                    w.invalidate()
+                },
                 .Mix { proposals_done: _ } => mix_due = true,
                 .Play => controls.play(),
                 .Pause => controls.pause(),

@@ -21,6 +21,49 @@ test "on macOS the top bar has no buttons; the menu does their work" {
     assert menu_msg(1012) is .Some(.OpenTake { n }) && n == 12
 }
 
+test "export waits for a folder and cancellation leaves the song alone" {
+    let s = with_clips()
+    s.notice = "Previous notice"
+    update(mut s, Msg.Export)
+    assert s.out.len() == 1 && s.out[0] is .ChooseExportFolder { take: 1 }
+    s.out = []
+    export_choice(mut s, 1, .Cancel)
+    assert s.out.is_empty() && s.notice == "Previous notice"
+    export_choice(mut s, 1, .Error { message: "Picker unavailable" })
+    assert s.out.is_empty() && s.notice == "Picker unavailable"
+    export_choice(mut s, 1, .Folder { path: "/tmp/Mix 01" })
+    assert s.out.len() == 1 && s.out[0] is .Io { cmd: .Export { take: 1, folder } } && folder == "/tmp/Mix 01"
+    assert s.notice == "Exporting"
+}
+
+test "Linux folder replies preserve spaces and distinguish cancellation from failure" {
+    let result = std.sys.Output { status: .Code { code: 0 }, stdout: "/tmp/Björk mix \n", stderr: "" }
+    assert desktop_choice(result) is .Folder { path } && path == "/tmp/Björk mix "
+    result.stdout = ""
+    assert desktop_choice(result) is .Error { .. }
+    result.status = .Code { code: 1 }
+    assert desktop_choice(result) is .Cancel
+    result.status = .Code { code: 2 }
+    assert desktop_choice(result) is .Error { .. }
+}
+
+test "a long export confirmation leaves the zoom controls on screen" {
+    let s = with_clips()
+    s.notice = "Exported my-song-with-a-long-name-take-100 (2).wav to a very long folder name"
+    for width in [860.0f32, 1050.0, 1440.0] {
+        s.win_w = width
+        let w = ui.Scene.open<Msg>(67, width, 900.0)
+        w.prefer(ui.MotionPref.Instant)
+        let sh = ui.FakeShell {}
+        step(mut w, mut sh, s)
+        let bar = ui.key("root").child("transport")
+        let .Some(plus) = w.rect_of(bar.child("zoom").child("in")) else { assert false
+            return }
+        assert w.rect_of(bar.child("notice")).is_some()
+        assert plus.w > 0.0 && plus.x + plus.w <= width
+    }
+}
+
 test "a lost sound device: Continue stands in the transport on macOS" {
     let s = with_clips()
     s.native_menu = true

@@ -22,7 +22,7 @@ Package {
         windows: Link {
             c_sources: ["rt_audio_other.c", "rt_midi_other.c", "desktop_other.c"]
             c_flags: ["-DUNICODE", "-D_UNICODE"]
-            libs: ["ole32", "user32", "advapi32", "winmm"]
+            libs: ["ole32", "uuid", "user32", "advapi32", "winmm"]
         }
     } }
 }

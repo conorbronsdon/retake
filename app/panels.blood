@@ -87,7 +87,7 @@ pub fn top_bar(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
         if !lay.side_inline { text_button(mut v, "drawer", "Panel", 56.0, if s.drawer { p.text } else { p.muted }, p, Msg.Drawer) }
         text_button(mut v, "settings", "Settings", 64.0, if s.settings_open { p.text } else { p.muted }, p, Msg.Settings)
         let out = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(p.text), bg: .Some(p.fill), hover_bg: .Some(p.track), border: .Some(p.track), border_w: 1.0, text_align: .Some(ui.TextAlign.Center), radius: 13.0, pad: ui.Insets.zero(), focus_for: v.scope_id().child("export") })
-        v.button_box("export", "Export", .Fixed { pt: 72.0 }, .Fixed { pt: 26.0 }, out, Msg.Export)
+        v.button_box("export", "Export…", .Fixed { pt: 72.0 }, .Fixed { pt: 26.0 }, out, Msg.Export)
     }
     if s.scope_menu is .Some(_) { outside_press(mut v) }
 }
@@ -449,9 +449,12 @@ pub fn transport(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
                 segment(mut v, "b", other, 64.0, s.b_on, p, Msg.Listen { b: true })
             }
         }
-        v.spacer("space", .Fill, .Fixed { pt: 1.0 })
         if !s.notice.is_empty() && s.cur is .Some(_) {
-            text_button(mut v, "notice", s.notice, std.num.min(s.notice.len().to_f32() * 7.0 + 16.0, 520.0), p.muted, p, Msg.DismissNotice)
+            // Even a long output name must leave room for the clock and zoom controls.
+            let st = text_button_style(mut v, "notice", p.muted, p)
+            v.button_box("notice", s.notice, .Fill, .Fixed { pt: 24.0 }, st, Msg.DismissNotice)
+        } else {
+            v.spacer("space", .Fill, .Fixed { pt: 1.0 })
         }
         v.row("zoom", ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
             text_button(mut v, "out", "-", 24.0, p.text, p, Msg.ZoomStep { dir: -1 })

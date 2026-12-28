@@ -1,4 +1,4 @@
-/// The macOS menu bar. See menu.m. Other systems have no native menus: they keep the top bar buttons.
+/// The macOS menu bar and the desktop folder picker. Other systems keep the top bar buttons.
 namespace retake.app
 
 pub extern service Menus {
@@ -9,6 +9,50 @@ pub extern service Menus {
     fn state(on: u64, can_panel: u64, panel_open: u64) = "retake_menu_state";
     fn takes(current: u64, viewing: u64) = "retake_menu_takes";
     fn take(number: u64, label: [u8], ready: u64, heard: u64) = "retake_menu_take";
+    /// UTF-8 byte count, zero on cancel, negative on failure.
+    fn export_folder(mut out: [u8]) -> i32 = "retake_menu_export_folder";
+}
+
+enum ExportChoice {
+    Folder { path: str }
+    Cancel
+    Error { message: str }
+}
+
+/// Zenity and KDialog print the selected path followed by one newline.
+/// Keep any whitespace that belongs to the folder name.
+fn desktop_choice(result: std.sys.Output) -> ExportChoice {
+    if result.status is .Code { code: 1 } { return .Cancel }
+    if result.status is .Code { code: 0 } && result.stdout.starts_with("/") {
+        let line = result.stdout
+        let end = if line.ends_with("\n") { line.len() - 1 } else { line.len() }
+        return .Folder { path: line[0..end].clone() }
+    }
+    .Error { message: "Could not open the export folder picker." }
+}
+
+fn choose_export_folder() -> ExportChoice needs { Menus, std.sys.Process } {
+    if std.os.target() is .Linux {
+        for program in ["zenity", "kdialog"] {
+            let cmd = std.sys.command(program)
+            cmd.args = if program == "zenity" {
+                ["--file-selection", "--directory", "--title=Export Song", "--ok-label=Export"]
+            } else {
+                ["--title", "Export Song", "--getexistingdirectory"]
+            }
+            // Only try the other desktop when the program could not be started.
+            try { return desktop_choice(std.sys.Process.run_status(cmd)?) } catch { _ => {} }
+        }
+        return .Error { message: "Install Zenity or KDialog to choose an export folder." }
+    }
+    let buf = std.bytes.Bytes.zeroed(131072)
+    let n = Menus.export_folder(mut buf.slice_mut(0, 131072))
+    if n == 0 { return .Cancel }
+    if n > 0 && n.to_u64() <= buf.len() {
+        let path = buf.to_str_range(0, n.to_u64()) ?? ""
+        if !path.is_empty() { return .Folder { path } }
+    }
+    .Error { message: "Could not open the export folder picker." }
 }
 
 /// The message of a menu command. The codes stand in menu.m.

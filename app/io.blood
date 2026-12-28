@@ -19,7 +19,7 @@ pub enum IoCmd {
     Ping
     /// The person chose the scope of a mark.
     Scope { id: u64, scope: retake.song.MarkScope }
-    Export
+    Export { take: u64, folder: str }
     /// Read the takes for the menu.
     ListTakes
     /// Put an older take beside the current one to hear it. 0 goes back.
@@ -752,16 +752,31 @@ priv fn Io.new_mark(mut io: Io, ticket: u64, start: f32, end: f32, move lanes: V
     io.tickets.insert(ticket, mark.id)
 }
 
-priv fn Io.export(mut io: Io, events: std.sync.Channel<IoEvent>) needs { std.sys.Fs } fails { retake.song.SongError, std.sys.IoError } {
-    let take = retake.song.current_take(io.dir)?
+/// A folder picker does not ask about overwriting a file. Reserve a fresh name
+/// even if another window is exporting a song with the same name.
+fn export_wav(folder: str, stem: str, samples: [f32]) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    loop (number: u64 = 1) {
+        let name = if number == 1 { "${stem}.wav" } else { "${stem} (${number}).wav" }
+        let path = std.path.join(folder, name)
+        let fd = try { std.sys.Fs.open(path, .CreateNew)? } catch {
+            std.sys.IoError { kind: .Exists, .. } => continue(number + 1),
+            _ => ?,
+        }
+        errdefer { try { std.sys.Fs.remove(path)? } catch { _ => {} } }
+        std.sys.Fs.close(move fd)?
+        retake.mixer.write_wav(path, samples)?
+        break path
+    }
+}
+
+priv fn Io.export(io: Io, take: u64, folder: str, events: std.sync.Channel<IoEvent>) needs { std.sys.Fs } fails { retake.song.SongError } {
     let loaded = load_take(io.dir, take, io.mix)?
     let ids = loaded.view.lane_ids.clone()
     let samples = retake.mixer.render_mix(loaded.set, io.mix, ids.view_of(), loaded.view.tempo, 48000)
-    let folder = std.path.join(io.dir, "export")
-    std.sys.Fs.make_dir_all(folder)?
-    let path = std.path.join(folder, "${folder_name(io.dir)}-take-${take}.wav")
-    retake.mixer.write_wav(path, samples.view_of())?
-    notice(events, "Exported to ${path}")
+    try {
+        let path = export_wav(folder, "${folder_name(io.dir)}-take-${take}", samples.view_of())?
+        notice(events, "Exported ${folder_name(path)} to ${folder_name(folder)}")
+    } catch { e => notice(events, "Export failed (${e.kind}) in ${folder_name(folder)}") }
 }
 
 /// "file:line" to the text of that line.
@@ -1073,7 +1088,7 @@ priv fn Io.run_cmd(mut io: Io, move cmd: IoCmd, sets: std.sync.Channel<SetMsg>, 
             }
             if !said.is_empty() { notice(events, move said) }
         },
-        .Export => io.export(events)?,
+        .Export { take, folder } => io.export(take, folder, events)?,
         .ListTakes => io.list_takes(events)?,
         .ViewTake { take } => io.viewing = take,
         .MakeCurrent { take } => io.make_current(take, events)?,

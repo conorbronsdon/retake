@@ -157,12 +157,18 @@ The card of a mark shows how your agent understood it, and the scope of the chan
 
 A track that is less than 44 points high has no name bar. You can trim its clips, but you cannot move them.
 
+## Export a WAV
+
+On macOS, choose **File → Export Song…** (`Shift+Cmd+E`). On Windows and Linux, click **Export…** in the top bar. Choose a destination folder or cancel to leave everything untouched. Linux uses Zenity or KDialog for the folder picker.
+
+Retake writes the current take with its mixer settings directly into that folder as a 48 kHz, 32-bit float stereo WAV. The filename includes the song folder and take number, for example `night-train-take-2.wav`. If that file exists, Retake keeps it and writes `night-train-take-2 (2).wav`.
+
 ## Menus
 
 On macOS, the menu bar has these commands. On Linux and Windows, they are buttons in the top bar.
 
 - **Retake → Settings** (`Cmd+,`)
-- **File → Export Song** (`Shift+Cmd+E`)
+- [**File → Export Song…**](#export-a-wav) (`Shift+Cmd+E`)
 - **Take:** hear an older take, go back, or make the older take current. A check mark shows the take that plays.
 - **View → Side Panel** (`Shift+Cmd+P`), when the window is too narrow to show the panel at all times
 

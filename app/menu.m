@@ -65,11 +65,32 @@ uint64_t retake_menu_install(void) {
         [file addItem:entry(@"New Track…", ADD_TRACK, @"N")];
         [file addItem:entry(@"Delete Track", DEL_TRACK, @"\b")];
         [file addItem:[NSMenuItem separatorItem]];
-        export_song = entry(@"Export Song", EXPORT, @"E");
+        export_song = entry(@"Export Song…", EXPORT, @"E");
         [file addItem:export_song];
         // App, File, Edit, Take, View, Window.
         takes = add_menu(bar, @"Take", 3);
         return 1;
+    }
+}
+
+// Run on the window thread. Only the folder choice is modal, never the WAV render.
+int32_t retake_menu_export_folder(uint8_t *out, uint64_t cap) {
+    @autoreleasepool {
+        NSOpenPanel *panel = [NSOpenPanel openPanel];
+        panel.title = @"Export Song";
+        panel.message = @"Choose a folder for the exported WAV file.";
+        panel.prompt = @"Export";
+        panel.canChooseFiles = NO;
+        panel.canChooseDirectories = YES;
+        panel.canCreateDirectories = YES;
+        panel.allowsMultipleSelection = NO;
+        NSModalResponse result = [panel runModal];
+        if (result == NSModalResponseCancel) return 0;
+        if (result != NSModalResponseOK || !panel.URL.isFileURL) return -1;
+        NSData *path = [panel.URL.path dataUsingEncoding:NSUTF8StringEncoding];
+        if (!path.length || path.length > cap) return -1;
+        [path getBytes:out length:path.length];
+        return (int32_t)path.length;
     }
 }
 
