@@ -243,9 +243,12 @@ static int32_t device_open(rt_audio *a) {
     size = sizeof hz;
     AudioObjectGetPropertyData(id, &rate, 0, NULL, &size, &hz);
     atomic_store_explicit(&a->device_rate, (uint64_t)hz, memory_order_relaxed);
-    atomic_store_explicit(&a->device_frames,
-                          device_u32(id, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal),
-                          memory_order_relaxed);
+    uint64_t actual = device_u32(id, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal);
+    atomic_store_explicit(&a->device_frames, actual, memory_order_relaxed);
+    // CoreAudio may keep its own period. Size the 48 kHz queue before the
+    // producer primes it, without changing latency on a low-latency device.
+    uint64_t period = (uint64_t)(actual * RT_RATE / (hz > 0 ? hz : RT_RATE) + 0.5);
+    if (period * 2 > atomic_load(&a->target)) need_queue(a, period);
 
     uint64_t lat = device_u32(id, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput);
     AudioObjectPropertyAddress streams = {kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput,

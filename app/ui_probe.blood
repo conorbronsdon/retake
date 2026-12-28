@@ -20,6 +20,20 @@ priv fn press_control(mut w: ui.Scene<Msg>, mut s: State, id: ui.Id) -> bool {
     true
 }
 
+// Machines with many outputs put some settings below the scroll viewport.
+// Send a wheel event and let the next frame lay out the newly visible rows.
+priv fn scroll_setting(mut w: ui.Scene<Msg>, mut s: State, sheet: ui.Id, id: ui.Id) -> bool {
+    let .Some(view) = w.rect_of(sheet) else { return false }
+    let .Some(row) = w.rect_of(id) else { return false }
+    if row.y >= view.y && row.y + row.h <= view.y + view.h { return false }
+    let x = view.x + view.w * 0.5
+    let y = view.y + view.h * 0.5
+    let dy = row.y + row.h * 0.5 - y
+    w.input_with(mut s, ui.Input.Wheel { x, y, dx: 0.0, dy, precise: true }, draw, on)
+    w.invalidate()
+    true
+}
+
 fn WindowProbe.choice(mut p: WindowProbe, dir: str) -> ExportChoice {
     p.choices += 1
     if p.choices == 1 { return .Cancel }
@@ -53,15 +67,18 @@ fn WindowProbe.step(mut p: WindowProbe, mut w: ui.Scene<Msg>, mut s: State, reco
     } else if p.stage == 2 {
         if reconfigured == 0 { return .Wait }
         let id = sheet.child("midi").child("list").child("all")
+        if scroll_setting(mut w, mut s, sheet, id) { return .Wait }
         if s.settings.midi_device.is_empty() || !press_control(mut w, mut s, id) || !s.settings.midi_device.is_empty() {
             return .Failed { why: "restore all MIDI inputs" }
         }
     } else if p.stage == 3 {
         let id = sheet.child("audio").child("buf_row").child("sizes").child("b256")
+        if scroll_setting(mut w, mut s, sheet, id) { return .Wait }
         if !press_control(mut w, mut s, id) || s.settings.buffer_frames != 256 { return .Failed { why: "buffer size" } }
     } else if p.stage == 4 {
         if reconfigured < 2 { return .Wait }
         let id = sheet.child("midi").child("ch_row").child("pick").child("next")
+        if scroll_setting(mut w, mut s, sheet, id) { return .Wait }
         if !press_control(mut w, mut s, id) || s.settings.midi_channel != 1 { return .Failed { why: "MIDI channel" } }
     } else if p.stage == 5 {
         w.input_with(mut s, ui.Input.Key { key: .Escape }, draw, on)

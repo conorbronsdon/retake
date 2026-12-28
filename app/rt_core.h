@@ -52,7 +52,7 @@ typedef struct rt_audio {
 
     _Atomic int running, want_running, lost, primed;
     _Atomic uint64_t callbacks, frames_out, underruns, underrun_frames;
-    _Atomic uint64_t overloads, late, max_gap_ns, max_request, last_cb_ns;
+    _Atomic uint64_t overloads, late, max_gap_ns, max_request, last_cb_ns, started_ns;
     _Atomic uint64_t output_delay_ns;
     _Atomic uint64_t mark_seq, mark_ns, mark_pos, mark_pos_seq, mark_lat_seq, mark_latency_ns;
     _Atomic uint64_t device_latency_ns, device_frames, device_rate;
@@ -76,6 +76,15 @@ static void device_stop(rt_audio *a); // also without an open device
 static void device_close(rt_audio *a); // also without an open device
 
 // ---- the callback path ----
+
+// Device buffers may be larger than requested. Keep two callbacks and two
+// mixer blocks in reserve when a backend needs more space than configured.
+static void need_queue(rt_audio *a, uint64_t request) {
+    uint64_t need = request * 2 + 128;
+    if (need > RT_CAP / 2) need = RT_CAP / 2;
+    if (need > atomic_load_explicit(&a->target, memory_order_relaxed))
+        atomic_store_explicit(&a->target, (uint32_t)need, memory_order_relaxed);
+}
 
 static void max_store(_Atomic uint64_t *a, uint64_t v) {
     if (v > atomic_load_explicit(a, memory_order_relaxed))
@@ -216,6 +225,7 @@ int32_t rt_audio_start(rt_audio *a) {
         atomic_store(&a->last_cb_ns, 0);
         int32_t e = device_start(a);
         if (e != 0) return e;
+        atomic_store(&a->started_ns, now_ns());
     }
     atomic_store(&a->running, 1);
     return 0;
@@ -286,9 +296,11 @@ uint64_t rt_audio_wait(rt_audio *a, uint32_t min_frames, uint32_t timeout_us) {
         if (n >= min_frames && n > 0) return n;
         uint64_t now = now_ns();
         if (atomic_load(&a->lost) || now >= deadline) {
-            // A device that stops calling back without a notice is also lost.
+            // PulseAudio can request an initial fill, then pause while its
+            // sink wakes up. Also detect devices that never call back at all.
             uint64_t last = atomic_load(&a->last_cb_ns);
-            if (!a->offline && atomic_load(&a->running) && last && now > last + 500000000ull)
+            if (!a->offline && atomic_load(&a->running) &&
+                now > atomic_load(&a->started_ns) + 3000000000ull && now > last + 500000000ull)
                 atomic_store(&a->lost, 1);
             return n;
         }

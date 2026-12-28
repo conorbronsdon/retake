@@ -106,15 +106,6 @@ int32_t rt_audio_realtime_thread(uint32_t period_frames) {
 
 #endif
 
-// The queue must hold more than the device asks for at once. Shared-mode devices often ask for
-// 10 ms, which is more than the target that suits CoreAudio.
-static void need_queue(rt_audio *a, uint64_t request) {
-    uint64_t need = request * 2 + 128;
-    if (need > RT_CAP / 2) need = RT_CAP / 2;
-    if (need > atomic_load_explicit(&a->target, memory_order_relaxed))
-        atomic_store_explicit(&a->target, (uint32_t)need, memory_order_relaxed);
-}
-
 static void data_cb(ma_device *d, void *out, const void *in, ma_uint32 n) {
     (void)in;
     rt_audio *a = d->pUserData;

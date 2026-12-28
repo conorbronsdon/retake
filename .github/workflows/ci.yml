@@ -48,7 +48,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -yqq --no-install-recommends $(sh docs/install.sh --linux-packages) mesa-vulkan-drivers xvfb xdotool imagemagick zenity dbus-daemon
+          sudo apt-get install -yqq --no-install-recommends $(sh docs/install.sh --linux-packages) \
+            mesa-vulkan-drivers xvfb xdotool imagemagick zenity dbus-daemon pulseaudio pulseaudio-utils
           sudo sh docs/install.sh --gpu-library
 
       # The same installer that people use, on the checkout.
@@ -70,14 +71,21 @@ jobs:
         run: blood check
 
       # Run independent suites even when another one found a regression.
-      - name: Native MIDI input and export dialog
+      - name: Native audio, MIDI input and export dialog
         run: python3 tests/native.py
 
       - name: Window, transport, callback audio, marks and WAV export
         if: ${{ !cancelled() && steps.check.outcome == 'success' }}
         run: |
-          if [ "$RUNNER_OS" = Linux ]; then run="xvfb-run -a"; fi
-          ${run:-} python3 tests/smoke.py smoke
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a python3 tests/smoke.py smoke --pulse
+          elif [ "$RUNNER_OS" = macOS ]; then
+            # Use a supported CoreAudio period for the shared VM. Startup and
+            # the interactive device switch still begin at Retake's default.
+            python3 tests/smoke.py smoke --buffer-frames 512
+          else
+            python3 tests/smoke.py smoke
+          fi
 
       - name: Unit tests
         if: ${{ !cancelled() && steps.check.outcome == 'success' }}

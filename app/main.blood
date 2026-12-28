@@ -239,6 +239,7 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
     let figures = Figures {}
     let script = WindowProbe {}
     let probe_at: u64 = 0
+    let probe_started: u64 = 0
     let probe_up = false
     let probing = false
     let pictured = false
@@ -399,10 +400,13 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
             script.due = now + 200000000
         }
 
-        // The probe drives the same messages a person does.
-        if o.probe > 0 && s.cur is .Some(_) && now - start > 2000000000 {
+        // The file task can deliver the song on this tick, before the first
+        // layout with transport shortcuts. Wait for that layout before Space.
+        if o.probe > 0 && s.cur.is_some() && now - start > 2000000000 &&
+            (probing || w.rect_of(ui.key("root").child("transport").child("play").child("hit")).is_some()) {
             if !probing {
                 probing = true
+                probe_started = now
                 w.input_with(mut s, ui.Input.Key { key: .Space }, draw, on)
                 if !s.playing { say("probe: Space did not start playback"); return 1u8 }
                 if !o.master_fx { update(mut s, Msg.OpenLane { lane: o.open }) }
@@ -425,7 +429,7 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
             if s.cur is .Some(t) && s.pos > t.seconds() - 2.0 {
                 s.out.push(.Seek { frame: 0 })
             }
-            if now - start > (o.probe + 3) * 1000000000 { break }
+            if now - probe_started > (o.probe + 1) * 1000000000 { break }
         }
 
         // ---- effects ----
@@ -607,7 +611,7 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
         }
         if s.grab != .None && !background { Gestures.cursor(s.grab.raw()) } else if grabbed && s.cursor == .Default && !background { Gestures.cursor(0) }
         grabbed = s.grab != .None
-        if probing && !pictured && !o.probe_shot.is_empty() && now - start > 5000000000 {
+        if probing && !pictured && !o.probe_shot.is_empty() && now - probe_started > 3000000000 {
             pictured = true
             say("shot ${sh.screenshot(o.probe_shot)} ${o.probe_shot}")
         }
@@ -636,6 +640,7 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
             let samples: Vec<f32> = Vec.filled(CAPTURE_FRAMES * 2, 0.0f32)
             let count = out.capture_read(0, mut samples.items.slice_mut(0, CAPTURE_FRAMES * 2))
             say("captured=${count} transport=${controls.position()} callbacks=${st.callbacks} lost=${st.lost} running=${st.running}")
+            say("max_request=${st.max_request} max_gap_us=${st.max_gap_ns / 1000} late_callbacks=${st.late_callbacks}")
             try { retake.song.write_f32(o.probe_capture, samples.view_of()[0..count * 2])? }
             catch { _ => { say("probe: cannot save callback audio"); return 1u8 } }
         }

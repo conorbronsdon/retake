@@ -2,12 +2,13 @@
 """Starts the real programs on this computer: the first start of the example, pictures of the
 window, and playback in real time.
 
-    python3 tests/smoke.py OUT_FOLDER [--no-play | --play]     # default: everything
+    python3 tests/smoke.py OUT_FOLDER [--no-play | --play] [--buffer-frames N] [--pulse]
 
 The window stays in the background, and no sound is heard.
 On Linux run under xvfb-run -a with xdotool and ImageMagick installed.
+Add --pulse to also record the output of a private PulseAudio server.
 """
-import json, os, shutil, subprocess, sys, tempfile, time
+import argparse, json, os, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 import audio_checks
@@ -52,7 +53,16 @@ def run(command, env, seconds, linux_shot=None):
 
 
 def main():
-    out = os.path.abspath(sys.argv[1])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("out")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--play", action="store_true", help="skip the offscreen pictures")
+    mode.add_argument("--no-play", action="store_true", help="only check startup and pictures")
+    parser.add_argument("--buffer-frames", type=int, choices=(64, 128, 256, 512),
+                        help="buffer size for the playback probe, defaults to the app setting")
+    parser.add_argument("--pulse", action="store_true", help="also check a private PulseAudio sink")
+    args = parser.parse_args()
+    out = os.path.abspath(args.out)
     os.makedirs(out, exist_ok=True)
     # The probes move faders, save settings and submit a mark. Never run
     # those operations on a musician's working files or preferences.
@@ -66,10 +76,15 @@ def main():
         env = dict(os.environ, RETAKE_BACKGROUND="1", RETAKE_AUDIO="null",
                    RETAKE_MIDI="null", RETAKE_HOME=str(home))
         first_start(song, env)
-        if "--play" not in sys.argv:
+        if not args.play:
             pictures(out, song, env)
-        if "--no-play" not in sys.argv:
+        if not args.no_play:
+            if args.buffer_frames:
+                (home / "settings.json").write_text(json.dumps({"buffer_frames": args.buffer_frames}),
+                                                   encoding="utf-8")
             play(out, song, env)
+            if args.pulse:
+                pulse(out, song, env)
             interact(out, song, env)
 
 
@@ -140,6 +155,61 @@ def play(out, song, env):
         check("shot true " in text and os.path.getsize(shot) > 60000, "captured the playing window")
     audio_checks.playback(text, capture)
     print("ok   stereo callback audio, uninterrupted transport and zero underruns")
+
+
+def pulse(out, song, env):
+    """Follow audio through the normal Linux backend to an isolated sink monitor."""
+    home = Path(env["RETAKE_HOME"])
+    runtime = home / "pulse"
+    runtime.mkdir(mode=0o700)
+    env = dict(env, PULSE_RUNTIME_PATH=str(runtime), PULSE_STATE_PATH=str(runtime),
+               PULSE_SERVER="unix:" + str(runtime / "native"), PULSE_SINK="retake")
+    del env["RETAKE_AUDIO"]
+    # Use the largest user-selectable period for the shared virtual machine.
+    (home / "settings.json").write_text('{"buffer_frames":512}', encoding="utf-8")
+    monitor, callback = home / "monitor.f32", home / "pulse.f32"
+    server = ["pulseaudio", "-n", "--daemonize=no", "--use-pid-file=no", "--exit-idle-time=-1",
+              "--load=module-native-protocol-unix",
+              "--load=module-null-sink sink_name=retake format=float32le rate=48000 channels=2"]
+    with subprocess.Popen(server, env=env) as daemon:
+        try:
+            for _ in range(100):
+                if daemon.poll() is not None:
+                    sys.exit("FAIL private PulseAudio server exited")
+                if (runtime / "native").exists() and subprocess.run(
+                        ["pactl", "get-sink-mute", "retake"], env=env, capture_output=True, timeout=5).returncode == 0:
+                    break
+                time.sleep(0.1)
+            else:
+                sys.exit("FAIL private PulseAudio sink did not start")
+            record = ["parec", "--device=retake.monitor", "--format=float32le",
+                      "--rate=48000", "--channels=2", "--latency-msec=10"]
+            with monitor.open("wb") as samples, subprocess.Popen(record, env=env, stdout=samples) as recorder:
+                try:
+                    code, text = run([APP, song, "--probe", "6", "--trace", "--probe-capture", callback], env, 90)
+                    check(recorder.poll() is None, "the PulseAudio monitor stayed connected")
+                finally:
+                    recorder.terminate()
+        finally:
+            daemon.terminate()
+    print(text)
+    Path(out, "pulse.log").write_text(text, encoding="utf-8")
+    check(code == 0, "system audio playback completed")
+    audio_checks.playback(text, callback)
+    received = monitor.read_bytes()
+    audio_checks.stereo(received, "PulseAudio monitor")
+    # This private sink and its monitor are both float stereo at 48 kHz.
+    # Prove the device got this mix, in order, even with variable startup latency.
+    sent = callback.read_bytes()
+    cursor = 0
+    for second in range(4, 0, -1):
+        start = len(sent) - second * audio_checks.RATE * 8
+        block = sent[start:start + 256 * 8]
+        found = received.find(block, cursor)
+        if not any(block) or found < 0:
+            sys.exit(f"FAIL PulseAudio monitor missing callback audio at frame {start // 8}")
+        cursor = found + len(block)
+    print("ok   stereo callback samples reached the PulseAudio sink in order")
 
 
 def interact(out, song, env):

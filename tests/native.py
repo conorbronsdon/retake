@@ -1,4 +1,4 @@
-"""Native MIDI and folder picker tests. Run with python3 tests/native.py."""
+"""Native audio, MIDI and folder picker tests. Run with python3 tests/native.py."""
 import os
 from pathlib import Path
 import shutil
@@ -74,6 +74,9 @@ def main():
         raise RuntimeError("no C compiler found")
     with tempfile.TemporaryDirectory(prefix="Mélodie mixes ") as folder:
         work = Path(folder).resolve()
+        audio = work / ("audio.exe" if win else "audio")
+        run(cc, "-std=c11", NATIVE / "audio.c", "-o", audio)
+        run(audio)
         midi = work / ("midi.exe" if win else "midi")
         libs = ["-framework", "CoreMIDI", "-framework", "CoreFoundation"] if mac else ["-lwinmm"] if win else []
         run(cc, "-std=c11", NATIVE / "midi.c", *libs, "-o", midi)
