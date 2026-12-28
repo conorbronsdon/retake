@@ -2,7 +2,7 @@ namespace retake.instruments
 
 test "Cremona bowed tracks use the stereo plate and prepare matching keys" {
     let kit = WithBuiltins { song: EmptyKit {} }
-    for name in ["rt_violin","rt_cello","rt_double_bass","rt_sul_ponticello"] {
+    for name in ["rt_violin","rt_cello","rt_double_bass"] {
         let lane = retake.song.Lane { id: "bow", name: "Bow", sounds: [name.clone()] }
         let meta = retake.engine.probe_sound(kit,lane,name,0.5)
         assert meta.mono && meta.pitched && !meta.one_shot && !meta.decays

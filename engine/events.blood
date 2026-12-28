@@ -2,6 +2,7 @@ namespace retake.engine
 
 /// An event and what is needed to play it.
 pub struct Hit {
+    pub model: u64 = 0,
     pub event: retake.song.Event,
     pub trigger: Trigger,
     pub mono: bool,
@@ -340,7 +341,7 @@ pub fn plan(loaded: retake.song.Loaded, infos: Vec<SoundInfo>, sources: Vec<str>
                         beat: seconds_per_beat,
                         controls: note_controls_from(pattern, clip, clip_ctrls, repeat, beat, clip_end, bpb, seconds_per_beat),
                     },
-                    mono: infos[info].mono,
+                    mono: infos[info].mono, model: infos[info].model,
                 })
             }
         }

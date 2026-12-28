@@ -60,7 +60,8 @@ pub fn WithBuiltins.for_sounds<K: retake.engine.Kit>(move song: K, sounds: [str]
 }
 
 priv fn binfo(sound: str, file: str, symbol: str, mono: bool) -> retake.engine.SoundInfo {
-    retake.engine.SoundInfo { sound: sound.clone(), file: file.clone(), symbol: symbol.clone(), mono }
+    let model = retake.engine.concert_patch(sound)
+    retake.engine.SoundInfo { model, sound: sound.clone(), file: file.clone(), symbol: symbol.clone(), mono }
 }
 
 /// All built-in sounds available for newly added tracks in any song.
@@ -98,15 +99,9 @@ pub fn builtin_sounds() -> Vec<retake.engine.SoundInfo> {
         binfo("rt_tom", "instruments/drumx.blood", "tom", false),
         binfo("rt_crash", "instruments/drumx.blood", "crash", false),
         binfo("rt_grand_piano", "instruments/chimerax_grand_piano.blood", "play", false),
-        binfo("rt_tine_piano", "instruments/chimerax_tine_piano.blood", "play", false),
-        binfo("rt_nylon_guitar", "instruments/chimerax_nylon_guitar.blood", "play", false),
-        binfo("rt_steel_guitar", "instruments/chimerax_steel_guitar.blood", "play", false),
-        binfo("rt_harp", "instruments/chimerax_harp.blood", "play", false),
-        binfo("rt_sitar", "instruments/chimerax_sitar.blood", "play", false),
         binfo("rt_violin", "instruments/chimerax_violin.blood", "play", true),
         binfo("rt_double_bass", "instruments/cremona_double_bass.blood", "play", true),
         binfo("rt_cello", "instruments/chimerax_cello.blood", "play", true),
-        binfo("rt_sul_ponticello", "instruments/chimerax_sul_ponticello.blood", "play", true),
         binfo("rt_trumpet", "instruments/chimerax_trumpet.blood", "play", true),
         binfo("rt_french_horn", "instruments/chimerax_french_horn.blood", "play", true),
         binfo("rt_trombone", "instruments/chimerax_trombone.blood", "play", true),
@@ -120,7 +115,6 @@ pub fn builtin_sounds() -> Vec<retake.engine.SoundInfo> {
         binfo("rt_marimba", "instruments/chimerax_marimba.blood", "play", false),
         binfo("rt_glockenspiel", "instruments/chimerax_glockenspiel.blood", "play", false),
         binfo("rt_taiko", "instruments/chimerax_taiko.blood", "play", false),
-        binfo("rt_conga", "instruments/chimerax_conga.blood", "play", false),
         binfo("rt_gong", "instruments/chimerax_gong.blood", "play", false),
         binfo("rt_singing_bowl", "instruments/chimerax_singing_bowl.blood", "play", false),
         binfo("rt_handpan", "instruments/chimerax_handpan.blood", "play", false),
@@ -191,15 +185,9 @@ pub fn play_builtin_with_banks(
     if s == "rt_tom" { return .Some(drumx.tom(t, drumx.tom_mid())) }
     if s == "rt_crash" { return .Some(drumx.crash(t, drumx.crash_bronze())) }
     if s == "rt_grand_piano" { return .Some(grand_piano.play(t)) }
-    if s == "rt_tine_piano" { return .Some(tine_piano.play(t)) }
-    if s == "rt_nylon_guitar" { return .Some(nylon_guitar.play(t)) }
-    if s == "rt_steel_guitar" { return .Some(steel_guitar.play(t)) }
-    if s == "rt_harp" { return .Some(harp.play(t)) }
-    if s == "rt_sitar" { return .Some(sitar.play(t)) }
     if s == "rt_violin" { return .Some(violin.play(t)) }
     if s == "rt_double_bass" { return .Some(double_bass.play(t)) }
     if s == "rt_cello" { return .Some(cello.play(t)) }
-    if s == "rt_sul_ponticello" { return .Some(sul_ponticello.play(t)) }
     if s == "rt_trumpet" { return .Some(trumpet.play(t)) }
     if s == "rt_french_horn" { return .Some(french_horn.play(t)) }
     if s == "rt_trombone" { return .Some(trombone.play(t)) }
@@ -213,7 +201,6 @@ pub fn play_builtin_with_banks(
     if s == "rt_marimba" { return .Some(marimba.play(t)) }
     if s == "rt_glockenspiel" { return .Some(glockenspiel.play(t)) }
     if s == "rt_taiko" { return .Some(taiko.play(t)) }
-    if s == "rt_conga" { return .Some(conga.play(t)) }
     if s == "rt_gong" { return .Some(gong.play(t)) }
     if s == "rt_singing_bowl" { return .Some(singing_bowl.play(t)) }
     if s == "rt_handpan" { return .Some(handpan.play(t)) }

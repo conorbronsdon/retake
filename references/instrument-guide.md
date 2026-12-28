@@ -58,20 +58,14 @@ Choose an instrument in **Add Track**, or put its sound ID in a lane and use tha
 
 | Instrument and source | Sound ID | Track |
 |---|---|---|
-| [Concert Grand Piano](../instruments/chimerax_grand_piano.blood) | `rt_grand_piano` | Polyphonic |
-| [Vintage Tine Piano](../instruments/chimerax_tine_piano.blood) | `rt_tine_piano` | Polyphonic |
-| [Nylon Acoustic Guitar](../instruments/chimerax_nylon_guitar.blood) | `rt_nylon_guitar` | Polyphonic |
-| [Steel Acoustic Guitar](../instruments/chimerax_steel_guitar.blood) | `rt_steel_guitar` | Polyphonic |
-| [Concert Harp](../instruments/chimerax_harp.blood) | `rt_harp` | Polyphonic |
-| [Sitar Jawari Spring](../instruments/chimerax_sitar.blood) | `rt_sitar` | Polyphonic |
+| [Concert Grand Piano](../physical/vendor/dsp_core/grand_piano.hpp) | `rt_grand_piano` | Polyphonic |
 | [Solo Violin](../instruments/chimerax_violin.blood) | `rt_violin` | Solo |
 | [Solo Cello](../instruments/chimerax_cello.blood) | `rt_cello` | Solo |
 | [Double Bass](../instruments/cremona_double_bass.blood) | `rt_double_bass` | Solo |
-| [Sul Ponticello Strings](../instruments/chimerax_sul_ponticello.blood) | `rt_sul_ponticello` | Solo |
-| [Solo Trumpet](../instruments/chimerax_trumpet.blood) | `rt_trumpet` | Solo |
-| [French Horn](../instruments/chimerax_french_horn.blood) | `rt_french_horn` | Solo |
-| [Orchestral Trombone](../instruments/chimerax_trombone.blood) | `rt_trombone` | Solo |
-| [Orchestral Tuba](../instruments/chimerax_tuba.blood) | `rt_tuba` | Solo |
+| [Solo Trumpet](../physical/vendor/dsp_core/coupled_trumpet.hpp) | `rt_trumpet` | Solo |
+| [French Horn](../physical/vendor/dsp_core/coupled_low_brass.hpp) | `rt_french_horn` | Solo |
+| [Orchestral Trombone](../physical/vendor/dsp_core/coupled_low_brass.hpp) | `rt_trombone` | Solo |
+| [Orchestral Tuba](../physical/vendor/dsp_core/coupled_low_brass.hpp) | `rt_tuba` | Solo |
 | [Warm Clarinet](../instruments/chimerax_clarinet.blood) | `rt_clarinet` | Solo |
 | [Tenor Saxophone](../instruments/chimerax_tenor_sax.blood) | `rt_tenor_sax` | Solo |
 | [Concert Wood Flute](../instruments/chimerax_wood_flute.blood) | `rt_wood_flute` | Solo |
@@ -81,14 +75,13 @@ Choose an instrument in **Add Track**, or put its sound ID in a lane and use tha
 | [Concert Marimba](../instruments/chimerax_marimba.blood) | `rt_marimba` | Polyphonic |
 | [Glockenspiel & Bells](../instruments/chimerax_glockenspiel.blood) | `rt_glockenspiel` | Polyphonic |
 | [Taiko & Timpani](../instruments/chimerax_taiko.blood) | `rt_taiko` | Polyphonic |
-| [Hand Drum / Conga](../instruments/chimerax_conga.blood) | `rt_conga` | Polyphonic |
 | [Tibetan Gong](../instruments/chimerax_gong.blood) | `rt_gong` | Polyphonic |
 | [Bowed Tibetan Bowl](../instruments/chimerax_singing_bowl.blood) | `rt_singing_bowl` | Polyphonic |
 | [Handpan](../instruments/chimerax_handpan.blood) | `rt_handpan` | Polyphonic |
 
 ### Cremona bowed strings
 
-Solo Violin, Solo Cello and Sul Ponticello keep their original sound IDs. The [Cremona player](../instruments/cremona.blood) drives [four coupled strings](../instruments/cremona_string.blood) at 192 kHz. A [stereo body](../instruments/cremona_body.blood) uses [208 resonances](../instruments/cremona_plate.blood) at 48 kHz. Solo Cello uses C2, G2, D3 and A3 with a scaled violin body. Sul Ponticello moves the bow closer to the bridge. All four follow recorded pitch bends.
+The [Cremona player](../instruments/cremona.blood) drives [four coupled strings](../instruments/cremona_string.blood) at 192 kHz. A [stereo body](../instruments/cremona_body.blood) uses [208 resonances](../instruments/cremona_plate.blood) at 48 kHz. Solo Cello uses C2, G2, D3 and A3 with a scaled violin body. All three instruments follow recorded pitch bends.
 
 Double Bass uses a slower bow attack and four strings tuned in fourths (E1, A1, D2, G2). Enter sounding pitches. Its live bank spans C1–C6 and starts preparing at C2.
 
@@ -96,15 +89,18 @@ Write a double stop as a single chord such as `"pitch": "D4 A4"`. Up to four pit
 
 ### CHIMERAX instruments
 
-The other 23 physical instruments are reduced per-note Blood models of the CHIMERAX factory instruments. They use the playing parameters from `plugin_shell/Presets.h`, the mode tables from `morph_resonator.hpp` and `pasp_bell_shell.hpp`, and the vowel areas from `pasp_vocal.hpp`. They run without the C++ engine or samples. They omit the plugin’s shared soundboard, phrase performers, room simulation and master effects.
+The built-in grand piano and four brass tracks use [one CHIMERAX player per instrument and lane](../physical/README.md). Live MIDI and the generated song renderer share the same DSP. Sustaining a chord leaves the piano strings free to ring under the next attack. Overlap brass notes to play a slur, or leave a gap to let the tongue and breath reset.
 
-- Plucked strings use two coupled delay lines.
-- [Brass](../instruments/chimerax_brass.blood) couples a moving lip and lip edge to 12 trumpet or 14 low-brass bore modes. Use `from_hz` for valve travel or trombone slide movement. Each note starts with fresh physical state.
+- The piano uses the fitted keys3 partial envelopes over MIDI 30–65. CC64 controls damper height, CC66 sostenuto and CC67 una corda.
+- Trumpet, French horn, trombone and tuba use coupled lips and bore pressure at 2× oversampling. Use CC2 for breath, CC1 for vibrato and CC11 for expression.
+- A song that declares its own sound with the same name keeps its own implementation. Direct calls to the single-note Blood modules or `play_builtin` use the independent note models. Use the built-in IDs directly in the lane for continuous state.
+
+The other 12 CHIMERAX instruments use per-note Blood models. They use the playing parameters from `plugin_shell/Presets.h`, the mode tables from `morph_resonator.hpp` and `pasp_bell_shell.hpp`, and the vowel areas from `pasp_vocal.hpp`. They run without the C++ engine or samples. They omit the plugin’s shared soundboard, phrase performers, room simulation and master effects.
+
 - [Clarinet and sax](../instruments/chimerax_reed.blood) use a moving reed with contact against the mouthpiece and a pressure-driven air jet. The sax adds a truncated cone, mouthpiece compliance and four measured impedance modes per fingering from `tenor_modes.hpp`. The table covers MIDI 44–76 and uses the nearest endpoint outside that range.
-- Flutes use a delayed jet and the ocarina uses a vessel resonance. Shakuhachi supports `from_hz`. Winds and brass follow pitch bend. Retake applies CC11 expression once at the lane level.
-- The grand uses one to three wires per key. CC64 slows damping within its 1.5-second tail. The tine piano uses a nonlinear pickup.
-- Pianos and struck percussion apply a separate [velocity filter](../engine/strike.blood) to each key in live and rendered chords. Softer strikes damp higher frequencies. Recorded chords share one start, duration and level.
-- Pianos, plucked strings and the singing bowl follow recorded pitch bends up to two semitones in either direction. The monitor plays piano and plucked keys through their natural decay (up to 13.4 seconds per prepared key). Sustained instruments still loop. The monitor applies its own release envelope.
+- Flutes use a delayed jet and the ocarina uses a vessel resonance. Shakuhachi supports `from_hz`. Winds follow pitch bend. Retake applies CC11 expression once at the lane level.
+- Struck percussion instruments apply a separate [velocity filter](../engine/strike.blood) to each key in live and rendered chords. Softer strikes damp higher frequencies. Recorded chords share one start, duration and level.
+- The singing bowl follows recorded pitch bends up to two semitones in either direction.
 - The vocal tract uses eight scattering sections. Set `vowel` to `a`, `e`, `i`, `o` or `u`.
 - Bars, membranes, plates and shells use damped modes. The singing bowl sustains while held. The other percussion instruments ring out independently of gate length.
 

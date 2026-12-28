@@ -139,7 +139,7 @@ priv fn apply_controls(mut sound: Sound, controls: Vec<ControlLane>, n: u64) {
 }
 
 /// Turns recorded MIDI controllers into curves.json entries so they show in the automation lanes.
-priv fn control_curves(controls: Vec<ControlLane>, existing: Vec<retake.song.Curve>, event: str, n: u64) -> Vec<retake.song.Curve> {
+pub fn control_curves(controls: Vec<ControlLane>, existing: Vec<retake.song.Curve>, event: str, n: u64) -> Vec<retake.song.Curve> {
     if controls.is_empty() || n == 0 { return [] }
     let used: Set<str> = Set.new()
     for c in existing { let _ = used.insert(c.name.clone()) }
@@ -165,12 +165,13 @@ priv fn control_curves(controls: Vec<ControlLane>, existing: Vec<retake.song.Cur
     out
 }
 
-pub fn render_lane_rings<K: Kit>(kit: K, hits: Vec<Hit>, lane: str, frames: u64) -> Lane {
+pub fn render_lane_rings<K: Kit>(kit: K, hits: Vec<Hit>, lane: str, frames: u64, separate_models: bool = false) -> Lane {
     let notes: Vec<Played> = []
     let out = Vec.filled<f32>(frames * 2, 0.0)
     let mine: Vec<u64> = [i for i in 0..hits.len() if hits[i].event.lane == lane]
     for k in 0..mine.len() {
         let hit = hits[mine[k]]
+        if separate_models && hit.model != 0 { continue }
         let start = hit.event.start_frame
         if start >= frames { continue }
         let limit = frames - start
@@ -276,12 +277,20 @@ pub fn song_lane_sounds(song_dir: str) -> Vec<str> needs { std.sys.Fs } {
 /// Renders the song in `song_dir` into `out_dir`: one <lane>.f32 per lane, curves.json,
 /// events.json, then render.json last. Lanes render in parallel.
 pub fn render_song<K: Kit>(kit: K, song_dir: str, out_dir: str) -> Rendered needs { std.sys.Fs, std.tasks.Tasks } fails { retake.song.SongError } {
+    let (loaded, infos, hits) = begin_render(kit, song_dir, out_dir)?
+    let song = loaded.song
+    let frames = song.length().frames() + TAIL_FRAMES
+    let ids: Vec<str> = [l.id.clone() for l in song.lanes]
+    let done = std.tasks.par_map(ids, { id => render_lane_rings(kit, hits, id, frames) })
+    save_lanes(loaded, infos, move hits, move done, song_dir, out_dir)?
+}
+
+pub fn begin_render<K: Kit>(kit: K, song_dir: str, out_dir: str)
+    -> (retake.song.Loaded, Vec<SoundInfo>, Vec<Hit>) needs { std.sys.Fs } fails { retake.song.SongError } {
     let loaded = retake.song.load_song(song_dir)?
     let infos = Kit.sounds(kit)
     let sources = instrument_sources(song_dir, infos)
     let hits = plan(loaded, infos, sources)?
-    let song = loaded.song
-    let frames = song.length().frames() + 48000
     // A render.json that stayed here would call a half-written render complete.
     let marker = retake.song.render_info_path(out_dir)
     if retake.song.file_exists(marker) {
@@ -289,8 +298,14 @@ pub fn render_song<K: Kit>(kit: K, song_dir: str, out_dir: str) -> Rendered need
             e => { fail retake.song.problem(marker, "", "cannot remove the old render (${e.kind})") }
         }
     }
-    let ids: Vec<str> = [l.id.clone() for l in song.lanes]
-    let done = std.tasks.par_map(ids, { id => render_lane_rings(kit, hits, id, frames) })
+    (loaded, infos, hits)
+}
+
+/// Both the regular Kit renderer and the stateful concert renderer write the same take.
+pub fn save_lanes(loaded: retake.song.Loaded, infos: Vec<SoundInfo>, move hits: Vec<Hit>,
+    move done: Vec<Lane>, song_dir: str, out_dir: str) -> Rendered needs { std.sys.Fs } fails { retake.song.SongError } {
+    let song = loaded.song
+    let frames = song.length().frames() + TAIL_FRAMES
     let lanes: Vec<retake.song.RenderLane> = []
     for i in 0..song.lanes.len() {
         let file = "${song.lanes[i].id}.f32"

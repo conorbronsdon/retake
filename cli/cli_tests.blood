@@ -204,3 +204,12 @@ test "portable LLVM reaches later song builds without overriding the caller's CP
         assert std.sys.Env.var("PATH") == .Some("tools")
     }
 }
+
+test "only concert songs link the continuous player" {
+    let regular = program("song.demo")
+    assert regular.contains("retake.engine.render_song(")
+    assert !regular.contains("retake.physical")
+    let concert = program("song.demo",true)
+    assert concert.contains("retake.physical.Model")
+    assert concert.contains("retake.physical.render_song(")
+}

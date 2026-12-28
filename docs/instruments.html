@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Listening room · Retake</title>
+<meta name="description" content="Play solo demos of all 29 Retake instruments. Hear the concert grand, brass, strings, synths, drums and voices.">
+<meta name="theme-color" content="#ff9f43">
+<link rel="canonical" href="https://nodetool.ai/retake/instruments.html">
+<link rel="icon" href="img/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="instruments.css">
+<script defer src="instruments.js"></script>
+</head>
+<body>
+<header class="bar">
+  <a class="logo" href="index.html" aria-label="Retake home">re<span class="mark"><b class="badge" aria-hidden="true">✓</b>take</span></a>
+  <nav><a href="index.html">Studio</a><a href="index.html#install">Install</a><a href="https://github.com/nodetool-ai/retake">GitHub</a></nav>
+</header>
+<main>
+  <div class="intro">
+    <h1>Listening room</h1>
+    <p>29 instruments, one at a time. <br>Rendered in Retake.</p>
+  </div>
+  <section class="deck" aria-label="Audio player">
+    <audio preload="metadata"></audio>
+    <div class="room-controls">
+      <button id="toggle" aria-label="Play"><svg viewBox="0 0 24 24"><path d="M6 3v18l15-9z"/></svg></button>
+      <div class="selection" aria-live="polite">
+        <h2 id="track"></h2>
+        <p id="description"></p>
+      </div>
+      <button id="previous" aria-label="Previous instrument"><svg viewBox="0 0 24 24"><path d="M4 4h3v16H4zm16 0v16L8 12z"/></svg></button>
+      <button id="next" aria-label="Next instrument"><svg viewBox="0 0 24 24"><path d="M17 4h3v16h-3zM4 4v16l12-8z"/></svg></button>
+      <button id="loop" aria-label="Repeat clip" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11V8a2 2 0 0 1 2-2h14m-4-4 4 4-4 4m6 3v3a2 2 0 0 1-2 2H5m4-4-4 4 4 4"/></svg></button>
+    </div>
+    <div class="timeline">
+      <time id="elapsed">0:00</time>
+      <div class="wave"><canvas aria-hidden="true"></canvas><input id="seek" type="range" min="0" max="1" step=".01" value="0" aria-label="Seek"></div>
+      <time id="duration"></time>
+    </div>
+  </section>
+  <div class="collection">
+    <div class="filters" role="group" aria-label="Filter instruments"></div>
+    <div class="list">
+    <button class="clip" data-key="grand_piano" data-group="Piano" data-wave="MXuUkYt6fpWWiIyMrpSTeoBxbWFghZGNfYaDiH5qaZGRd2VlgoRmYVlPe7y9qqGtmKiInXWWhIt+boV7b25kmnV6aV98dXBuXo6Dc2dck25iWVWVprzDtbCiraaPjZ2snpd2emNtal18aG9rV25eU1FSfYlxdHGNhmxrX1uAoJx+d3OXioSBeYeCiHp4gXdzd3uEin98jYpsZ1ZTTUJBPDozKSchHP/w3u/f4r/M0MWjm46Nh3JsallaXEhVTlFQV0dST1BXVldRVVNOQzMdGRYUEhEQDg0NCwsKCAgICAcHBgUFBQUEBAQDAwMDAwMDAgICAgICAgICAgICAQEBAA==" data-src="audio/instruments/grand_piano.mp3">
+      <strong>Concert Grand Piano</strong><span>Rolling arpeggios over low octaves</span><canvas aria-hidden="true"></canvas><small>0:12</small>
+    </button>
+    <button class="clip" data-key="trumpet" data-group="Brass" data-wave="AGGssrC2vMLExZ8hIyMhGh0c2ezh3+ju8PH2qauloKmurruF2+Pg2tra293b2uHe19vY4N7W2tXX2eBopbS1qaSppK+cKichIBoWE2WdoZqbmaGgo6KamZualp2jeqChmJeUk6i2k7/Fvry8vb1xn6mnoqSmpKSjqa2tp6asneP1/vz4+Pz/sam2rbO0tba9uriypaukpKmurKunr62lOB8fHxoWFhU9urajoqurrrVtq6ihnqKioKixxsC0t7K0tsC4sbi0v73Bo6+wqKu0p6uioqe1p6GgqDQrKRkXFhgSDhARDAwKDAsJBwcHBgYGBQUFAwMDAgICAQEBAQAAAA==" data-src="audio/instruments/trumpet.mp3">
+      <strong>Solo Trumpet</strong><span>A short fanfare spanning an octave</span><canvas aria-hidden="true"></canvas><small>0:08</small>
+    </button>
+    <button class="clip" data-key="french_horn" data-group="Brass" data-wave="AH1YjJGQl7O9trayubO3t6SaoKWgpa65v7etsLi0uruxnVCAhJGPlqCfqqqjpKitrKGejIDG0brU4ubh2vP46dLi3rm5wb27vNDe23mkpMvPxMK7z/jU7Prj5+bi4+TQ1uTdx6/f4NfSytja07TIysjU2N3k4OB4jKKsp62uqK+rtKmKo5+asZyhzMitqMG9sbK5va6jnqGwqY6qvKKrrLuztLGxpq6pp4aFu9jX39/q7u7d2+Pn/P/s4efw49G3y9fTu7bKzMnHrrJ4RTZCOzIyJSUnHxoXGhUWExEREAwMCwsIBgUFAwQEBAUGBgUFAwICAgICAgEBAQEBAAAAAA==" data-src="audio/instruments/french_horn.mp3">
+      <strong>French Horn</strong><span>Long, connected notes rising from the low register</span><canvas aria-hidden="true"></canvas><small>0:11</small>
+    </button>
+    <button class="clip" data-key="trombone" data-group="Brass" data-wave="ACjU2Onjv7y9wMbO0crL1Nze2VFvlaiik5ucqLnW8vXm3+Hg36W2zMOqr7W4s7C5wsG/raOiZRwiIiAbFxkXgo2vr5x/hoqNiqbPyq+psrO6wLm4ws3PybmwtcvV0sSutrOZ2O/sz7S+vrFpdIuWj5CXmJyfpaeooZ6dra7gxdfhy8/R0+KSi5+jobbBxtq97f/y3+ft8fT4+O/q7/v99jGgt9C4tL64sb3LzcvGuL/Nbue51t3Iz+Hn7O3z9vLp2dLf7fLw18HI2ejq6tbAy9vk5uQpIicmHh4dFxMVFBAMCwwIBwkICAcHBQUEBAMEAwMCAgICAgICAQEBAAAAAA==" data-src="audio/instruments/trombone.mp3">
+      <strong>Orchestral Trombone</strong><span>A blues phrase with a chromatic pickup</span><canvas aria-hidden="true"></canvas><small>0:08</small>
+    </button>
+    <button class="clip" data-key="tuba" data-group="Brass" data-wave="AAKhopePpaylra2qq6emq6uVPiYqJR8bFCmqvMDHxMjGS+TRwaiqp6KhpKCho6iflnPh5+Do5uTgmeHBjZaWko9v/6+kkZ6coKqqs7a0sLSsYzEtLCwpIyCEv6qTlpeXnMbevLe2r7ezt7Wwsri0sZ+n17G7ssjGvMB9rq6ntrV4yrGVhYGDfn9/gIWHhIaCTcnTqKempaRbz7idgnl3gk2uspqRiIaOiYB/hYN/f3aQ0rKwuc7IzMXLzc3Lxby9x8S8yM3JysbBw7/CvcCpo0o2JyYnJCUiHBoUEBQUEBMSDQ0MCQgJCQgGBQQFBAQEAwMDAgICAgIBAQEBAAAAAA==" data-src="audio/instruments/tuba.mp3">
+      <strong>Orchestral Tuba</strong><span>A bouncing bass line across two registers</span><canvas aria-hidden="true"></canvas><small>0:09</small>
+    </button>
+    <button class="clip" data-key="violin" data-group="Strings" data-wave="AJfEyc/cxsnMvby5x7u+xMuyzr2striqrsXVvbHA072a1uPe1N/cz8bezsy+t7Olpquaqpuzq6OUsKuckqyllnyvubSvqKKnqMrTu7evtqqy076ysKu0lqWfq6Gpp6edsNzWyNDNxbzgxrypp5uUktPg19Pi4dDN3+DGyev0x77w8ezb3dvIu9DSuKjU1L2py8+8rszSuaXu+Pjl7tnH2//UtLy/t5Wssa6NtcOzi8HX0cjP0c7S5vfZ3N3Y5eTGz8zQvcXb0bvG09fBtMvRvrzW28vA1ODIw9/izMjNum9HKSUiGh4YEBEODAoKCQcHBwUFBQUDAwMCAQIBAQEAAA==" data-src="audio/instruments/violin.mp3">
+      <strong>Solo Violin</strong><span>A climbing solo that settles back on the open D</span><canvas aria-hidden="true"></canvas><small>0:11</small>
+    </button>
+    <button class="clip" data-key="cello" data-group="Strings" data-wave="AEGG0rTgweW8rtzv3dmoqsPW0Lq41eHht9Dd38epyt/Zr7va7t2GnNzc0cG+tru2rbG9tLbFy8+4qrjR2tLAt7Woyt72+f3m5NbR1eLn28nO6+vU0ODi4cTh8fXbhcPf6eHh59vLv9jd2sPb4t/WsOHNzLjCur3Bu7K8yeHZ08G3q7Td0tbHur6+vcbGwszOyMDAyMS/usvDy8m9vYq90eD908TU0MCy0eHG/8vczMHK0cvEvcnRyMOq3Mvc5db0/OLJ2t7Xw9Xr7NHD6u3Ys8jg3s+6zt3ZuqDQ3tyga0YyLSMfGBUSEAsLCwoIBwcGBQYFBQQEAwMDAgIBAQAAAA==" data-src="audio/instruments/cello.mp3">
+      <strong>Solo Cello</strong><span>A low, lyrical phrase reaching into the upper strings</span><canvas aria-hidden="true"></canvas><small>0:11</small>
+    </button>
+    <button class="clip" data-key="double_bass" data-group="Strings" data-wave="AAEDXJSktenp1MzQ0snKvb/LxMi+trrFy8zKurmv3s/LxcLFtrHQ0MrLztbX0svIzM/O0dLFsNLWytrW19zO19rw+f/r5unSutDcoK6vnaWcqLnBub/GwraTsrbAxtHR1tLRwr3G0dXQvbTMxbmztri4vOPv4NbX1MzNxMXM3sjM0dHEsKewwczKspOUt63GtNfJ3trc19DHy9Tauve+1/nIrs2x2tfByMPX2Ojq1tna4s+yz8fGxcK5s7bBwb+0s7a/xr+6trm4wry2s7K3xMXAwb3J1NLJq62SiVY0Ix8YGhgXFBQQDg0KCAcHBgYFBAQDAwICAgICAQEBAAAAAA==" data-src="audio/instruments/double_bass.mp3">
+      <strong>Double Bass</strong><span>A pulse on the low E with a chromatic turn</span><canvas aria-hidden="true"></canvas><small>0:09</small>
+    </button>
+    <button class="clip" data-key="clarinet" data-group="Winds &amp; voice" data-wave="AJzH1NfW2d/i5ODa1drf4eDUqsfQzM7Q09a61Nvc4OPq7KvM1trZ2OLk5N/a19rh4+Kvy9jg4N/j5uaRvsfCxsjCy6a/w8XFys3Rzc3Iyc7R0dDLxcjMz87Lxnqiu8G/vsPJypG0u765vcDCo8bW09ja2tvYwtvh3N/k6Onm3tnZ3uPi3cjg6uzq7fP5m7vHy8jI0tPBw9DZ2Nbc3uHe19XY3N7e2LjEz8/M0NPWmL7OzdDR19mz4+zw8/f7+//58u3x9/j38u3t9Pj49e/s8vj49/Ps7JcsLS0nIh0UEhENDAwMCwgHBgcGBgYGBQQDAwMDAwMCAgICAgEBAAAAAA==" data-src="audio/instruments/clarinet.mp3">
+      <strong>Warm Clarinet</strong><span>A flowing line that crosses the register break</span><canvas aria-hidden="true"></canvas><small>0:09</small>
+    </button>
+    <button class="clip" data-key="tenor_sax" data-group="Winds &amp; voice" data-wave="AAAAAAAAAAAAUZqjoaWvtLa1sL/GwcjMycafuL28xMfMycTHztTc3+Dn6L3U2Nnd6vP/3aetrbDT2drPztHU0szLztPSzsrQ1NTQqXS5wcDC0tzc36WwuLi+v8G/iqyuqK2xsKulqbO+zs7O09SvvsTFxs7V1ak9KBcbGRoWMrvGxcXN1tvaiaOuqa6zt7nF0NTU083Lz8KqvcG/xcfGwpeytrW+wsLAtqOtra+4w8zRztbZ2NXQ1dna1dDU2NjTxzuxwMDDy9TW2Ory9fXx6e3w8O7o7PT07+pTJSEpKigdGhcUDw0NDAsLCQYFBAMDAgICAgICAgIBAQEBAAAAAA==" data-src="audio/instruments/tenor_sax.mp3">
+      <strong>Tenor Saxophone</strong><span>A syncopated melody with space between phrases</span><canvas aria-hidden="true"></canvas><small>0:10</small>
+    </button>
+    <button class="clip" data-key="wood_flute" data-group="Winds &amp; voice" data-wave="AFqzv7+/w87S0s7Myc/R0dDOy8/S082ak7a/u7a+wr7A19jZ3+LnwMTIxczV3dvV4uvn7vLw6eDr7vXt5di0wcbJyNTX3NjRytHW29fWz9Pa3NXJUrzS0tTb2tqZvcO7wMzZ06++w7/Bxcypz9TSztrg493V2OLj4NiVx9LTzNLb3crg3trj6vrzucPGxcrLxqXa1tfc4ubrvsfU1NXZ4+nc29bc4OXUtMTJ09Xc2rbi8fPu8f7/wtzl4eTn7vXu5t3m6+zp4+Tl7u7o3+Hk7evo2+CXOjYvLCAXGhITFA0KCgkJCAcGBgUEBQUDAwMDAwICAgICAgICAQEAAAAAAA==" data-src="audio/instruments/wood_flute.mp3">
+      <strong>Concert Wood Flute</strong><span>A quick ascent into the high register</span><canvas aria-hidden="true"></canvas><small>0:09</small>
+    </button>
+    <button class="clip" data-key="shakuhachi" data-group="Winds &amp; voice" data-wave="ElKJlqexvL+6u7rEx7q9usPGucHAwsrBu8HEy7vCvsbFwr2+wc6/xHY+e4yZqKyusKykkoarvcHE0NvcysXY1djKz8ra3dLJytjazc3R2tmwOTkwHiMkFRMSECt/t8TW6fHv7+jb/Pfz5uP/+vjpz4Omo6KtyM3GwLfG1cC+tcvYv726wcvAv7PDzr+ySGWUprzM4OjV2dCelKqlsrC7xLy0t77EwLi6usbFuHdvjJ+lsLezqqChfq26xNXT3czU0dnd09PX3tfR2dTX19XT0dzU0dTd4tfMz9zc19jLWDEqIhseHxQTERAPDAkJCQkIBgUFBQQDAgICAwIBAQAAAA==" data-src="audio/instruments/shakuhachi.mp3">
+      <strong>Shakuhachi Bamboo</strong><span>Breathy sustained notes separated by a pause</span><canvas aria-hidden="true"></canvas><small>0:11</small>
+    </button>
+    <button class="clip" data-key="ocarina" data-group="Winds &amp; voice" data-wave="AIi4w8rL1d7d187O1dvY1c2+pru1vb/Bw7yyz9rW3d3k56y7ydDK0dXX0b7A0dHIwLnO0s/Dt8LR0mKz3u7i5O7u8rmxtMK+wcbBur67xcW+u7mit8rHxNvb5+Chw8/W0N3j3qyzuLa1wsPBvrnFx8XCvcDKzMa/w8LIyWmt19rh6fT7/8PCyrzFzdrc2dvm6ejm6u/jo7jBvr3ExMK9s73Cwb+5s4XH0NfX1tzX09DO3N3W0NDFqsLBzNXd4N3U0Nfg4NvPy9bf3NTQ1N3Y19DO2NjY0chbMyQeHxwYEw8RExEMDAwKBgQDAwMDBQUDAwMCAQICAQEBAQAAAAAAAA==" data-src="audio/instruments/ocarina.mp3">
+      <strong>Terracotta Ocarina</strong><span>A lilting melody in the upper octave</span><canvas aria-hidden="true"></canvas><small>0:09</small>
+    </button>
+    <button class="clip" data-key="vocal_tract" data-group="Winds &amp; voice" data-wave="AF9wiYqSo6KZl4h8hKOytKynq52XsMTS0MTDxLWkt8zX1Ma6urGXlbK4uJBWVIB8lY+opqORoKyYs72guLulztPYu9HGv9nbvNvaz7PAurm8vKe0urSmoVprmbu64sfNrqrQ6ejPzM7P8fznztjg1v/66cXt8N7o197P6tjNyOrQ0MrAeVN7mpCUi52rm4yQkaWHnp2boZOSmKWtmrm2q6GYlZujj4+NkYqVnZuOnJtYRWiOkH+ztJqjoJespqm+tZGamK67ruPewbG5tbW3t+Tkyry0vsujp7LEwHY9Mi0lIxwbGBERDQ0LCQcFBgYFBAMDAwMCAgICAQEBAAAAAA==" data-src="audio/instruments/vocal_tract.mp3">
+      <strong>Choir Vocal Tract</strong><span>Changing vowel shapes over three-part harmony</span><canvas aria-hidden="true"></canvas><small>0:10</small>
+    </button>
+    <button class="clip" data-key="marimba" data-group="Percussion" data-wave="AMali3Kyl4J6n5WIeqKDc2yXjoN4kIh8bqKWinqgnnt1w6ualaWchnadnJF7lIiAeL+2o5rEloR5mJZ+e7GohW6blI54h4eAb6mXgYCcpX5+xq+jk6adlHuanpF8ipSJeM63oI2ZnoV6oJeGgLGmh3uIm46GkYuDcrGRj3qPpaN/tsKhk4ink3t+n5yFdZSId7bJsZCBmZB9b6CJgnGzkoR3n5SKfJKFeW+pjYRwoJp+eMWmnJallIZ2nJuFepWId3f/7N/WxqqtnI+DdmpfXlBHQDs2MC8pJSIgGxsXFhQSDxAODQwLCgkIBwcGBgUFBAQDAwMCAgICAQAAAAAAAA==" data-src="audio/instruments/marimba.mp3">
+      <strong>Concert Marimba</strong><span>A low ostinato under quick mallet runs</span><canvas aria-hidden="true"></canvas><small>0:08</small>
+    </button>
+    <button class="clip" data-key="glockenspiel" data-group="Percussion" data-wave="BMSnpJ+aisCyraGYjoSIendvZ19Zn6Sfi399tsi6r6uWkLm9p6CLkISBeWVoZFu0uaOlkomE4dzIz8O5r8jStMCplY7JxbywtpbHxbOjrZOPyba+qJqjkYyDeW9oY6elm5qIhnquvLSnnpOL0tPDt6ugq76qtaCYjNHSvLatoJzUvsKooJSO59LAu7yxuZaTho57fsm6uqumkpW5u6usqI//8Pfh18jJtqyfnIaWiIF9eG1iYFxRT0pIQ0M9OTk6Ny4vLCglJyIgIR4bGhsXFhYUFBIREBAPDw4NDQsKCgoJCAgHBwcHBgYGBgUFBQQEBAQDAwMDAwICAgIBAQAAAA==" data-src="audio/instruments/glockenspiel.mp3">
+      <strong>Glockenspiel &amp;amp; Bells</strong><span>Bright, overlapping bell tones</span><canvas aria-hidden="true"></canvas><small>0:10</small>
+    </button>
+    <button class="clip" data-key="taiko" data-group="Percussion" data-wave="4ciyzaZylIFqZD5HTTo9NicpKrKQmmZ2Z9a8y5SOeGtrVW5ZRTQ6LTYvJCkjHxsZFBTixrHMppJ7gWpkPUdNNTwzJyomso+admdn1rzLk454a2tVbpaTYcG6jJSFY3JgVFpGP+fPqMuljHxqZ2U8R040OjcnKieyjpp1Z2fWvMuTjnhra1BvlpJhwrqMlIZyxKq/ucKm4+Ci1ZClhnpiXkZNUC0/OzE0LrWKl3ZlZte7ypOPd2xqUZZ9k3LBuoyUhXJZYFRaOT//4O7exJ6Zjm2daldhUz1CMEAcLyobIhwYFxcUEg4QCA4KCAkICAcHBgUFBAMEAwIDAgIBAAAAAA==" data-src="audio/instruments/taiko.mp3">
+      <strong>Taiko &amp;amp; Timpani</strong><span>Low drum strikes answered by a quick roll</span><canvas aria-hidden="true"></canvas><small>0:11</small>
+    </button>
+    <button class="clip" data-key="gong" data-group="Percussion" data-wave="AKK4obfByKGrrqyWhZV4fmVsZXVQWF9dREE+Uk1BQUM7Ni8sMTMlKyUfHhweHxkUFBgUFBITFBMRExEREQ4ODw8ODQsLCgoJCQhVdnWFg3+BdnB7aWVqUl5fRlZWQUdGOTo6OzUrJiwrHyQfHhwgHhwcGBdumo+nrJmdqJaIkol0gmBlaGtMXltZUVFKQUZGRjcuKeTe+uL3/v/1ytzTxM62pp+zio2QcnV6fGBmXWNkZExAQz9JUUo7OT85PjQtKygrKysgHyMeGRcXFRUVFRIPDw4QDg0LDQsNDQwMCg0LCwsKCgkKCgkJCAgGBwYGBQUFBAQDAwMDAgEBAQEAAA==" data-src="audio/instruments/gong.mp3">
+      <strong>Tibetan Gong</strong><span>Four spaced strikes with long metallic tails</span><canvas aria-hidden="true"></canvas><small>0:08</small>
+    </button>
+    <button class="clip" data-key="singing_bowl" data-group="Percussion" data-wave="RnOQjo6JgXRwbmpmZ2lra21ub29vcHBvb25ubW1sbGxsbGxsbG1tbW26wsG+uLW0sra2tLa4uLi4t7e2tbWzqKajoZqWk5GPjIqIhoaGhYWFzMzHv8C/ucDFx8XExMPBvr29v8LExL20qqOal5GQj46s293Kxre4tLnCxMbCwL28zf/78/Dr7/Dx8/Hu7evx8Ovd1tjX0s/KysvKx8nKysfDxMPBv7y+wMHBwcLCwb21r6egnJiWlZSUkpCOi4qFeW1eVExDPTk3NDQyMC4sKScjIR8dGxgWFBIRDw4NDQwMCwsKCgoJCAgHBgYFBQQEBAMDAwMCAgICAgICAQEAAA==" data-src="audio/instruments/singing_bowl.mp3">
+      <strong>Bowed Tibetan Bowl</strong><span>Sustained tones building into a chord</span><canvas aria-hidden="true"></canvas><small>0:13</small>
+    </button>
+    <button class="clip" data-key="handpan" data-group="Percussion" data-wave="A8nDs6COfm9mX1pSusCikX5txLqkkJCF3buYm4p/upaHcW69x6mclZJ4alhOVFDY076slI2vnJSKdH++qpaHdqnFopOLgLqsl5eQdZyXkIB7gcyzmouNndWpk4x7yuPYvpyN0L2slYp6yL+jlop7uqCReHO/t52OlY1zV2dpYF+/tZaIhHq0r4mIg3/d2MK0oJvIvaeRgcLArJOHis/Dp5B8cre4l5GCiJ+Vh3F4yda6p6egj3x2Wks///ji2tG6pYuJhYF3cGdhXlNKPTUuKSMeHBwcGxwbGhkXFRQSEA8ODQwMCwoKCQkIBwcGBQUFBQQEAwMDAwMCAgIBAQAAAA==" data-src="audio/instruments/handpan.mp3">
+      <strong>Handpan</strong><span>A repeating low D surrounded by ringing accents</span><canvas aria-hidden="true"></canvas><small>0:10</small>
+    </button>
+    <button class="clip" data-key="moogx" data-group="Electronic" data-wave="AP3x6d/YzxgTDxAREAwKUuzf18zFNRLGu7iuqqYWExcRERMRC6zCsqeZmDUR7+Pdy7zAF8jh1cK5siNd/+/m4NpxGdPKwrWuqBUODQ4ODQoIutLBtqimOhITEQ0NDAoKvLKmnZiVHNLq2s3AvUQU3NHLuauuF+H45tTKvyUWFRMREQ8NDefX1MO4rRm+y7uytrUcz+TZzMbCnxi8sqCYnI8Y0+rbzcC9Gk7cybu6rlEV/f3q39nPFxQODw4SDQpP6dvLxLlwEtbExLKonhrT7dvRwcAnRsW7raWbXRLa893UzMMVEBEPDhAMCgoJCAcFBAQEBAQDAwICAgEBAAAAAA==" data-src="audio/instruments/moogx.mp3">
+      <strong>MOOGX D</strong><span>Three oscillators and a ladder filter on a syncopated bass line</span><canvas aria-hidden="true"></canvas><small>0:09</small>
+    </button>
+    <button class="clip" data-key="prophetx" data-group="Electronic" data-wave="APnP8dSy1MmovJsiHR0gGhsYFhUPgP3wwsLMISQdHBoZGBTP/+G3ybXOycm41bCsrrHZzrAnKSXD4s+zp56xr6epWiEWFxkVFA4RDgzo29vMuTMxIhsVFRcSEufVv7S6q7/e0q/AqqKuzeLeIyUgtM3FwLyus7Cdn4MnHh8fGhkVEhIOtcvEvruVKB8gHR0dFxPKxrm1rbKzybe4t7iprpCTnD4qHRfY1rrFprucsKq3LyUfIRoZGBUUDQ7d6uCxsiUjIB0ZGRQWpuHe5rLavsu/squTsJ+UpaqnIiMfFRUXFhAODAoLCwkHBgYGBQUDAwMCAwIBAgIBAgEAAAAAAA==" data-src="audio/instruments/prophetx.mp3">
+      <strong>PROPHET-X 5</strong><span>Brass chords with short offbeat stabs</span><canvas aria-hidden="true"></canvas><small>0:09</small>
+    </button>
+    <button class="clip" data-key="junox" data-group="Electronic" data-wave="AOHeyeri5vTj6eHv8cK8t7O2z82xw9jj08jLwdO8ycnWu9nS4LbV08TG9uHczMvEyeCxzMrdyuH71+7t2e7o/ub4ycPVsLTEub60usy6ycbb1ern7NLdub3GyOnHt8/W/unZsdq/6M/l19XgyN7U28/H8eLn+urQ+N/C0LW/2M3IxNXapdXlztvt183NuNC4xLXK3+bsvOnTxcrAy8ztvdbN1e7nytnr0M//9OHLw8vWzKvDvsjfybjS3LzX5vDO0cXY5NXryNfN58Lj3crrysXT0czVws7V2LaPUS4wICEbGhUWEA4LCAgJCAcHBgYEAwQDAgICAgICAQEBAAAAAA==" data-src="audio/instruments/junox.mp3">
+      <strong>JUNO-X 60</strong><span>Warm strings with a wide stereo chorus</span><canvas aria-hidden="true"></canvas><small>0:09</small>
+    </button>
+    <button class="clip" data-key="dxxx" data-group="Electronic" data-wave="Afff1sbDsrvFyNzP1KzDn62rsZuvuavDnpSSe4iee1evpZCxt7Ohd2acnpuZjHRMq9PLzdq8mLW92di0nqWhnp2aoJmXiouWkKO0q4eOZ0uypHOWm5mJZVGagHSQpaekmrzEwc3BysepwLawu77CsKigpZebkop0iICDhIiNWUKIdqK7vKd2Uidaf5edmodh28u+79zk5vHVw9LRz6S2o565p62NjZGUkZCepHuZYT2XsbS7tpBzeS6DemVpbHRz+OD/vbGkt+jn4LnAmKGWlaWurKydpZmQoZWmi5SZpLeSUDUpGxQSEw4PDAwJCQYGBAMDAwIDAgICAgEBAQAAAA==" data-src="audio/instruments/dxxx.mp3">
+      <strong>DXXX</strong><span>Six-operator FM electric piano with a bright upper melody</span><canvas aria-hidden="true"></canvas><small>0:10</small>
+    </button>
+    <button class="clip" data-key="hammondx" data-group="Electronic" data-wave="AOLMxqe5ra7bu8uhUhQWFBIQEgoJv7KziJVjzLWYl5aJkpJ4Y11KcKVydYCBg41yXW5oWVDizsyoz7O+qcr/sn8YExYQEQ4MCrmopayMica4m6B9h5GAcWdMaGiFjn1za2WLfXdUcXNeRuDH26K4sL6uqtWjGhQSExMSDQwKq66KjaSTxb2ZfWR0jYd5ZUxftKd4eWpUWJCKXGNeUBvPw8O4vszOsLvMvJkVEhYTERALDZ6aoqaLdqrBlGh5eXWGZ1JlaWWxnHNqcGB+dmhqalZRd+Cmusa2vLjJoqy40qGetqiknRQVDxAQDw0KCAcGBAQEBAQCAwIBAgEBAAAAAA==" data-src="audio/instruments/hammondx.mp3">
+      <strong>HammondX B-3</strong><span>Tonewheel organ chords and a blues lick through a rotary speaker</span><canvas aria-hidden="true"></canvas><small>0:10</small>
+    </button>
+    <button class="clip" data-key="fablesynth" data-group="Electronic" data-wave="ALOUhNHQnIHZlHaqvZ3Au6iKrIV24tyAf9+bkOvXvqS8hImwmY+ntKFrvq2Ww6h2a96ocrWjfc/2067IrYS4pKOXqaqK3tGoh5eLeunRk+TipXncu4C4u514q6ihoJiehq+YhMPEnd/ml3HXxpLh4rSlzqlruJSYls+ncP/dlb++iWzJu5C+ppF95cKCkpOMqtG6jbGPkt3TqZa3pIKjn5mPxo1plZGMtcKQarDPsqyhiIuUl43HvH1q4pGN3KKO1+zGoKavnru7qYSqiZXm3aqOmY2Bu6CMkb2zh2ZOQjcyLCMfGhoUEREQDQsJBgYFBQUEAwMDAwICAQEBAAAAAA==" data-src="audio/instruments/fablesynth.mp3">
+      <strong>FableSynth WT-1</strong><span>A fast, repeating pattern of glassy wavetable plucks</span><canvas aria-hidden="true"></canvas><small>0:09</small>
+    </button>
+    <button class="clip" data-key="choirx" data-group="Electronic" data-wave="ARYlQ2Z3epmoxeX/7MSZp52wyOCojczF3NPu1dz6zNzCsNXf0Kyun6azsb2ngbC+rrm8qZ3R1NrPsHVXVVaCprysspx+k8fBqLuykYiOsKulra2aj62hj6m6pp+jiKq1qniTpKOKkIiEg564rpReWEg+Rl52e5ubsq+VfXN7q7W3qpWLfHp6aoFwdZuTdYyihXlwgX6FfWWEjpilp4yJnoRienhze2peXV1Vcoqmp6OFfYierL7Vy4SLhZaamJmSeoycsJ2KfHKOhHt5n6aQj5KSf4qdrLGWlLCniG9fSD47KikmFxIQExEMBwcICQcHBQQEAwICAgICAQEBAAAAAA==" data-src="audio/instruments/choirx.mp3">
+      <strong>CHOIRX</strong><span>Four-part harmony with soft, rounded vowels</span><canvas aria-hidden="true"></canvas><small>0:11</small>
+    </button>
+    <button class="clip" data-key="grainy" data-group="Electronic" data-wave="AAoXIz5eZXGUsKKzxrSywrvBvrW3lpqvlKWXkpinrKqhmJWYpa+us6y1uL7JvsjG1uPN1cfO28fhyeHIyNrEz8LC1I6+rq+2zLLSt9jM4L/QyMrSxua2q7aux9/nvNDZxsbdrq+tp5uts5qysq/XuK2lpavSwszTvtGytcXNw8SfqpyXlYGPmZeisJuhtKKbkJGXk7+zn5+TjbuhqKLLuMbkwa317N7Css3LwL2nq6ys2ujV3uXj2f/2zNff2NjO1eDpxcjc5sHP7dOsxMi/8N3b/MrMxb2Jk3FnYVNEQz44NDAnJycZFRgXFBENDgwMCgcEAwMEAgICAQEBAQAAAA==" data-src="audio/instruments/grainy.mp3">
+      <strong>STRATA</strong><span>Overlapping clouds of grains from the Glass Cathedral preset</span><canvas aria-hidden="true"></canvas><small>0:09</small>
+    </button>
+    <button class="clip" data-key="drumx" data-group="Electronic" data-wave="FsVmSykVEBsOBgUEAwNrViEMCAYGxZpaOyISDsSGVzsiEg4bBgYExYVQWkEbEAsICBUTDQkJBQTGZkssFhALGwYFBMVlVFklFQ0ICBULBQS/xWBBKBUQCgYFxZpXOyISDmU5FQoHBgUWFA0JCwUExXVQMhwQDBoGBQQDAwNoJg8IBwYYxmZLJxYQlsVhQiYVEBkIBgXFmWBZRCITCwgIFREOCwoGBMWGVTIcEQ0dBgUExXVQXDUaDgoJCBcFBATFZks0FhAKCQbH65+P1siH08BbPLKzd/z/paGYVkDAqGpBLR8aFhQTEA0MCgkIBwYGBQQEAwQDAgICAgEBAQAAAA==" data-src="audio/instruments/drumx.mp3">
+      <strong>DRUMX</strong><span>A break with quiet hi-hat pickups, open hats and a tom fill</span><canvas aria-hidden="true"></canvas><small>0:10</small>
+    </button>
+    </div>
+  </div>
+</main>
+<footer><a href="index.html">← Back to Retake</a><a href="index.html#install">Install Retake →</a></footer>
+</body>
+</html>

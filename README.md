@@ -8,7 +8,7 @@ curl -fsSL https://nodetool-ai.github.io/retake/install.sh | sh
 
 Code-first music studio written in [Blood](https://blood-lang.org), for macOS and Linux (Windows is experimental). Your agent writes every song as a program. The notes, the instruments and even the singing voice are code, with no samples. You listen and mark a moment, your coding agent changes the code behind it, and you hear the change while the song plays. `B` plays the version from before, `X` takes the change back.
 
-[Watch the launch video (35 s)](https://nodetool.ai/retake/#film) · [Hear a real mark, before and after](https://nodetool.ai/retake/#hear)
+[Listen to all 29 instruments](https://nodetool.ai/retake/instruments.html) · [Watch the launch video (35 s)](https://nodetool.ai/retake/#film) · [Hear a real mark, before and after](https://nodetool.ai/retake/#hear)
 
 ## Install
 
@@ -26,7 +26,7 @@ irm https://nodetool-ai.github.io/retake/install.ps1 | iex        # Windows, in 
 | System | You need |
 |---|---|
 | macOS 15 or newer, Apple silicon | Xcode Command Line Tools |
-| Linux, x86-64 or arm64 | Clang 19 or newer, a Vulkan driver, `wgpu-native`, desktop development packages. The script says what is missing and how to get it |
+| Linux, x86-64 or arm64 | Clang 19 or newer, C++20 headers, a Vulkan driver, `wgpu-native`, desktop development packages. The script says what is missing and how to get it |
 | Windows 10 or 11, x86-64 (experimental: the window sometimes stops when a computer has no graphics card) | Git, Clang, Visual Studio Build Tools with the C++ workload |
 
 The script ([macOS and Linux](docs/install.sh), [Windows](docs/install.ps1)) puts the source in `~/retake` and builds it there. It installs the [Blood](https://blood-lang.org) compiler 0.0.25 in `~/.blood` if you do not have it, and links the skill for your agent. Run it again to update.
@@ -80,21 +80,70 @@ The timeline starts with the entire song in view. **Song** beside **Sections** s
 
 ## Instruments
 
-Retake includes nine synths and drum instruments with more than 80 presets, plus 23 CHIMERAX instruments and four Cremona bowed strings. All run in Blood without plugins or recordings. Your agent can play them, read them and change them, or write a new one for your song.
+Retake includes nine synth and drum engines with more than 80 presets, 17 CHIMERAX models and three Cremona bowed strings. All synthesize sound without plugins or recordings. The grand piano and four brass instruments use the [CHIMERAX engine](physical/README.md) for both live MIDI and song rendering.
 
-| Instrument | Sound |
-|---|---|
-| [MOOGX D](instruments/moogx.blood) | After the Minimoog Model D: three oscillators into a transistor ladder filter. |
-| [PROPHET-X 5](instruments/prophetx.blood) | After the Prophet-5: hard sync, poly-mod and both filter revisions. |
-| [JUNO-X 60](instruments/junox.blood) | After the Juno-60: one oscillator per voice and the wide stereo chorus. |
-| [DXXX](instruments/dxxx.blood) | After the DX7: six FM operators and all 32 algorithms. |
-| [HammondX B-3](instruments/hammondx.blood) | After the Hammond B-3: 91 tonewheels, nine drawbars and a rotary speaker. |
-| [FableSynth WT-1](instruments/fablesynth.blood) | Two morphing wavetable oscillators with ten warp modes. |
-| [CHOIRX](instruments/choirx.blood) | A solo singer or a full choir, from a model of the throat and mouth. |
-| [STRATA](instruments/grainy.blood) | Clouds of tiny grains, cut from textures that the code computes. |
-| [DRUMX](instruments/drumx.blood) | Kick, snare, clap, toms, hats and cymbals, modeled as skins and metal plates. |
+Hear all 29 instruments in [the listening room](https://nodetool.ai/retake/instruments.html), or choose a solo clip below. Retake rendered every performance. The previews add a little room reverb and use matched playback levels.
 
-Choose **Add Track** to play a [physically modeled instrument](references/instrument-guide.md#physical-instruments), including concert grand, solo strings, guitars, brass, winds and tuned percussion. Each has its own track entry and Blood source file.
+Choose **+ Track** to play an instrument. Click its name below to read the source, or see the [instrument guide](references/instrument-guide.md) for presets and sound IDs.
+
+### Synths, organ, voices and drums
+
+| Instrument | Performance | Listen |
+|---|---|---|
+| [MOOGX D](instruments/moogx.blood) | Three oscillators and a ladder filter on a syncopated bass line | [▶ 9s](https://nodetool.ai/retake/instruments.html#moogx) |
+| [PROPHET-X 5](instruments/prophetx.blood) | Brass chords with short offbeat stabs | [▶ 9s](https://nodetool.ai/retake/instruments.html#prophetx) |
+| [JUNO-X 60](instruments/junox.blood) | Warm strings with a wide stereo chorus | [▶ 9s](https://nodetool.ai/retake/instruments.html#junox) |
+| [DXXX](instruments/dxxx.blood) | Six-operator FM electric piano with a bright upper melody | [▶ 10s](https://nodetool.ai/retake/instruments.html#dxxx) |
+| [HammondX B-3](instruments/hammondx.blood) | Tonewheel organ chords and a blues lick through a rotary speaker | [▶ 10s](https://nodetool.ai/retake/instruments.html#hammondx) |
+| [FableSynth WT-1](instruments/fablesynth.blood) | A fast, repeating pattern of glassy wavetable plucks | [▶ 9s](https://nodetool.ai/retake/instruments.html#fablesynth) |
+| [CHOIRX](instruments/choirx.blood) | Four-part harmony with soft, rounded vowels | [▶ 11s](https://nodetool.ai/retake/instruments.html#choirx) |
+| [STRATA](instruments/grainy.blood) | Overlapping clouds of grains from the Glass Cathedral preset | [▶ 9s](https://nodetool.ai/retake/instruments.html#grainy) |
+| [DRUMX](instruments/drumx.blood) | A break with quiet hi-hat pickups, open hats and a tom fill | [▶ 10s](https://nodetool.ai/retake/instruments.html#drumx) |
+
+### CHIMERAX · Piano
+
+| Instrument | Performance | Listen |
+|---|---|---|
+| [Concert Grand Piano](physical/vendor/dsp_core/grand_piano.hpp) | Rolling arpeggios over low octaves | [▶ 12s](https://nodetool.ai/retake/instruments.html#grand_piano) |
+
+### Cremona · Bowed strings
+
+| Instrument | Performance | Listen |
+|---|---|---|
+| [Solo Violin](instruments/chimerax_violin.blood) | A climbing solo that settles back on the open D | [▶ 11s](https://nodetool.ai/retake/instruments.html#violin) |
+| [Solo Cello](instruments/chimerax_cello.blood) | A low, lyrical phrase reaching into the upper strings | [▶ 11s](https://nodetool.ai/retake/instruments.html#cello) |
+| [Double Bass](instruments/cremona_double_bass.blood) | A pulse on the low E with a chromatic turn | [▶ 9s](https://nodetool.ai/retake/instruments.html#double_bass) |
+
+### CHIMERAX · Brass
+
+| Instrument | Performance | Listen |
+|---|---|---|
+| [Solo Trumpet](physical/vendor/dsp_core/coupled_trumpet.hpp) | A short fanfare spanning an octave | [▶ 8s](https://nodetool.ai/retake/instruments.html#trumpet) |
+| [French Horn](physical/vendor/dsp_core/coupled_low_brass.hpp) | Long, connected notes rising from the low register | [▶ 11s](https://nodetool.ai/retake/instruments.html#french_horn) |
+| [Orchestral Trombone](physical/vendor/dsp_core/coupled_low_brass.hpp) | A blues phrase with a chromatic pickup | [▶ 8s](https://nodetool.ai/retake/instruments.html#trombone) |
+| [Orchestral Tuba](physical/vendor/dsp_core/coupled_low_brass.hpp) | A bouncing bass line across two registers | [▶ 9s](https://nodetool.ai/retake/instruments.html#tuba) |
+
+### CHIMERAX · Woodwinds and voice
+
+| Instrument | Performance | Listen |
+|---|---|---|
+| [Warm Clarinet](instruments/chimerax_clarinet.blood) | A flowing line that crosses the register break | [▶ 9s](https://nodetool.ai/retake/instruments.html#clarinet) |
+| [Tenor Saxophone](instruments/chimerax_tenor_sax.blood) | A syncopated melody with space between phrases | [▶ 10s](https://nodetool.ai/retake/instruments.html#tenor_sax) |
+| [Concert Wood Flute](instruments/chimerax_wood_flute.blood) | A quick ascent into the high register | [▶ 9s](https://nodetool.ai/retake/instruments.html#wood_flute) |
+| [Shakuhachi Bamboo](instruments/chimerax_shakuhachi.blood) | Breathy sustained notes separated by a pause | [▶ 11s](https://nodetool.ai/retake/instruments.html#shakuhachi) |
+| [Terracotta Ocarina](instruments/chimerax_ocarina.blood) | A lilting melody in the upper octave | [▶ 9s](https://nodetool.ai/retake/instruments.html#ocarina) |
+| [Choir Vocal Tract](instruments/chimerax_vocal_tract.blood) | Changing vowel shapes over three-part harmony | [▶ 10s](https://nodetool.ai/retake/instruments.html#vocal_tract) |
+
+### CHIMERAX · Percussion
+
+| Instrument | Performance | Listen |
+|---|---|---|
+| [Concert Marimba](instruments/chimerax_marimba.blood) | A low ostinato under quick mallet runs | [▶ 8s](https://nodetool.ai/retake/instruments.html#marimba) |
+| [Glockenspiel & Bells](instruments/chimerax_glockenspiel.blood) | Bright, overlapping bell tones | [▶ 10s](https://nodetool.ai/retake/instruments.html#glockenspiel) |
+| [Taiko & Timpani](instruments/chimerax_taiko.blood) | Low drum strikes answered by a quick roll | [▶ 11s](https://nodetool.ai/retake/instruments.html#taiko) |
+| [Tibetan Gong](instruments/chimerax_gong.blood) | Four spaced strikes with long metallic tails | [▶ 8s](https://nodetool.ai/retake/instruments.html#gong) |
+| [Bowed Tibetan Bowl](instruments/chimerax_singing_bowl.blood) | Sustained tones building into a chord | [▶ 13s](https://nodetool.ai/retake/instruments.html#singing_bowl) |
+| [Handpan](instruments/chimerax_handpan.blood) | A repeating low D surrounded by ringing accents | [▶ 10s](https://nodetool.ai/retake/instruments.html#handpan) |
 
 ## Mark a moment
 
@@ -176,7 +225,7 @@ On macOS, the menu bar has these commands. On Linux and Windows, they are button
 
 ## Add and delete tracks
 
-- Click **+ Track** in the track header column next to **Mix** (or press `Cmd+Shift+N`) to add a new track with any built-in instrument (Synth Bass, Analog Lead, Poly Synth, Keys, Wavetable, Choir & Pad, Drums) or any instrument from the current song. The new track arms automatically for MIDI playing and recording.
+- Click **+ Track** in the track header column next to **Mix** (or press `Cmd+Shift+N`) to add a new track with any [built-in instrument](#instruments) or any instrument from the current song. The new track arms automatically for MIDI playing and recording.
 - To delete a track, click its name to open its strip and click **Delete track**, or press `Cmd+Backspace` while the track is open or armed. `Cmd+Z` restores the track along with all of its patterns and clips.
 
 ## MIDI Learn

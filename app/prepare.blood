@@ -11,6 +11,7 @@ pub enum PrepCmd {
 
 /// Status sent back from the preparer to the window loop.
 pub struct PrepStatus {
+    pub model: u64 = 0
     pub lane_id: str
     pub sound: str
     pub ready: u64
@@ -93,7 +94,7 @@ priv fn drain_prep_cmds(mut st: PrepState, cmds: std.sync.Channel<PrepCmd>) -> b
             .Arm { song, lane_id, sound, take } => {
                 let print = instrument_print(song, take)
                 // Keep the other instruments' prepared banks when replacing the bowed model.
-                let version = if sound == "rt_violin" || sound == "rt_cello" || sound == "rt_double_bass" || sound == "rt_sul_ponticello" { "cremona1" } else { "v4" }
+                let version = if retake.engine.concert_patch(sound) != 0 { "concert1" } else if sound == "rt_violin" || sound == "rt_cello" || sound == "rt_double_bass" { "cremona1" } else { "v4" }
                 let dir = std.path.join(
                     std.path.join(std.path.join(std.path.join(song, "cache"), "prep"), "${version}-${print}"),
                     "${safe_dir_part(lane_id)}-${safe_dir_part(sound)}",
@@ -117,12 +118,12 @@ pub fn prep_task(
     to_audio: std.sync.Channel<PrepUpdate>,
     retired: std.sync.Channel<RetiredBuf>,
     status_out: std.sync.Channel<PrepStatus>,
-) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, retake.physical.Model } {
     let st = PrepState {}
 
     while !st.stop {
         // Free any retired buffers from the audio thread safely here.
-        while retired.try_recv() is .Ok(old) { let _ = old }
+        while retired.try_recv() is .Ok(old) { if old.player is .Some(p) { retake.physical.Model.close(p) } }
 
         // Drain newest command (superseding stale arm requests).
         let _ = drain_prep_cmds(mut st, cmds)
@@ -169,6 +170,24 @@ pub fn prep_task(
                 }
             }
             let loaded_meta = try { retake.song.read_json<retake.engine.PrepMeta>(meta_path)? } catch { _ => { st.active = .None; continue } }
+            if loaded_meta.model != 0 {
+                let .Some(player) = retake.physical.Model.open(loaded_meta.model.to_i32()) else {
+                    st.active = .None
+                    continue
+                }
+                // A new arm request may have arrived while preparing the resonators.
+                if drain_prep_cmds(mut st,cmds) {
+                    retake.physical.Model.close(player)
+                    continue
+                }
+                let _ = to_audio.try_send(.Concert { player })
+                let _ = status_out.try_send(PrepStatus {
+                    model:loaded_meta.model, lane_id:lane_id.clone(), sound:sound.clone(), ready:1, total:1,
+                    pitched:true, drum_sounds:[],
+                })
+                st.active = .None
+                continue
+            }
             let want: Vec<u64> = if loaded_meta.pitched {
                 retake.engine.pitched_keys(loaded_meta.sound)
             } else {
@@ -230,5 +249,5 @@ pub fn prep_task(
             })
         }
     }
-    while retired.try_recv() is .Ok(old) { let _ = old }
+    while retired.try_recv() is .Ok(old) { if old.player is .Some(p) { retake.physical.Model.close(p) } }
 }

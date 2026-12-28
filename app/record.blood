@@ -38,6 +38,8 @@ pub struct RecordedCtrl {
 
 /// An in-progress MIDI recording pass on one armed lane.
 pub struct RecSession {
+    /// Continuous instruments receive CC64 independently of key release.
+    pub physical_pedal: bool = false
     pub lane: u64
     pub lane_id: str
     pub start: f32
@@ -130,7 +132,10 @@ pub fn toggle_record(mut s: State) {
     s.armed = .Some(lane)
     if newly_armed { request_prepare(mut s) }
     let id = lane_id(s, lane)
-    s.recording = .Some(RecSession { lane, lane_id: id, start: s.pos, end: s.pos })
+    let physical_pedal = if s.prep_status is .Some(ps) && ps.lane_id == id && ps.sound == chosen_sound(s,lane) {
+        ps.model != 0
+    } else { retake.engine.concert_patch(chosen_sound(s,lane)) != 0 }
+    s.recording = .Some(RecSession { lane, physical_pedal, lane_id: id, start: s.pos, end: s.pos })
     if !s.playing && s.lost is .None {
         s.playing = true
         s.out.push(.Play)
@@ -227,7 +232,7 @@ pub fn on_midi_event_at(mut s: State, msg: MidiMsg, at_s: f32, forward_live: boo
         let i: u64 = 0
         while i < rec.held.len() {
             if rec.held[i].pitch == msg.d1 && !rec.held[i].released {
-                if rec.sustain {
+                if rec.sustain && !rec.physical_pedal {
                     rec.held[i].released = true
                     i += 1
                 } else {

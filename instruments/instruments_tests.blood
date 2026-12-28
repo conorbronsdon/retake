@@ -1069,3 +1069,20 @@ test "factory organ, choir and tom presets render audible tails with headroom" {
     assert_healthy(retake.instruments.drumx.tom(drum, retake.instruments.drumx.tom_mid()), 0.002)
     assert_healthy(retake.instruments.drumx.tom(drum, retake.instruments.drumx.tom_high()), 0.002)
 }
+
+test "the default kick settles into its bass octave after the beater attack" {
+    for gain in [0.55f64, 0.9, 1.0] {
+        let t = retake.engine.Trigger { gain, ..trig("rt_kick", [], 0.15, 601) }
+        let .Some(s) = play_builtin(t) else { assert false; continue }
+        // Count positive-going cycles in the actual waveform from 40 to 140 ms.
+        let cycles: u64 = 0
+        let peak = 0.0
+        for i in 1920..6720 {
+            let v = s.samples[i*2]
+            if v > 0.0 && s.samples[i*2-2] <= 0.0 { cycles += 1 }
+            peak = std.f64.max(peak, v.to_f64().abs())
+        }
+        assert cycles >= 4 && cycles <= 6
+        assert peak > 0.03
+    }
+}

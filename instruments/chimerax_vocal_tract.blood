@@ -26,8 +26,14 @@ pub fn play(t: retake.engine.Trigger) -> retake.engine.Sound {
         let right = Vec.filled<f64>(24, 0.0)
         let left = Vec.filled<f64>(24, 0.0)
         let rng = retake.engine.Rng.new(retake.instruments.mix_seed(t.seed, rank+1))
-        let gain = 0.30 * std.f64.clamp((300.0/notes[k]).sqrt(), 0.72, 1.6)
+        // Radiated volume flow scales with the lip opening. Narrow vowels
+        // build up pressure and otherwise saturate Voice.mix.
+        let gain = 0.015 * area[7] * std.f64.clamp((300.0/notes[k]).sqrt(), 0.72, 1.6)
         let phase = 0.0
+        // Each tract section spans three samples. Dampen the high-frequency
+        // images of the delayed wave before radiation and reflection.
+        let radiation = retake.instruments.Biquad {}
+        radiation.set_lowpass(4100.0, 0.707)
         let dc = retake.instruments.DcBlocker.new(85.0)
         for i in 0..out.frames() {
             let time = i.to_f64() / 48000.0
@@ -51,8 +57,9 @@ pub fn play(t: retake.engine.Trigger) -> retake.engine.Sound {
                 right[a+3] = forward + scatter
                 forward = next
             }
-            left[index+21] = -0.82*lips
-            voice.mix(mut out, i, hz, env, gain*dc.process(lips), 0.0)
+            let pressure = radiation.process(lips)
+            left[index+21] = -0.78*pressure
+            voice.mix(mut out, i, hz, env, gain*dc.process(pressure), 0.0)
         }
     }
     retake.instruments.chimerax.finish_keys(move out, false)

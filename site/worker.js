@@ -12,7 +12,7 @@ export default {
     url.pathname = url.pathname.slice("/retake".length);
     if (url.pathname === "/") url.pathname = "/index.html";
     const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get("range") ?? "");
-    if (!range || !url.pathname.endsWith(".mp4") || request.method !== "GET") {
+    if (!range || !/\.(mp4|mp3|m4a)$/i.test(url.pathname) || request.method !== "GET") {
       return env.ASSETS.fetch(new Request(url, request));
     }
     // Safari plays a video only from a server that answers byte ranges. The files service does not.

@@ -16,6 +16,7 @@ priv const DECAY_GATE_S: f64 = 13.0
 /// fade time, and (for unpitched drum tracks) the list of track sounds mapped across keys.
 @derive(std.Json)
 pub struct PrepMeta {
+    pub model: u64 = 0,
     pub lane: str,
     pub sound: str,
     pub pitched: bool,
@@ -89,6 +90,18 @@ priv fn measure_release(short_s: Sound, gate_s: f64) -> f64 {
     }
     let tail = if last > gate_f { (last - gate_f).to_f64() / 48000.0 } else { 0.03 }
     std.f64.clamp(tail, 0.025, 2.5)
+}
+
+/// A stateful player needs one descriptor, not a bank of isolated strikes.
+/// Only the registered built-in opts in. A song override keeps its own Kit.
+pub fn monitor_meta<K: Kit>(kit: K, lane: retake.song.Lane, sound: str, beat_s: f64) -> PrepMeta {
+    for info in Kit.sounds(kit) {
+        if info.sound == sound && info.model != 0 {
+            return PrepMeta { lane: lane.id.clone(), sound: sound.clone(), model: info.model,
+                pitched: true, one_shot: false, mono: info.mono, release_s: 0.0 }
+        }
+    }
+    probe_sound(kit, lane, sound, beat_s)
 }
 
 /// Probes one sound by rendering a short note, a medium note, and a note an octave lower.
@@ -248,10 +261,11 @@ pub fn prepare_sound<K: Kit>(
     let meta = if retake.song.file_exists(meta_file) {
         retake.song.read_json<PrepMeta>(meta_file)?
     } else {
-        let probed = probe_sound(kit, lane, chosen.clone(), beat_s)
+        let probed = monitor_meta(kit, lane, chosen.clone(), beat_s)
         retake.song.write_json(meta_file, probed)?
         probed
     }
+    if meta.model != 0 { return meta }
     let want: Vec<u64> = if !keys.is_empty() {
         [k for k in keys if k < 128]
     } else if meta.pitched {
@@ -267,4 +281,12 @@ pub fn prepare_sound<K: Kit>(
         }
     }
     meta
+}
+
+/// Factory patch numbers shared by the generated renderer and monitor.
+pub fn concert_patch(sound: str) -> u64 {
+    match sound {
+        "rt_grand_piano" => 25, "rt_trumpet" => 6, "rt_french_horn" => 7,
+        "rt_trombone" => 8, "rt_tuba" => 24, _ => 0,
+    }
 }

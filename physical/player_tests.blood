@@ -1,0 +1,57 @@
+namespace retake.physical
+test "physical player opens the five concert instruments" {
+    provide { Model } {
+        for id in [6i32, 7i32, 8i32, 24i32, 25i32] {
+            let .Some(p) = Model.open(id) else { assert false; continue }
+            let buf = Vec.filled<f32>(24000, 0.0)
+            Model.event(p, 144, if id == 24 { 36 } else { 60 }, 0.8)
+            assert Model.render(p, mut buf.items.slice_mut(0, buf.len())) == 1
+            Model.close(p)
+            let peak: f32 = 0.0
+            for v in buf { peak = std.f32.max(peak,v.abs()) }
+            assert peak > 0.001 && peak < 1.0
+        }
+    }
+}
+
+priv fn strike(start: u64, end: u64, midi: f64, velocity: f64) -> retake.engine.Hit {
+    retake.engine.Hit {
+        model:25, mono:false,
+        event:retake.song.Event {
+            id:"keys/${start}", lane:"keys", sound:"rt_grand_piano",
+            at:"1.1.1", beat:retake.song.Beats { beats:0.0 }, start_frame:start, end_frame:end,
+            pitch:.Some(midi),level:retake.song.Db { db:0.0 },source:"song.json",instrument_source:.None,
+        },
+        trigger:retake.engine.Trigger {
+            sound:"rt_grand_piano",gate:(end-start).to_f64()/48000.0,
+            hz:[retake.song.pitch_hz(midi)],from_hz:0.0,gain:velocity,vowel:"",seed:1,beat:0.5,
+        },
+    }
+}
+
+test "concert lane matches a continuous live stream including repeated key ownership" {
+    provide { Model } {
+        let hits: Vec<retake.engine.Hit> = [strike(0,9600,50.0,0.7), strike(4224,12032,50.0,0.9), strike(6016,14464,57.0,0.6)]
+        let lane = retake.engine.Lane { audio:Vec.filled<f32>(48000,0.0), notes:[] }
+        let .Some(render) = Model.open(25) else { assert false; return }
+        mix_player(render,25,hits,"keys",mut lane)
+        Model.close(render)
+        assert lane.notes.len() == 3
+        let .Some(live) = Model.open(25) else { assert false; return }
+        let buf = Vec.filled<f32>(128,0.0)
+        for block in 0..375u64 {
+            let frame = block*64
+            if frame == 0 { Model.event(live,144,50,0.7) }
+            if frame == 4224 { Model.event(live,144,50,0.9) }
+            if frame == 6016 { Model.event(live,144,57,0.6) }
+            // The first key's stale off must leave the new strike alone.
+            if frame == 12032 { Model.event(live,128,50,0.0) }
+            if frame == 14464 { Model.event(live,128,57,0.0) }
+            let _ = Model.render(live,mut buf.items.slice_mut(0,128))
+            if frame+64 < 24000-144 {
+                for j in 0..128u64 { assert buf[j] == lane.audio[2*frame+j] }
+            }
+        }
+        Model.close(live)
+    }
+}

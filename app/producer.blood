@@ -138,7 +138,7 @@ pub fn produce(o: retake.audio.Output, controls: retake.mixer.Controls, link: Li
     cc_filters: std.sync.Channel<CcFilter>,
     prep_in: std.sync.Channel<PrepUpdate>, prep_retired: std.sync.Channel<RetiredBuf>,
     prep_urgent: std.sync.Channel<u8>,
-) needs { retake.audio.Device, MidiInput, std.tasks.Tasks } {
+) needs { retake.audio.Device, MidiInput, std.tasks.Tasks, retake.physical.Model } {
     let mixer = retake.mixer.Mixer.new(retake.mixer.LaneSet.empty())
     let synth = MonitorSynth.new()
     let cc_filter = CcFilter {}
@@ -193,9 +193,21 @@ pub fn produce(o: retake.audio.Output, controls: retake.mixer.Controls, link: Li
         }
         // Poll UI control commands (e.g. Panic), CC filter updates, and hardware MIDI directly on the audio thread!
         let ch_filter = link.midi_channel.load(std.sync.Ordering.Acquire)
-        while cc_filters.try_recv() is .Ok(cf) { apply_cc_filter(mut synth, mut cc_filter, cf, ch_filter) }
+        while cc_filters.try_recv() is .Ok(cf) {
+            if synth.concert is .Some(p) {
+                for cc in [1u64,2u64,7u64,10u64,11u64,64u64,66u64,67u64,71u64,74u64] {
+                    let pedal = cc == 64 || cc == 66 || cc == 67
+                    if CcFilter.newly_mapped_cc(cc_filter,cf,cc,ch_filter) ||
+                        (pedal && CcFilter.newly_blocks_cc(cc_filter,cf,cc,ch_filter)) {
+                        let value = match cc { 1 => 1.0/1.8, 2 | 7 | 11 | 74 => 1.0, 10 => 0.5, _ => 0.0 }
+                        retake.physical.Model.event(p,176,cc.to_i32(),value)
+                    }
+                }
+            }
+            apply_cc_filter(mut synth, mut cc_filter, cf, ch_filter)
+        }
         while midi_live.try_recv() is .Ok(ev) {
-            if synth.handle(ev) is .Some(missing) { let _ = prep_urgent.try_send(missing) }
+            if synth.dispatch(ev) is .Some(missing) { let _ = prep_urgent.try_send(missing) }
         }
         let armed = link.armed_lane.load(std.sync.Ordering.Acquire)
         let monitor = link.midi_monitor.load(std.sync.Ordering.Acquire)
@@ -205,7 +217,7 @@ pub fn produce(o: retake.audio.Output, controls: retake.mixer.Controls, link: Li
                 let m = unpack_midi(midi_msgs[mi])
                 if ch_filter > 0 && (m.status & 0x0Fu8).to_u64() + 1 != ch_filter { continue }
                 if cc_filter.blocks(m) { continue }
-                if synth.handle(.Msg { msg: m }) is .Some(missing) { let _ = prep_urgent.try_send(missing) }
+                if synth.dispatch(.Msg { msg: m }) is .Some(missing) { let _ = prep_urgent.try_send(missing) }
             }
         }
 
@@ -218,7 +230,7 @@ pub fn produce(o: retake.audio.Output, controls: retake.mixer.Controls, link: Li
         link.output_delay_ns.store(st.output_delay_ns, std.sync.Ordering.Relaxed)
 
         // Render live prepared/fallback notes and inject them into the armed lane before its effects.
-        let live_lane: Option<u64> = if armed != NO_ARMED && synth.render_live(mut live_buf.items.slice_mut(0, BLOCK * 2)) {
+        let live_lane: Option<u64> = if armed != NO_ARMED && synth.play_block(mut live_buf.items.slice_mut(0, BLOCK * 2)) {
             .Some(armed)
         } else {
             .None
@@ -232,5 +244,6 @@ pub fn produce(o: retake.audio.Output, controls: retake.mixer.Controls, link: Li
         synth.mix_click(mut block.items.slice_mut(0, BLOCK * 2), click_on, pos, tempo, bpb)
         let _ = o.write(block.view_of())
     }
+    if synth.concert is .Some(player) { retake.physical.Model.close(player) }
     let _ = synth.drain_retired(prep_retired, 256u64)
 }

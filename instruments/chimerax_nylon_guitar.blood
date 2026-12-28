@@ -1,9 +1,0 @@
-namespace retake.instruments.nylon_guitar
-
-/// CHIMERAX Nylon Acoustic Guitar (factory 00).
-pub fn play(t: retake.engine.Trigger) -> retake.engine.Sound {
-    retake.instruments.chimerax.plucked(t, retake.instruments.chimerax.Pluck {
-        position: 0.24, detune: 1.4, coupling: 0.13, loss: 0.45,
-        decay: 4.2, body: 103.0, brilliance: 0.29, snap: 0.58,
-    })
-}

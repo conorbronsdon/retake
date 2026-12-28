@@ -134,7 +134,12 @@ pub fn kick(t: retake.engine.Trigger, p: VoicePatch) -> retake.engine.Sound {
 
     let base_f0 = if t.hz.is_empty() { 50.0 } else { t.hz[0] }
     let f0 = std.f64.clamp(base_f0 * std.f64.exp2(p.tune / 12.0), 28.0, 118.0)
-    let tension_k = std.f64.lerp(1.2, 9.5, p.pitch_env * p.pitch_env * 0.45 + p.pitch_env * 0.55)
+    // Normalize the squared modal displacement by the integrated beater impulse.
+    // The local tension relaxes much faster than the drumhead rings.
+    let impulse = 9.0 * (0.9 + 0.8 * p.tone) * 0.95
+    let tension_k = 9.0 * p.pitch_env / (1.75 * impulse * impulse)
+    let relax = (-1.0 / (0.016 * retake.instruments.RATE)).exp()
+    let tension = tension_k
     let strike_r = std.f64.clamp(std.f64.lerp(0.10, 0.30, p.tone), 0.05, 0.48)
 
     // 8 circular Bessel modes
@@ -194,8 +199,9 @@ pub fn kick(t: retake.engine.Trigger, p: VoicePatch) -> retake.engine.Sound {
         // Nonlinear tension stretch f = f0 * sqrt(1 + k * E) updated every 4 samples
         let inst_e = modes[0].energy() + 0.45 * modes[1].energy() + 0.30 * modes[2].energy()
         energy_smooth = retake.instruments.flush_denormal(energy_smooth * e_coeff + (1.0 - e_coeff) * inst_e)
-        let stretch = std.f64.min(3.8, (1.0 + tension_k * std.f64.min(energy_smooth, 5.0)).sqrt())
-        if i % 4 == 0 && tension_k > 0.01 {
+        let stretch = (1.0 + tension * energy_smooth).sqrt()
+        tension *= relax
+        if i % 4 == 0 && tension_k > 0.0 {
             for k in 0..8u64 {
                 let ms = if k == 0 { stretch } else { 1.0 + (stretch - 1.0) / (1.0 + 0.12 * k.to_f64()) }
                 modes[k].set_freq(base_freqs[k] * ms)
@@ -219,7 +225,7 @@ pub fn kick(t: retake.engine.Trigger, p: VoicePatch) -> retake.engine.Sound {
         click_env = retake.instruments.flush_denormal(click_env * click_dec)
 
         let mono_low = sub_lp.process(modes[0].im * 0.88 + res0.im * (0.26 + 0.36 * p.body))
-        let mixed = (mono_low * (0.68 + 0.30 * p.body) + mem_sum * 0.34 + r_out * 0.16 + cav_out * 0.32 + sh_out * 0.24 + click_sig * 0.55) * 0.24
+        let mixed = (mono_low * (0.68 + 0.30 * p.body) + mem_sum * 0.34 + r_out * 0.16 + cav_out * 0.32 + sh_out * 0.24 + click_sig * 1.8) * 0.105
 
         let raw = mixed * p.level * t.gain
         let yl = retake.instruments.soft_knee_limit(raw * pg.0, 0.44, 0.58)

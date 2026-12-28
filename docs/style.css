@@ -245,3 +245,7 @@ footer { display: flex; flex-wrap: wrap; justify-content: space-between; align-i
   @keyframes rise { from { opacity: 0; transform: translateY(28px); } }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } *, *::before { animation: none !important; transition: none !important; } }
+
+.room-link { display:inline-block; margin-top:.8rem; color:var(--orange); font-weight:600 }
+@media (max-width:680px) { nav a[href="#hear"], nav a[href="#code"] { display:none } }
+@media (max-width:380px) { .bar nav a[href*="github.com"] { display:none } }

@@ -1,0 +1,46 @@
+namespace retake.app
+
+test "concert monitor routes real MIDI, sustain, panic and retirement without key slots" {
+    provide { retake.physical.Model } {
+        let retired = std.sync.Channel<RetiredBuf>.new(8)
+        let m = MonitorSynth.new()
+        let .Some(player) = retake.physical.Model.open(25) else { assert false; return }
+        m.apply_prep(.Concert { player },retired)
+        let buf = Vec.filled<f32>(128,0.0)
+        assert !m.play_block(mut buf.items.slice_mut(0,128))
+        let _ = m.dispatch(.Msg { msg:MidiMsg { status:176u8,d1:64u8,d2:127u8 } })
+        assert m.dispatch(.Msg { msg:midi_note_on(52u8,100u8) }) is .None
+        let peak: f32 = 0.0
+        for i in 0..600u64 {
+            if i == 30 { let _ = m.dispatch(.Msg { msg:midi_note_off(52u8) }) }
+            assert m.play_block(mut buf.items.slice_mut(0,128))
+            if i > 500 { for v in buf { peak = std.f32.max(peak,v.abs()) } }
+        }
+        assert peak > 0.001
+        let _ = m.dispatch(.Panic)
+        assert !m.play_block(mut buf.items.slice_mut(0,128))
+        for v in buf { assert v == 0.0 }
+        m.apply_prep(.Reset { meta: retake.engine.PrepMeta {
+            lane:"synth",sound:"rt_epiano",pitched:true,one_shot:false,release_s:0.1,
+        } }, retired)
+        assert m.concert is .None
+        let .Ok(old) = retired.try_recv() else { assert false; return }
+        let .Some(previous) = old.player else { assert false; return }
+        retake.physical.Model.close(previous)
+        std.sync.Channel.close_drain(move retired) { move item => let _ = item }
+    }
+}
+
+test "concert recording keeps a key release separate from pedal lift" {
+    let s = new_state("temp")
+    s.recording = .Some(RecSession {
+        lane:0, lane_id:"keys", start:0.0, end:0.0, physical_pedal:true,
+    })
+    on_midi_event_at(mut s,midi_note_on(60u8,100u8),0.0,false)
+    on_midi_event_at(mut s,MidiMsg { status:176u8,d1:64u8,d2:127u8 },0.1,false)
+    on_midi_event_at(mut s,midi_note_off(60u8),0.25,false)
+    on_midi_event_at(mut s,MidiMsg { status:176u8,d1:64u8,d2:0u8 },0.75,false)
+    let .Some(rec) = s.recording else { assert false; return }
+    assert rec.done.len() == 1 && rec.done[0].end_s == 0.25
+    assert rec.controllers.len() == 1 && rec.controllers[0].times[1] == 0.75
+}

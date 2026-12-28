@@ -4,7 +4,7 @@ namespace retake.instruments.cremona
 // Blood adaptation of Cremona's solo player (georgi/violin 4d498b1).
 // One player per trigger, including sympathetic open strings and shared bow hair.
 @derive(Copy)
-pub enum Model { Violin, Cello, Ponticello, DoubleBass }
+pub enum Model { Violin, Cello, DoubleBass }
 
 const STEP: f64 = 16.0/RATE
 
@@ -61,16 +61,15 @@ fn Arm.move_bow(mut arm: Arm, time: f64, held: bool, model: Model) {
 }
 
 fn Course.control(mut s: Course, arm: Arm, model: Model, time: f64, bend: f64, pair: bool) {
-    let pont = model is .Ponticello
     let i = s.index.to_f64()
     let bite = (-time/std.f64.clamp(15.0/s.target, 0.014, 0.06)).exp()
     // Reduce initial pressure and rosin on the long bass strings. Their
     // first few periods span most of the bow attack.
     let low = if model is .DoubleBass { std.f64.clamp((110.0-s.target)/55.0,0.0,1.0) } else { 0.0 }
-    let cents = 3.0*low + arm.wave*(if pont { 8.0 } else if model is .DoubleBass { 14.0 } else { 20.0 }) + 4.0*bite
+    let cents = 3.0*low + arm.wave*(if model is .DoubleBass { 14.0 } else { 20.0 }) + 4.0*bite
     s.hz = std.f64.clamp(s.target*std.f64.exp2(cents/1200.0+bend/6.0), 16.0, 12550.0)
     let high = std.f64.clamp((s.hz-700.0)/500.0, 0.0, 1.0)
-    let place: f64 = if pont { 0.049 } else if model is .DoubleBass { 0.076 } else { 0.11 }
+    let place: f64 = if model is .DoubleBass { 0.076 } else { 0.11 }
     let catch_up = (-std.f64.max(0.0, time-0.06)/0.05).exp()
     let beta = (place*(1.0+(0.07-0.063*low)*std.f64.clamp(arm.lean,-1.5,1.5)) + (std.f64.min(0.07+0.006*low,place)-place)*catch_up)*(1.0-(0.45-0.34*low)*s.near)
     s.beta += STEP/(if arm.weight < 0.3 { 0.003 } else if s.near > 0.1 { 0.01 } else { 0.025 })*(beta-s.beta)
@@ -149,7 +148,7 @@ fn player(mut out: retake.engine.Sound, t: retake.engine.Trigger, model: Model,
     let direct = if bass { 0.14*std.f64.clamp((notes[order[start]]-580.0)/450.0,0.0,1.0) }
         else if cello { 0.14*std.f64.clamp((notes[order[start]]-950.0)/700.0,0.0,1.0) } else { 0.0 }
     let ramp = std.f64.max(5.0,notes[order[start]]/6.0)
-    let corner = if model is .Ponticello { 1.54 } else { std.f64.pow(10.0,-dark[first]/20.0) }
+    let corner = std.f64.pow(10.0,-dark[first]/20.0)
     for i in 0..out.frames() {
         let time = i.to_f64()/RATE
         if i%16 == 0 {

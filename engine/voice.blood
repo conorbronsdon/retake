@@ -246,6 +246,8 @@ fn Sound.record(mut s: Sound, name: str, unit: str, chord_note: Option<u64>, i: 
 
 /// Which instrument makes a sound, and where its code is.
 pub struct SoundInfo {
+    /// Nonzero for built-ins whose live and lane players share a physical model.
+    pub model: u64 = 0,
     pub sound: str,
     /// Path inside the song folder, such as "instruments/kick.blood".
     pub file: str,

@@ -1,0 +1,11 @@
+namespace retake.physical
+
+@repr(transparent)
+pub struct Player { priv raw: u64 }
+
+pub shareable extern service Model {
+    fn open(patch: i32) -> Option<Player> = "rt_model_open";
+    fn close(p: Player) = "rt_model_close";
+    fn event(p: Player, status: i32, key: i32, value: f64) = "rt_model_event";
+    fn render(p: Player, mut samples: [f32]) -> i32 = "rt_model_render";
+}

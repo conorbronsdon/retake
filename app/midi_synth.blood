@@ -23,6 +23,8 @@ pub enum LiveMidi {
 
 /// Incremental updates from the background note preparer to the audio thread.
 pub enum PrepUpdate {
+    /// Allocated by the preparation worker and transferred to the producer.
+    Concert { player: retake.physical.Player }
     /// Start a new sound (or updated instrument). Old keys are retired once voices finish.
     Reset { meta: retake.engine.PrepMeta }
     /// One prepared key (interleaved stereo f32 at 48 kHz) ready for immediate playback.
@@ -30,7 +32,10 @@ pub enum PrepUpdate {
 }
 
 /// Retired audio buffers sent back off the audio thread to be freed safely.
-pub struct RetiredBuf { pub samples: Vec<f32> }
+pub struct RetiredBuf {
+    pub samples: Vec<f32>
+    pub player: Option<retake.physical.Player> = .None
+}
 
 @derive(Copy)
 priv struct MonVoice {
@@ -76,6 +81,7 @@ pub fn PreparedBank.has_key(b: PreparedBank, midi: u8) -> bool {
 }
 
 pub struct MonitorSynth {
+    pub concert: Option<retake.physical.Player> = .None
     voices: [MonVoice; 8] = [MonVoice {}; 8]
     bank: PreparedBank
     pending_reset: Option<retake.engine.PrepMeta> = .None
@@ -294,7 +300,13 @@ priv fn MonitorSynth.clear_pending_keys(mut m: MonitorSynth, retired: std.sync.C
 /// 128-slot storage (zero RT allocations) and queues old buffers for bounded off-thread retirement.
 pub fn MonitorSynth.apply_prep(mut m: MonitorSynth, move upd: PrepUpdate, retired: std.sync.Channel<RetiredBuf>) {
     match move upd {
+        .Concert { player } => {
+            m.panic()
+            m.retire_concert(retired)
+            m.concert = .Some(player)
+        },
         .Reset { meta } => {
+            m.retire_concert(retired)
             m.clear_pending_keys(retired)
             if !m.any_prep_voice() {
                 m.install_reset(move meta, retired)
@@ -754,4 +766,32 @@ pub fn MonitorSynth.mix_into(mut m: MonitorSynth, mut buf: [f32], click_on: bool
         for i in 0..buf.len() { buf[i] = std.f32.clamp(buf[i] + tmp[i], -0.98, 0.98) }
     }
     m.mix_click(mut buf, click_on, pos_frame, tempo, bpb)
+}
+
+/// The producer uses an unbounded retirement channel drained by the worker.
+priv fn MonitorSynth.retire_concert(mut m: MonitorSynth, retired: std.sync.Channel<RetiredBuf>) {
+    if m.concert.take() is .Some(player) {
+        let _ = retired.try_send(RetiredBuf { samples:[], player:.Some(player) })
+    }
+}
+
+/// Keep MIDI routing identical for hardware and events from the UI.
+pub fn MonitorSynth.dispatch(mut m: MonitorSynth, ev: LiveMidi) -> Option<u8> needs { retake.physical.Model } {
+    if m.concert is .Some(p) {
+        match ev {
+            .Panic => retake.physical.Model.event(p,176,120,0.0),
+            .Msg { msg } => {
+                let v = if msg.is_pitch_bend() { pitch_bend_norm(msg) }
+                    else if msg.is_aftertouch() { norm7(msg.d1) } else { norm7(msg.d2) }
+                retake.physical.Model.event(p,msg.kind().to_i32(),msg.d1.to_i32(),v)
+            },
+        }
+        return .None
+    }
+    m.handle(ev)
+}
+
+pub fn MonitorSynth.play_block(mut m: MonitorSynth, mut out: [f32]) -> bool needs { retake.physical.Model } {
+    if m.concert is .Some(p) { return retake.physical.Model.render(p,mut out) != 0 }
+    m.render_live(mut out)
 }
