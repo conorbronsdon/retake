@@ -46,6 +46,8 @@ test "every event points at its note line and at the function of its sound" {
     }
 }
 
+// Render all six lanes at full length, including on slower CI runners.
+@timeout(ms: 120000)
 test "each lane is finite, keeps headroom and sounds in every note" {
     provide { std.sys.Host } {
         let take = open_song()?

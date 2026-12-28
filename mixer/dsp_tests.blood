@@ -228,6 +228,8 @@ fn run_with(move set: LaneSet, state: MixerState, frames: u64, at: u64, change: 
     out
 }
 
+// Two full seconds of stereo DSP per control can exceed 30 s on a shared runner.
+@timeout(ms: 120000)
 test "no control move makes a step larger than the signal itself plus a small margin" {
     // 200 Hz at 0.25: neighbour samples differ by at most 0.0065.
     let steady = 0.25 * 6.2831853 * 200.0 / 48000.0

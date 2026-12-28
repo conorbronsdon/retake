@@ -14,6 +14,8 @@ import sys, tempfile, time, traceback
 import hand_scenarios
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# The CLI builds songs from these source packages in each isolated installation.
+RENDER_PACKAGES = ["song", "engine", "instruments"]
 
 
 def sh(args, **kw):
@@ -39,13 +41,14 @@ def check(cond, what):
 def make_template(base):
     """A copy of the tool with freshly built `retake` and `appsim`."""
     t = os.path.join(base, "template")
-    for part in ["song", "engine", "mixer", "checks", "cli", "songs", "tests/appsim"]:
+    packages = [*RENDER_PACKAGES, "mixer", "checks", "cli", "tests/appsim"]
+    for part in [*packages, "songs/how-low-60s"]:
         shutil.copytree(os.path.join(ROOT, part), os.path.join(t, part),
                         ignore=shutil.ignore_patterns("cache", ".retake", ".blood"))
     shutil.copytree(os.path.join(ROOT, "tests/how-low"), os.path.join(t, "songs/how-low"),
                     ignore=shutil.ignore_patterns("cache", ".retake"))
-    write(os.path.join(t, "workspace.blood"), 'Workspace { members: ["song", "mixer", "engine", '
-          '"checks", "cli", "songs/how-low", "tests/appsim"], toolchain: "0.0.25" }\n')
+    members = json.dumps([*packages, "songs/how-low"])
+    write(os.path.join(t, "workspace.blood"), f'Workspace {{ members: {members}, toolchain: "0.0.25" }}\n')
     build_env = dict(os.environ)
     if not build_env.get("BLOOD_CPU", "").strip():
         build_env["BLOOD_CPU"] = "native"
@@ -105,7 +108,7 @@ def pristine(song):
 class Copy:
     def __init__(self, base, template, name):
         self.root = os.path.join(base, name)
-        for part in ["song", "engine", "songs", "build/retake", "build/appsim"]:
+        for part in [*RENDER_PACKAGES, "songs", "build/retake", "build/appsim"]:
             src, dst = os.path.join(template, part), os.path.join(self.root, part)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             if os.path.isdir(src):
