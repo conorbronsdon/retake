@@ -333,7 +333,10 @@ fn read_params(mut m: Mixer, c: Controls, frames_a: u64, frames_b: u64) {
         m.seen_seek = serial
         m.pending_seek = .Some(c.seek_frame.load(std.sync.Ordering.Relaxed))
     }
-    let playing = c.is_playing()
+    // Play can reach the audio thread one block before the first lane set.
+    // Keep the request pending until there are frames to fade in, or the
+    // end-of-song check will pause playback on that empty block.
+    let playing = c.is_playing() && slot_frames(frames_a, frames_b, c.slot.load(std.sync.Ordering.Acquire)) > 0
     // Play after the end of the song starts again at the top.
     if playing && m.play.target == 0.0 && m.play.cur == 0.0 && m.pos >= slot_frames(frames_a, frames_b, m.slot) { m.pos = 0 }
     m.play.aim(if playing { 1.0 } else { 0.0 }, PLAY_FADE)

@@ -350,6 +350,32 @@ test "the live meter reads the 997 Hz reference within 0.1 LU" {
     assert (meter.integrated - -23.0).abs() < 0.1
 }
 
+test "play during first load survives an empty audio block and can still be cancelled" {
+    for cancel in [false, true] {
+        let c = Controls.new()
+        c.apply(default_state(lane_ids().view_of()), lane_ids().view_of())
+        let m = Mixer.new(LaneSet.empty())
+        let out: Vec<f32> = Vec.filled(4096, 0.0f32)
+        // Same order as an audio callback waking between the Play click and
+        // the producer receiving the first set from the file task.
+        process(mut m, c, mut out.items.slice_mut(0, 128))
+        c.play()
+        process(mut m, c, mut out.items.slice_mut(0, 128))
+        assert c.position() == 0
+        if cancel { c.pause() }
+        let _ = m.put_set(0, one_lane(sine(4800, 200.0, 0.25)))
+        process(mut m, c, mut out.items.slice_mut(0, out.len()))
+        if cancel {
+            assert !c.is_playing() && c.position() == 0
+            for sample in out { assert sample == 0.0 }
+        } else {
+            assert c.position() == 2048
+            assert c.is_playing()
+            for ch in [0u64, 1u64] { assert peak(out.view_of(), ch, 512, 2048) > 0.01 }
+        }
+    }
+}
+
 test "play after the end starts at the top; a loop holds even right after a seek" {
     let c = Controls.new()
     c.apply(default_state(lane_ids().view_of()), lane_ids().view_of())
