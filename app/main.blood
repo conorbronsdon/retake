@@ -768,6 +768,16 @@ priv fn show_song(o: Options) -> u8 needs { ui.WindowHost, Background, Gestures,
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, retake.audio.Device } {
         let args = std.os.args()
+        // Exercise the real desktop process and its reply without loading a song.
+        if args.len() == 1 && args[0] == "--probe-picker" && std.os.target() is .Linux {
+            provide { Menus } {
+                match choose_export_folder() {
+                    .Cancel => { say("cancelled"); return 0u8 },
+                    .Folder { path } => { say(path); return 0u8 },
+                    .Error { message } => { say(message); return 1u8 },
+                }
+            }
+        }
         match parse_options(args) {
             .None => {
                 say("usage: retake-app SONG_DIR")

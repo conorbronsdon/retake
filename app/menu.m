@@ -73,24 +73,31 @@ uint64_t retake_menu_install(void) {
     }
 }
 
+static int32_t export_folder_path(NSURL *url, uint8_t *out, uint64_t cap) {
+    if (!url.isFileURL) return -1;
+    NSData *path = [url.path dataUsingEncoding:NSUTF8StringEncoding];
+    if (!path.length || path.length > cap) return -1;
+    [path getBytes:out length:path.length];
+    return (int32_t)path.length;
+}
+
 // Run on the window thread. Only the folder choice is modal, never the WAV render.
+static int32_t run_export_panel(NSOpenPanel *panel, uint8_t *out, uint64_t cap) {
+    panel.title = @"Export Song";
+    panel.message = @"Choose a folder for the exported WAV file.";
+    panel.prompt = @"Export";
+    panel.canChooseFiles = NO;
+    panel.canChooseDirectories = YES;
+    panel.canCreateDirectories = YES;
+    panel.allowsMultipleSelection = NO;
+    NSModalResponse result = [panel runModal];
+    if (result == NSModalResponseCancel) return 0;
+    return result == NSModalResponseOK ? export_folder_path(panel.URL, out, cap) : -1;
+}
+
 int32_t retake_menu_export_folder(uint8_t *out, uint64_t cap) {
     @autoreleasepool {
-        NSOpenPanel *panel = [NSOpenPanel openPanel];
-        panel.title = @"Export Song";
-        panel.message = @"Choose a folder for the exported WAV file.";
-        panel.prompt = @"Export";
-        panel.canChooseFiles = NO;
-        panel.canChooseDirectories = YES;
-        panel.canCreateDirectories = YES;
-        panel.allowsMultipleSelection = NO;
-        NSModalResponse result = [panel runModal];
-        if (result == NSModalResponseCancel) return 0;
-        if (result != NSModalResponseOK || !panel.URL.isFileURL) return -1;
-        NSData *path = [panel.URL.path dataUsingEncoding:NSUTF8StringEncoding];
-        if (!path.length || path.length > cap) return -1;
-        [path getBytes:out length:path.length];
-        return (int32_t)path.length;
+        return run_export_panel([NSOpenPanel openPanel], out, cap);
     }
 }
 

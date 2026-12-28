@@ -127,6 +127,10 @@ def play(out, song, env):
 def interact(out, song, env):
     """Drive the running window while the normal audio and file workers are active."""
     home = Path(env["RETAKE_HOME"])
+    # Simulate a launch after unplugging a previously selected interface.
+    (home / "settings.json").write_text(json.dumps({
+        "audio_device": "Unplugged audio interface", "midi_device": "Unplugged controller"
+    }), encoding="utf-8")
     folder = home / "Mélodie mixes"
     folder.mkdir()
     (folder / "not-a-directory").write_bytes(b"keep")
@@ -138,6 +142,8 @@ def interact(out, song, env):
     Path(out, "interactions.log").write_text(text, encoding="utf-8")
     check(code == 0 and "UI completed: Exported " in text, "the running window completed the interaction script")
     settings = json.loads((home / "settings.json").read_bytes())
+    check(not settings.get("audio_device") and not settings.get("midi_device"),
+          "disconnected devices replaced by system output and all MIDI inputs")
     check(settings.get("buffer_frames") == 256 and settings.get("midi_channel") == 1,
           "the Audio and MIDI choices persisted")
     mark = json.loads(Path(song, "marks", "001.json").read_bytes())

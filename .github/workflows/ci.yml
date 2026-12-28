@@ -30,6 +30,7 @@ jobs:
           - { name: Linux arm64, os: ubuntu-24.04-arm }
           - { name: Windows x86-64, os: windows-2025 }
     env:
+      PYTHONUTF8: "1"
       RETAKE_BACKGROUND: "1"
       BLOOD_TOOLCHAIN_AUTO: "1"
     steps:
@@ -47,7 +48,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -yqq --no-install-recommends $(sh docs/install.sh --linux-packages) mesa-vulkan-drivers xvfb
+          sudo apt-get install -yqq --no-install-recommends $(sh docs/install.sh --linux-packages) mesa-vulkan-drivers xvfb xdotool zenity dbus-daemon
           sudo sh docs/install.sh --gpu-library
 
       # The same installer that people use, on the checkout.
@@ -65,22 +66,28 @@ jobs:
           "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
 
       - name: Check
+        id: check
         run: blood check
 
-      - name: Unit tests
-        run: blood test
-
-      - name: End-to-end tests
-        env:
-          PYTHONUTF8: '1'
-        run: python3 tests/e2e.py
+      # Run independent suites even when another one found a regression.
+      - name: Native MIDI input and export dialog
+        run: python3 tests/native.py
 
       - name: Window, transport, callback audio, marks and WAV export
-        env:
-          PYTHONUTF8: '1'
+        if: ${{ !cancelled() && steps.check.outcome == 'success' }}
         run: |
           if [ "$RUNNER_OS" = Linux ]; then run="xvfb-run -a"; fi
           ${run:-} python3 tests/smoke.py smoke
+
+      - name: Unit tests
+        if: ${{ !cancelled() && steps.check.outcome == 'success' }}
+        run: |
+          python3 tests/test_audio_checks.py
+          blood test
+
+      - name: End-to-end tests
+        if: ${{ !cancelled() && steps.check.outcome == 'success' }}
+        run: python3 tests/e2e.py
 
       - uses: actions/upload-artifact@v4
         if: always()

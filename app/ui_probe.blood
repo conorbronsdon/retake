@@ -46,45 +46,56 @@ fn WindowProbe.step(mut p: WindowProbe, mut w: ui.Scene<Msg>, mut s: State, reco
         w.input_with(mut s, ui.Input.Key { key: ch(','), mods: ui.Mods { ctrl: true } }, draw, on)
         if !s.settings_open { return .Failed { why: "settings shortcut" } }
     } else if p.stage == 1 {
-        let id = sheet.child("audio").child("buf_row").child("sizes").child("b256")
-        if !press_control(mut w, mut s, id) || s.settings.buffer_frames != 256 { return .Failed { why: "buffer size" } }
+        let id = sheet.child("audio").child("list").child("def")
+        if s.settings.audio_device.is_empty() || !press_control(mut w, mut s, id) || !s.settings.audio_device.is_empty() {
+            return .Failed { why: "restore system audio output" }
+        }
     } else if p.stage == 2 {
         if reconfigured == 0 { return .Wait }
+        let id = sheet.child("midi").child("list").child("all")
+        if s.settings.midi_device.is_empty() || !press_control(mut w, mut s, id) || !s.settings.midi_device.is_empty() {
+            return .Failed { why: "restore all MIDI inputs" }
+        }
+    } else if p.stage == 3 {
+        let id = sheet.child("audio").child("buf_row").child("sizes").child("b256")
+        if !press_control(mut w, mut s, id) || s.settings.buffer_frames != 256 { return .Failed { why: "buffer size" } }
+    } else if p.stage == 4 {
+        if reconfigured < 2 { return .Wait }
         let id = sheet.child("midi").child("ch_row").child("pick").child("next")
         if !press_control(mut w, mut s, id) || s.settings.midi_channel != 1 { return .Failed { why: "MIDI channel" } }
-    } else if p.stage == 3 {
+    } else if p.stage == 5 {
         w.input_with(mut s, ui.Input.Key { key: .Escape }, draw, on)
         if s.settings_open { return .Failed { why: "dismiss settings" } }
-    } else if p.stage == 4 {
+    } else if p.stage == 6 {
         if !press_control(mut w, mut s, bar.child("play").child("hit")) || !s.playing { return .Failed { why: "play click" } }
-    } else if p.stage == 5 {
+    } else if p.stage == 7 {
         if !s.playing || s.pos < 0.45 { return .Wait }
         w.input_with(mut s, ui.Input.Key { key: .Space }, draw, on)
         if s.playing { return .Failed { why: "pause shortcut" } }
-    } else if p.stage == 6 {
+    } else if p.stage == 8 {
         if s.playing { return .Failed { why: "pause did not reach mixer" } }
         p.before = s.pos
         w.input_with(mut s, ui.Input.Key { key: .Right }, draw, on)
-    } else if p.stage == 7 {
+    } else if p.stage == 9 {
         if s.pos <= p.before + 0.1 { return .Wait }
         p.before = shown_span(s).dur
         if !press_control(mut w, mut s, bar.child("zoom").child("in")) { return .Failed { why: "zoom click" } }
-    } else if p.stage == 8 {
+    } else if p.stage == 10 {
         if shown_span(s).dur >= p.before { return .Failed { why: "timeline zoom" } }
         if !press_control(mut w, mut s, bar.child("mark")) || s.field.is_none() { return .Failed { why: "mark click" } }
-    } else if p.stage == 9 {
+    } else if p.stage == 11 {
         w.input_with(mut s, ui.Input.Commit { text: "Bring the bass forward" }, draw, on)
         if s.field is .Some(f) && f.words == "Bring the bass forward" {
             w.input_with(mut s, ui.Input.Key { key: .Enter }, draw, on)
         } else { return .Failed { why: "mark text focus" } }
         if s.field.is_some() { return .Failed { why: "submit mark" } }
-    } else if p.stage == 10 {
+    } else if p.stage == 12 {
         if s.marks.is_empty() || s.marks[0].state != .Working { return .Wait }
         if !press_export(mut w, mut s) { return .Failed { why: "export command" } }
-    } else if p.stage == 11 {
+    } else if p.stage == 13 {
         if p.choices != 1 || s.notice == "Exporting" { return .Failed { why: "cancel export" } }
         if !press_export(mut w, mut s) { return .Failed { why: "retry export" } }
-    } else if p.stage == 12 {
+    } else if p.stage == 14 {
         if !s.notice.starts_with("Export failed") { return .Wait }
         if !press_export(mut w, mut s) { return .Failed { why: "export after failure" } }
     } else {
