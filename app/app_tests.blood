@@ -570,9 +570,26 @@ test "zoom keeps the pointer in place, fits, and turns the page during playback"
     s.select = .Some(Select { start: 1.0, end: 2.0, lane: .None })
     update(mut s, Msg.ZoomFit)
     assert s.span.t0 < 1.0 && s.span.dur < 1.2
-    // A narrow window shows one section only until the person zooms.
+    // Resizing leaves a deliberate selection zoom alone.
     s.win_w = 900.0
     assert shown_span(s).dur < 1.2
+    update(mut s, Msg.WholeSong)
+    assert shown_span(s).dur == 4.0 && s.select.is_some()
+}
+
+test "the whole song stays in view on a narrow window and across longer takes" {
+    let s = loaded()
+    s.win_w = 860.0
+    let .Some(t) = s.cur.clone() else { assert false; return }
+    let next = t.clone()
+    next.frames = 121 * 48000
+    next.take = 2
+    next.sections = [SectionView { name: "First", start: 0.0, end: 50.0 }, SectionView { name: "Last", start: 50.0, end: 121.0 }]
+    apply_event(mut s, .Takes { cur: .Some(next), offer: .None, viewing: 0 })
+    assert shown_span(s).dur == 121.0 && shown_span(s).t0 == 0.0
+    s.span = Span { t0: 90.0, dur: 2.0 }
+    apply_event(mut s, .Takes { cur: .Some(t.clone()), offer: .None, viewing: 0 })
+    assert shown_span(s).t0 == 2.0 && shown_span(s).dur == 2.0
 }
 
 test "the grid gets finer with the zoom; clip names lose the lane and stay readable" {
@@ -1829,4 +1846,23 @@ test "load_into and sync_takes evict measurement slot on trim_of != 0 and measur
         drop_dir(dir)
         assert got1 && !unexpected_after_clear && got2
     }
+}
+
+test "reopening returns from an older take without losing a mark draft or playback position" {
+    let s = loaded()
+    let .Some(old) = s.cur.clone() else { assert false; return }
+    old.take = 7
+    s.offer = .Some(old)
+    s.viewing = 7
+    s.b_on = true
+    s.take_menu = true
+    s.pos = 1.5
+    s.playing = true
+    s.span = Span { t0: 1.0, dur: 0.9 }
+    let sel = Select { start: 1.0, end: 2.0, lane: .None }
+    s.field = .Some(Field { mark: .Id { id: 2 }, words: "Keep the intro", sel })
+    apply_event(mut s, .Reopened)
+    assert !s.b_on && s.viewing == 0 && !s.take_menu && heard(s) == .Some(1)
+    assert s.playing && s.pos == 1.5 && s.span.dur == 4.0
+    assert s.field is .Some(field) && field.words == "Keep the intro"
 }

@@ -48,6 +48,7 @@ pub struct RuleView { pub sentence: str, pub on: bool }
 
 pub enum IoEvent {
     Pong
+    Reopened
     Mix { mix: retake.mixer.MixerState }
     /// The takes now in the audio slots. `offer` is the one to compare with: the take from
     /// before the last change, or an older take that the person opened.
@@ -1125,7 +1126,7 @@ pub fn system_dark() -> bool needs { std.sys.Process } {
 
 /// Runs until `Quit`. Files are polled about four times a second.
 pub fn io_task(dir: str, cmds: std.sync.Channel<IoCmd>, events: std.sync.Channel<IoEvent>,
-    sets: std.sync.Channel<SetMsg>, retired: std.sync.Channel<retake.mixer.LaneSet>, follow_theme: bool,
+    sets: std.sync.Channel<SetMsg>, retired: std.sync.Channel<retake.mixer.LaneSet>, follow_theme: bool, reopen: str = "",
 ) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     try { let _ = retake.song.ensure_first_take(dir)? } catch { e => notice(events, e.message()) }
     let mix = read_mix(dir, lane_ids_of(dir), events)
@@ -1228,7 +1229,16 @@ pub fn io_task(dir: str, cmds: std.sync.Channel<IoCmd>, events: std.sync.Channel
                 let _ = events.try_send(IoEvent.HandDone { upto: result.upto, error: result.error.clone() })
             }
             if ticks % 25 == 0 {
+                // Consume before reading current. Another open during the read
+                // leaves a fresh request for the next poll.
+                let requested = !reopen.is_empty() && retake.song.file_exists(reopen) &&
+                    (try { std.sys.Fs.remove(reopen)?; true } catch { _ => false })
+                if requested {
+                    io.viewing = 0
+                    io.takes_sig = ""
+                }
                 io.poll(sets, events, measure_jobs, measure_rev)
+                if requested { let _ = events.try_send(IoEvent.Reopened) }
                 // Each new take may bring new instruments.
                 if io.cur_slot is .Some(c) && io.slots[c].take != built_for {
                     built_for = io.slots[c].take

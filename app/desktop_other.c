@@ -59,3 +59,19 @@ uint64_t retake_gesture_less_motion(void) {
     return 0;
 #endif
 }
+
+#ifdef _WIN32
+static BOOL CALLBACK to_front(HWND w, LPARAM unused) {
+    (void)unused;
+    if (!IsWindowVisible(w) || GetWindow(w, GW_OWNER)) return TRUE;
+    if (IsIconic(w)) ShowWindow(w, SW_RESTORE);
+    if (!SetForegroundWindow(w)) FlashWindow(w, TRUE);
+    return FALSE;
+}
+#endif
+
+void retake_bg_order_front(void) {
+#ifdef _WIN32
+    EnumThreadWindows(GetCurrentThreadId(), to_front, 0);
+#endif
+}

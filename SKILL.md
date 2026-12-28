@@ -36,6 +36,12 @@ irm https://nodetool-ai.github.io/retake/install.ps1 | iex        # Windows, in 
 
 If the installer names missing packages, show its command to the user. Do not run `sudo` without their yes.
 
+## New songs and reopening
+
+Run `build/retake new "Night Train"` for a separate song. Edit the new folder’s `song.json` and `instruments/band.blood`. Retake generates the package, entry point and workspace on build. The window owns the mix. Creation leaves trust unchanged.
+
+A new song stays separate from a mark on the old one. Use `--song SONG` to address that mark explicitly. Repeating `build/retake open SONG` returns the existing window to the current take and shows the full song. Continue using `offer` for edits to a mark.
+
 ## The loop
 
 The person expects you to start the moment they leave a mark, and to hear the change without a click.

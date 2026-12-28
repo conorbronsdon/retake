@@ -343,7 +343,22 @@ priv fn mixer(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, gaps: Vec<
         let side = v.style(ui.Style { pad: ui.Insets { left: 22.0, top: 0.0, right: 6.0, bottom: 0.0 } })
         let st = text_st(mut v, 11.0, p.muted)
         for (name, h) in [("Sections", 24.0f32), ("Bars", 24.0), ("Marks", 28.0)] {
-            v.row(name, ui.Box { h: .Fixed { pt: h }, align: .Center, style: side }) { mut v => v.text("n", name, st) }
+            v.row(name, ui.Box { h: .Fixed { pt: h }, align: .Center, style: side }) { mut v =>
+                v.text("n", name, st)
+                if name == "Sections" && s.cur is .Some(_) {
+                    v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+                    let zoomed = shown_span(s).dur < song_seconds(s)
+                    let label = if zoomed { "Fit song" } else { "Song" }
+                    let style = v.style(ui.Style {
+                        font: ui.Font { tabular_digits: true, ..ui.Font.sized(11.0, ui.FACE_MEDIUM) }
+                        color: .Some(if zoomed { p.accent } else { p.text })
+                        bg: .Some(p.fill), hover_bg: .Some(p.track), radius: 6.0
+                        text_align: .Some(ui.TextAlign.Center), pad: ui.Insets.zero()
+                        focus_for: v.scope_id().child("whole")
+                    })
+                    v.button_box("whole", "${label}  ${clock_text(song_seconds(s))}", .Fixed { pt: 104.0 }, .Fixed { pt: 18.0 }, style, Msg.WholeSong)
+                }
+            }
         }
         v.row("Mix", ui.Box { h: .Fixed { pt: 72.0 }, align: .Center, style: side }) { mut v =>
             v.text("n", "Mix", st)

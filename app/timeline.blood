@@ -491,9 +491,14 @@ pub fn timeline_with_shown(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layou
             stretch(mut v, "loop", span, w, l.start, l.end, 24.0, 24.0, ui.Color.scale_alpha(p.text, if p.dark { 0.02 } else { 0.10 }))
             stretch(mut v, "loop2", span, w, l.start, l.end, 24.0, 3.0, p.text)
         }
-        // Zoomed in: which part of the song the view shows.
-        if span.dur < t.seconds() * 0.98 {
-            stretch(mut v, "where", Span { t0: 0.0, dur: t.seconds() }, w, span.t0, span.t0 + span.dur, 0.0, 2.0, p.muted)
+        // The entire ruler width represents the song. Show the current viewport
+        // in the gap below the section names without moving any hit targets.
+        if span.dur < t.seconds() {
+            let full = Span { t0: 0.0, dur: t.seconds() }
+            let width = std.f32.max(span.dur, 5.0 * full.dur / std.f32.max(w, 5.0))
+            let left = std.f32.min(span.t0, full.dur - width)
+            stretch(mut v, "extent", full, w, 0.0, full.dur, 22.0, 2.0, p.track)
+            stretch(mut v, "visible", full, w, left, left + width, 22.0, 2.0, p.accent)
         }
         // A clip without room for its name says it on hover.
         if s.hover is .Some(h) && h.lane < t.clips.len() && h.clip < t.clips[h.lane].len() {

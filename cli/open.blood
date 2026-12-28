@@ -32,14 +32,7 @@ fn open_command(song: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.En
         fail stop("the window is not built; in ${line(root)} run: blood build --release retake.app.main -o build/retake-app")
     }
     if is_trusted(song)? {
-        settle_ready(root, song)?
-        let take = current_render(root, song)?
-        adopt_edits(root, song)?
-        // B plays the take from before the last change.
-        let marks = retake.song.list_marks(song).marks
-        if retake.song.last_live(marks, take) is .Some(i) && retake.song.change_base(marks[i], take) is .Some(base) {
-            ensure_cache(root, song, base)?
-        }
+        prepare_open(root, song)?
     } else {
         let take = try { retake.song.current_take(song)? } catch { e => { fail stop(one_line(e)) } }
         if !retake.song.file_exists(retake.song.render_info_path(retake.song.cache_dir(song, take))) {
@@ -47,6 +40,8 @@ fn open_command(song: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.En
         }
         note("retake: this song is not trusted; it opens for playback only")
     }
+    let current = try { retake.song.current_take(song)? } catch { e => { fail stop(one_line(e)) } }
+    note("retake: opening take ${current} of ${line(song)}")
     remember(song)
     let cmd = std.sys.command(app)
     cmd.args.push(song.clone())
@@ -54,4 +49,29 @@ fn open_command(song: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.En
     cmd.stderr = std.sys.Stream.Inherit
     let done = try { std.sys.Process.run_status(cmd)? } catch { e => { fail stop("cannot start the window (${e.kind})") } }
     if done.status is .Code { code } { code } else { 1 }
+}
+
+/// Two simultaneous opens must not both create the first take, build in the
+/// same scratch directory or try to adopt the same edits. Release before launch.
+priv fn prepare_open(root: str, song: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
+    let dir = std.path.join(root, "build/work")
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        let fd = std.sys.Fs.open(std.path.join(dir, "${retake.engine.seed_of(song)}.open"), .ReadWriteCreateNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.lock(fd, .Exclusive)?
+        settle_ready(root, song)?
+        let _ = current_render(root, song)?
+        adopt_edits(root, song)?
+        // The adopted edit may have changed which take B should play.
+        let take = retake.song.current_take(song)?
+        let marks = retake.song.list_marks(song).marks
+        if retake.song.last_live(marks, take) is .Some(i) && retake.song.change_base(marks[i], take) is .Some(base) {
+            ensure_cache(root, song, base)?
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => { fail stop("cannot lock this song for opening (${kind})") },
+        retake.song.SongError { problems } => { fail stop(one_line(retake.song.SongError { problems: problems.clone() })) },
+        _ => ?,
+    }
 }

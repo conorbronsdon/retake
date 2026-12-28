@@ -1,0 +1,94 @@
+namespace retake.cli
+
+/// Derive a portable folder name. The display name stays intact in song.json.
+fn song_slug(title: str) -> str fails { Stop } {
+    let out = std.bytes.Bytes.new()
+    let separator = false
+    for c in std.bytes.of_str(title) {
+        if c < 32 || c == 127 || c == '/' || c == '\\' {
+            fail stop("give a song name, without a path or control characters")
+        }
+        let letter = if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+        if (letter >= 'a' && letter <= 'z') || (letter >= '0' && letter <= '9') {
+            if separator { out.push_byte('-') }
+            out.push_byte(letter)
+            separator = false
+        } else { separator = out.len() > 0 }
+    }
+    let slug = out.to_str() ?? ""
+    if slug.is_empty() { fail stop("include a letter A-Z or a digit in the song name") }
+    // A few bare names refer to devices on Windows.
+    if slug == "aux" || slug == "con" || slug == "nul" || slug == "prn" { return "song-${slug}" }
+    if slug.len() == 4 && (slug.starts_with("com") || slug.starts_with("lpt")) {
+        let last = slug[3..4]
+        if "123456789".contains(last) { return "song-${slug}" }
+    }
+    slug
+}
+
+priv fn starter_band(slug: str) -> str {
+    let id = slug.replace("-", "_")
+    "namespace song.track_${id}
+
+pub struct Band {}
+
+impl retake.engine.Kit for Band {
+    fn sounds(kit: Band) -> Vec<retake.engine.SoundInfo> { [] }
+
+    fn play(kit: Band, t: retake.engine.Trigger) -> retake.engine.Sound {
+        retake.instruments.play_builtin(t) ?? retake.engine.Sound.new(0.0)
+    }
+}
+"
+}
+
+priv fn hit(at: str, pitch: str, len: f64, db: f64) -> retake.song.Note {
+    retake.song.Note {
+        at: at.clone(), pitch: .Some(pitch.clone()), len, level: .Some(retake.song.Db { db }),
+        sound: .None, from: .None, vowel: .None, shift: .None,
+    }
+}
+
+priv fn starter(title: str) -> retake.song.Song {
+    retake.song.Song {
+        name: title.clone(), engine_version: "0.1.0", tempo: 96.0, beats_per_bar: 4,
+        sections: [retake.song.Section { name: "A", bars: 4 }],
+        lanes: [
+            retake.song.Lane { id: "keys", name: "Electric piano", sounds: ["rt_epiano"] },
+            retake.song.Lane { id: "bass", name: "Bass", sounds: ["rt_moog_bass"] },
+        ],
+        patterns: [
+            retake.song.Pattern { name: "chords", lane: "keys", bars: 4, notes: [
+                hit("1.1.1", "E3 B3 D4 F#4", 10.0, -12.0), hit("2.1.3", "G3 B3 D4 E4", 11.0, -14.0),
+                hit("3.1.1", "D3 A3 C#4 E4", 12.0, -12.0), hit("4.1.1", "C#3 G3 B3 E4", 9.0, -13.0),
+            ] },
+            retake.song.Pattern { name: "roots", lane: "bass", bars: 4, notes: [
+                hit("1.1.1", "E2", 12.0, -14.0), hit("2.1.1", "C2", 10.0, -15.0),
+                hit("3.1.1", "D2", 11.0, -14.0), hit("4.1.1", "A1", 10.0, -16.0),
+            ] },
+        ],
+        arrangement: [retake.song.Placement { pattern: "chords", bar: 1 }, retake.song.Placement { pattern: "roots", bar: 1 }],
+    }
+}
+
+/// Reserve the destination in one operation, even when two agents choose the same name.
+/// build_song supplies the package, entry point and workspace. The app owns the mix.
+fn scaffold(root: str, title: str) -> str needs { std.sys.Fs } fails { Stop } {
+    let slug = song_slug(title)?
+    // Only the bundled example is trusted automatically.
+    if slug == "how-low-60s" { fail stop("songs/how-low-60s is reserved for the bundled example. Choose a different name.") }
+    let songs = std.path.join(root, "songs")
+    let dir = std.path.join(songs, slug)
+    try {
+        std.sys.Fs.make_dir_all(songs)?
+        std.sys.Fs.create_dir_mode(dir, 448u32)?
+    } catch {
+        std.sys.IoError { kind: .Exists, .. } => { fail stop("songs/${slug} already exists. Choose a different name.") },
+        e => { fail stop("cannot create songs/${slug} (${e.kind})") },
+    }
+    try {
+        retake.song.atomic_write_text(std.path.join(dir, "instruments/band.blood"), starter_band(slug))?
+        retake.song.write_json(retake.song.song_path(dir), starter(title.trim()))?
+    } catch { e => { fail stop("could not finish songs/${slug}. ${one_line(e)}") } }
+    "songs/${slug}"
+}

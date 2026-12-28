@@ -130,6 +130,8 @@ pub enum Msg {
     ZoomStep { dir: i32 }
     /// The selection, or the whole song.
     ZoomFit
+    /// Always fit the song, preserving the selection.
+    WholeSong
     /// Two-finger double tap: the section under the pointer, or back to the whole song.
     ZoomSmart { frac: f32 }
     Rewind
@@ -415,14 +417,11 @@ pub fn layout_of(s: State) -> Layout {
     layout(s.win_w, s.win_h, lane_count(s), total, if s.master_open && s.fx_page == 0 { 1 } else { 0 }, s.fx_page != 0 || strip_lane(s).is_some(), s.midi_learn)
 }
 
-/// The span on screen. A narrow window shows the current section until the person zooms.
-pub fn shown_span(s: State) -> Span {
-    if s.win_w < 1000.0 && s.span.dur >= song_seconds(s) && s.cur is .Some(v) {
-        if v.section_at(s.pos) is .Some(i) {
-            return Span { t0: v.sections[i].start, dur: v.sections[i].end - v.sections[i].start }
-        }
-    }
-    s.span
+/// A fitted view always shows the whole take, including on narrow screens.
+pub fn shown_span(s: State) -> Span { s.span }
+
+fn whole_song(mut s: State) {
+    s.span = Span { t0: 0.0, dur: std.f32.max(song_seconds(s), 1.0) }
 }
 
 /// The mark of the last live change.
@@ -1052,7 +1051,7 @@ priv fn close_scope_menu(mut s: State) {
 /// A press or a key for another control is outside the scope menu.
 priv fn leaves_scope_menu(msg: Msg) -> bool {
     match msg {
-        .TogglePlay | .ToggleLoop | .Rewind | .TakeMenu | .ZoomStep { .. } | .ZoomFit | .Listen { .. } | .ToggleB |
+        .TogglePlay | .ToggleLoop | .Rewind | .TakeMenu | .ZoomStep { .. } | .ZoomFit | .WholeSong | .Listen { .. } | .ToggleB |
         .Export | .Drawer | .ShowTab { .. } | .OpenMark { .. } | .StepMark { .. } | .MarkDown | .MarkPress { .. } |
         .Undo | .UndoLast | .UndoMark { .. } | .DismissNotice | .DeleteNote | .CopyClips | .CutClips |
         .PasteClips | .DuplicateClips | .SplitClips | .SelectAll | .Arm { .. } | .ToggleRecord | .Settings | .TrackMenu | .MidiLearn | .MidiMapMenu => true,
@@ -1424,16 +1423,16 @@ pub fn update(mut s: State, move msg: Msg) {
             let at = shown_span(s).x(s.pos, 1.0)
             zoom(mut s, if dir > 0 { 0.6667 } else { 1.5 }, if at >= 0.0 && at <= 1.0 { at } else { 0.5 })
         },
+        .WholeSong => whole_song(mut s),
         .ZoomFit => {
-            let whole = song_seconds(s)
             if s.select is .Some(sel) && sel.end - sel.start > 0.05 { zoom_to(mut s, sel.start, sel.end) }
-            else { s.span = Span { t0: 0.0, dur: std.f32.max(whole, 1.0) } }
+            else { whole_song(mut s) }
         },
         .ZoomSmart { frac } => {
             let span = shown_span(s)
             let whole = song_seconds(s)
             if span.dur < whole * 0.98 {
-                s.span = Span { t0: 0.0, dur: std.f32.max(whole, 1.0) }
+                whole_song(mut s)
             } else if s.cur is .Some(v) && v.section_at(span.t0 + frac * span.dur) is .Some(i) {
                 zoom_to(mut s, v.sections[i].start, v.sections[i].end)
             }
@@ -1731,7 +1730,7 @@ pub fn apply_event(mut s: State, move ev: IoEvent) {
             changed(mut s)
         },
         .Takes { cur, offer, viewing } => {
-            let first = s.cur is .None
+            let fitted = s.cur is .None || s.span.dur >= song_seconds(s)
             // Settle an in-flight group drag in previous take coordinates before remapping.
             if s.note_drag.take() is .Some(d) && d.range is .Some(range) && !d.others.is_empty() && d.kind != .Undecided {
                 let notes: Vec<u64> = [d.note]
@@ -1887,7 +1886,8 @@ pub fn apply_event(mut s: State, move ev: IoEvent) {
                 }
             }
             let dur = song_seconds(s)
-            if first || s.span.dur > dur || s.span.dur <= 1.0 { s.span = Span { t0: 0.0, dur: std.f32.max(dur, 1.0) } }
+            if fitted || s.span.dur >= dur { whole_song(mut s) }
+            else { s.span = pan_by(s.span, 0.0, dur) }
             changed(mut s)
             follow_note(mut s)
             // The Take menu is always ready.
@@ -1937,6 +1937,12 @@ pub fn apply_event(mut s: State, move ev: IoEvent) {
         .TakeList { items } => s.takes = move items,
         .Notice { text } => s.notice = move text,
         .Pong => {},
+        .Reopened => {
+            s.viewing = 0
+            s.b_on = false
+            s.take_menu = false
+            whole_song(mut s)
+        },
         .HandDone { upto, error } => hand_done(mut s, upto, error),
     }
 }

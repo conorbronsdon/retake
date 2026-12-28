@@ -1,7 +1,8 @@
 namespace retake.cli
 
 priv const HELP: str = "retake: direct a song by listening. SONG is a song folder.
-  retake open SONG                 build if needed and open the window
+  retake new NAME                  create a starter in songs/ (quote names with spaces)
+  retake open SONG                 build if needed and show the current take
   retake next [--timeout SECONDS]  wait for a mark and print it as JSON
   retake scope MARK moment|sound TEXT   say how you understood the mark
   retake check                     build, render and check your edit
@@ -54,6 +55,15 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.E
     let verb = a.words[0].clone()
     let n = a.words.len() - 1
     let usage = "wrong arguments for ${line(verb)}; see retake help"
+    if verb == "new" {
+        if n != 1 || args.len() != 2 {
+            fail stop("use retake new NAME (quote names with spaces)")
+        }
+        let dir = scaffold(tool_root()?, a.words[1])?
+        say("Created ${dir}. Edit ${dir}/song.json and ${dir}/instruments/band.blood.")
+        say("After reviewing the code, the user can run retake trust ${dir}, then retake open ${dir}.")
+        return 0
+    }
     if verb == "open" || verb == "trust" {
         let dir: Option<str> = if n == 1 { .Some(a.words[1].clone()) } else if n == 0 { a.song.clone() } else { .None }
         let .Some(folder) = dir else { fail stop("say which song folder: retake ${verb} SONG") }

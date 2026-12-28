@@ -64,6 +64,9 @@ def pictures(out):
         check(os.path.exists(rendered), f"the first start rendered the song in {time.time() - start:.0f} s")
         time.sleep(8)
         check(first.poll() is None, "the window stays open")
+        code, text = run([RETAKE, "open", SONG], env, 30)
+        check(code == 0 and "existing window" in text and first.poll() is None,
+              "reopening the same song hands it to the existing window")
     finally:
         if os.name == "nt":
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(first.pid)], capture_output=True)

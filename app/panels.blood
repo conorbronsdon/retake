@@ -74,8 +74,8 @@ pub fn top_bar(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
             v.text("lost", "Sound device lost: ${device}", text_st(mut v, 13.0, p.accent))
             if !s.native_menu { text_button(mut v, "continue", "Continue", 72.0, p.text, p, Msg.Continue) }
         } else if s.cur is .Some(t) {
-            if s.viewing != 0 {
-                v.text("take", "Listening to take ${s.viewing}", text_st(mut v, 13.0, p.accent))
+            if s.b_on && s.offer is .Some(other) {
+                v.text("take", "Listening to take ${other.take}", text_st(mut v, 13.0, p.accent))
             } else if s.native_menu {
                 v.text("take", "Take ${t.take}", text_st(mut v, 13.0, p.muted))
             }

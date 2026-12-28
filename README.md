@@ -33,6 +33,17 @@ The script ([macOS and Linux](docs/install.sh), [Windows](docs/install.ps1)) put
 
 This is the first release: playback, mixer, lanes and marks. There is no account, server or built-in AI. We build and test it with Claude Code.
 
+### Portable Clang on Windows
+
+If Winget or the MSI installer stalls, download the Windows x64 `clang+llvm` archive in `.tar.xz` format from [LLVM releases](https://github.com/llvm/llvm-project/releases). Extract the entire distribution under `%LOCALAPPDATA%\Programs\LLVM`, with `bin\clang.exe` directly inside. In PowerShell, check the path and run the Retake installer again.
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\LLVM\bin\clang.exe" --version
+irm https://nodetool-ai.github.io/retake/install.ps1 | iex
+```
+
+The installer and later song builds look there automatically. This leaves your system PATH unchanged. Git and the Visual Studio Build Tools with **Desktop development with C++** are still required.
+
 ### Build it by hand
 
 With Blood 0.0.25 on macOS (on Linux and Windows, use the script):
@@ -47,6 +58,25 @@ build/retake open songs/how-low-60s
 On x86-64 CPUs without AVX2/BMI2 (pre-Haswell Intel or pre-Zen AMD), set `BLOOD_CPU=native` (for this machine) or `BLOOD_CPU=generic` (for portable binaries) when running `blood build` by hand; the install scripts and `retake` song builder default `BLOOD_CPU=native` when unset.
 
 On Linux and Windows, use `Ctrl` where this page says `Cmd`. To zoom, hold `Ctrl` and turn the wheel, or pinch.
+
+## Create and reopen a song
+
+```sh
+build/retake new "Night Train"
+```
+
+This creates a four-bar electric piano and bass starter in `songs/night-train/`. Edit `song.json` and `instruments/band.blood`. Retake generates the build files and supplies the default mix. The command leaves existing folders, the active mark and your trust settings alone.
+
+Review the instrument code first. If you trust it, run the following from the Retake folder.
+
+```sh
+build/retake trust songs/night-train
+build/retake open songs/night-train
+```
+
+Run `open` again to return to the current take in the same window. Retake renders edits to trusted songs when no mark is in progress. Opening a different song gives it a separate window.
+
+The timeline starts with the entire song in view. **Song** beside **Sections** shows the duration. When zoomed in, the thin bar below the section names shows the visible range. Click **Fit song** to see everything while keeping your selection. **Fit** or `Z` zooms to a selection when you have one.
 
 ## Instruments
 

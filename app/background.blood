@@ -3,5 +3,6 @@ namespace retake.app
 
 pub extern service Background {
     fn wanted() -> u64 = "retake_bg_wanted";
+    fn order_front() = "retake_bg_order_front";
     fn order_back() = "retake_bg_order_back";
 }

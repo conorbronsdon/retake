@@ -105,15 +105,32 @@ fn effective_blood_cpu() -> str needs { std.sys.Env } {
     "native"
 }
 
+/// An extracted Windows LLVM distribution must also work in later agent sessions.
+/// Leave the caller's existing PATH entries first.
+fn llvm_bin() -> str needs { std.sys.Fs, std.sys.Env } {
+    for (variable, suffix) in [("ProgramFiles", "LLVM/bin"), ("LOCALAPPDATA", "Programs/LLVM/bin")] {
+        if std.sys.Env.var(variable) is .Some(base) && !base.is_empty() {
+            let bin = std.path.join(base, suffix)
+            if retake.song.file_exists(std.path.join(bin, "clang.exe")) { return bin }
+        }
+    }
+    ""
+}
+
 /// Child environment for `blood build`, preserving all inherited entries while ensuring
 /// `BLOOD_CPU` is set (defaulting to `native` when unset or blank).
-/// Returns `.None` to inherit verbatim when `BLOOD_CPU` is already set and clean.
-fn blood_command_env() -> Option<Vec<str>> needs { std.sys.Env } {
+/// Inherit verbatim when the CPU is set and no extra compiler path is needed.
+fn blood_command_env(clang_bin: str = "") -> Option<Vec<str>> needs { std.sys.Env } {
     let cpu = effective_blood_cpu()
-    if std.sys.Env.var("BLOOD_CPU") is .Some(v) && v == cpu {
+    if clang_bin.is_empty() && std.sys.Env.var("BLOOD_CPU") is .Some(v) && v == cpu {
         return .None
     }
     let updated = try { std.sys.Env.snapshot().set("BLOOD_CPU", cpu)? } catch { _ => std.sys.Env.snapshot() }
+    if !clang_bin.is_empty() {
+        let path = std.sys.Env.var("PATH") ?? ""
+        let extra = if path.is_empty() { clang_bin.clone() } else { "${path};${clang_bin}" }
+        updated = try { (move updated).set("PATH", extra)? } catch { _ => std.sys.Env.snapshot() }
+    }
     let entries: Vec<str> = []
     for e in updated.entries_bytes() {
         try {
@@ -134,8 +151,8 @@ priv fn command(program: str, args: Vec<str>, cwd: str, seconds: u64, env: Optio
     std.sys.Process.run_status(cmd)?
 }
 
-priv fn run_blood(args: Vec<str>, cwd: str) -> std.sys.Output needs { std.sys.Process, std.sys.Env } fails { Stop } {
-    let env = blood_command_env()
+priv fn run_blood(args: Vec<str>, cwd: str) -> std.sys.Output needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Stop } {
+    let env = blood_command_env(if std.os.target() is .Windows { llvm_bin() } else { "" })
     try { command(retake.song.program_name("blood"), args, cwd, 300, env)? } catch {
         _ => {
             // Where the installers put it.

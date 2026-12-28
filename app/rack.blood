@@ -34,7 +34,7 @@ priv fn push_disc(mut t: Vec<ui.engine.TriInst>, cx: f32, cy: f32, r: f32, segs:
     }
 }
 
-priv fn dial_art(mut v: ui.View<Msg>, pos: f32, home: f32, suggested: Option<f32>, held: bool, on: bool, p: Palette) {
+priv fn dial_art(mut v: ui.View<Msg>, pos: f32, home: f32, suggested: Option<f32>, held: bool, on: bool, p: Palette, join: f32) {
     let t: Vec<ui.engine.TriInst> = []
     let face_ink = if on { p.fill } else { ui.Color.mix_srgb(p.panel, p.fill, 0.55) }
     let track_ink = if on { p.track } else { ui.Color.scale_alpha(p.track, 0.55) }
@@ -47,12 +47,15 @@ priv fn dial_art(mut v: ui.View<Msg>, pos: f32, home: f32, suggested: Option<f32
     }
     let needle_ink = if held { arc_ink } else if on { p.text } else { p.muted }
 
-    push_disc(mut t, 21.0, 21.0, 13.5, 48, face_ink)
+    // Leave room for the live spectrum and reduction history under the
+    // Windows triangle cap. Only reduce detail when the frame needs it.
+    let segments = if join > 4.0 { 14u64 } else if join > 1.0 { 20u64 } else { 48u64 }
+    push_disc(mut t, 21.0, 21.0, 13.5, segments, face_ink)
 
     let xs: Vec<f32> = []
     let ys: Vec<f32> = []
-    for i in 0..49u64 {
-        let a = dial_angle(i.to_f32() / 48.0)
+    for i in 0..segments + 1 {
+        let a = dial_angle(i.to_f32() / segments.to_f32())
         xs.push(21.0 + 17.5 * std.f32.sin(a))
         ys.push(21.0 - 17.5 * std.f32.cos(a))
     }
@@ -72,8 +75,9 @@ priv fn dial_art(mut v: ui.View<Msg>, pos: f32, home: f32, suggested: Option<f32
     if hi - lo > 0.001 {
         let ax: Vec<f32> = []
         let ay: Vec<f32> = []
-        for i in 0..33u64 {
-            let a = dial_angle(lo + (hi - lo) * i.to_f32() / 32.0)
+        let steps = if join > 1.0 { std.num.max(1u64, std.f32.ceil((hi - lo) * segments.to_f32()).to_u64()) } else { 32u64 }
+        for i in 0..steps + 1 {
+            let a = dial_angle(lo + (hi - lo) * i.to_f32() / steps.to_f32())
             ax.push(21.0 + 17.5 * std.f32.sin(a))
             ay.push(21.0 - 17.5 * std.f32.cos(a))
         }
@@ -193,7 +197,7 @@ priv fn dial(mut v: ui.View<Msg>, s: State, p: Palette, control: retake.mixer.Co
             })
             v.col("art", ui.Box.fill()) { mut v =>
                 v.decorative()
-                dial_art(mut v, pos, home, suggested, e.held, on, p)
+                dial_art(mut v, pos, home, suggested, e.held, on, p, s.join)
             }
         }
         dial_value_slot(mut v, s, p, control, label, w, on)
@@ -343,8 +347,9 @@ priv fn rack_plot(mut v: ui.View<Msg>, s: State, p: Palette, panel: u64, w: f32,
     let up = s.mix.value("", .MasterUp) * 0.01
     let down = s.mix.value("", .MasterDown) * 0.01
     let ceiling = s.mix.value("", .Ceiling)
-    for i in 0..241u64 {
-        let a = i.to_f32() / 240.0
+    let steps = if s.join > 4.0 { 48u64 } else if s.join > 1.0 { 96u64 } else { 240u64 }
+    for i in 0..steps + 1 {
+        let a = i.to_f32() / steps.to_f32()
         let db = 60.0 * (a - 1.0)
         let y = db
         if panel == 0 {

@@ -318,7 +318,12 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
         }
 
         while events.try_recv() is .Ok(item) {
+            let reopened = item is .Reopened
             apply_event(mut s, move item)
+            if reopened {
+                if !background { Background.order_front() }
+                if s.cur is .Some(v) { say("retake: showing take ${v.take} in the existing window") }
+            }
             menu_due = s.native_menu
             if show_rack && s.cur.is_some() {
                 show_rack = false
@@ -605,7 +610,7 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
 priv fn o_stats(o: retake.audio.Output) -> retake.audio.Stats needs { retake.audio.Device } { o.stats() }
 
 /// Opens the sound device and the window, and runs until the window closes.
-priv fn start(o: Options) -> u8 needs { ui.WindowHost, Background, Gestures, Menus, MidiInput, retake.audio.Device, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } {
+priv fn start(o: Options, reopen: str) -> u8 needs { ui.WindowHost, Background, Gestures, Menus, MidiInput, retake.audio.Device, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } {
     let saved = load_settings()
     let config = retake.audio.Config { target_frames: target_for_buffer(saved.buffer_frames), device_frames: saved.buffer_frames }
     let opened: Option<retake.audio.Output> = .None
@@ -657,7 +662,7 @@ priv fn start(o: Options) -> u8 needs { ui.WindowHost, Background, Gestures, Men
     let code: u8 = 0
     scope {
         let audio = fork { produce(out, controls, link, sets, retired, midi_live, reconfig, cc_filters, prep_to_audio, prep_retired, prep_urgent) }
-        let files = fork { io_task(o.dir, cmds, events, sets, retired, o.dark is .None) }
+        let files = fork { io_task(o.dir, cmds, events, sets, retired, o.dark is .None, reopen) }
         let prep = fork { prep_task(prep_cmds, prep_urgent, prep_to_audio, prep_retired, prep_status) }
         code = run(o, out, controls, link, cmds, events, midi_live, reconfig, cc_filters, prep_cmds, prep_status, saved, mut sh)
         let _ = cmds.try_send(.Quit)
@@ -688,6 +693,37 @@ priv fn start(o: Options) -> u8 needs { ui.WindowHost, Background, Gestures, Men
     code
 }
 
+/// Keep the lock in user state so opening a read-only render still works.
+/// Only the owner starts audio, MIDI, the mixer writer and the window. An
+/// abandoned lock file is harmless because the OS drops the lock on exit.
+priv fn show_song(o: Options) -> u8 needs { ui.WindowHost, Background, Gestures, Menus, MidiInput, retake.audio.Device, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let .Some(settings) = settings_path() else { return start(o, "") }
+    let folder = std.path.join(retake.song.parent_folder(settings, std.path.host_flavor()), "windows")
+    std.sys.Fs.make_dir_all(folder)?
+    let key = retake.engine.seed_of(std.sys.Fs.resolve(o.dir)?)
+    let signal = std.path.join(folder, "${key}.reopen")
+    let fd = std.sys.Fs.open(std.path.join(folder, "${key}.lock"), .ReadWriteCreateNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let sent = false
+    for _ in 0..100u64 {
+        // If the previous owner was just closing, start a new window instead.
+        let owner = try { std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?; true } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => false, _ => ?,
+        }
+        if owner { return start(o, signal) }
+        if !sent {
+            std.sys.Fs.write(signal, [])?
+            sent = true
+        } else if !std.sys.Fs.exists(signal)? {
+            say("retake: reopened the song in its existing window")
+            return 0
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 30000000 })
+    }
+    say("retake: the existing window has not responded yet. A refresh is queued.")
+    1
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, retake.audio.Device } {
         let args = std.os.args()
@@ -702,9 +738,14 @@ pub fn main() -> u8 {
                     2u8
                 } else {
                     provide { ui.WindowHost, Background, Gestures, Menus, MidiInput } {
-                        if o.shot.is_empty() { start(o) } else {
+                        if !o.shot.is_empty() {
                             let dir = o.shot.clone()
                             shots(o, dir)
+                        } else if o.probe > 0 { start(o, "") }
+                        else {
+                            try { show_song(o)? } catch {
+                                e => { say("retake: cannot open the song window (${e.kind})"); 1u8 },
+                            }
                         }
                     }
                 }

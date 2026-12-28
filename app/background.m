@@ -19,3 +19,12 @@ void retake_bg_order_back(void) {
         }
     }
 }
+
+void retake_bg_order_front(void) {
+    @autoreleasepool {
+        NSWindow *window = NSApp.mainWindow ?: NSApp.windows.firstObject;
+        if (window.miniaturized) [window deminiaturize:nil];
+        [window makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+    }
+}

@@ -20,53 +20,72 @@
 
     if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'retake: Retake needs Windows 10 or 11 on x86-64.' }
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw 'retake: Install Git first: winget install Git.Git' }
-    if (-not (Get-Command clang -ErrorAction SilentlyContinue) -and -not (Test-Path "$env:ProgramFiles\LLVM\bin\clang.exe")) {
-        throw 'retake: Install Clang first: winget install LLVM.LLVM'
+    # Accept an extracted LLVM distribution without changing the user's PATH.
+    $clangBin = $null
+    if (-not (Get-Command clang.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+        foreach ($candidate in @("$env:ProgramFiles\LLVM\bin", "$env:LOCALAPPDATA\Programs\LLVM\bin")) {
+            if (Test-Path -LiteralPath (Join-Path $candidate 'clang.exe') -PathType Leaf) {
+                $clangBin = $candidate
+                break
+            }
+        }
+        if (-not $clangBin) {
+            throw 'retake: Install Clang with winget install LLVM.LLVM or extract the Windows x64 clang+llvm archive from https://github.com/llvm/llvm-project/releases to %LOCALAPPDATA%\Programs\LLVM so bin\clang.exe is inside it.'
+        }
     }
     $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
     if (-not (Test-Path $vswhere) -or -not (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)) {
         throw 'retake: Install the Visual Studio Build Tools with the workload "Desktop development with C++" first.'
     }
 
-    $blood = "$env:LOCALAPPDATA\Programs\Blood\bin\blood.exe"
-    $have = if (Test-Path $blood) { (& $blood --version | Select-Object -First 1) } else { '' }
-    if ($have -notmatch [regex]::Escape("blood $version")) {
-        Write-Host "Installing the Blood compiler $version"
-        $script = Join-Path ([IO.Path]::GetTempPath()) "blood-install-$([guid]::NewGuid()).ps1"
-        Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.ps1" -OutFile $script
-        try {
-            Run 'the Blood installer' { powershell -NoProfile -ExecutionPolicy Bypass -File $script -Version $version }
-        } finally { Remove-Item $script -ErrorAction SilentlyContinue }
-    }
-
-    $dir = if ($env:RETAKE_DIR) { $env:RETAKE_DIR } else { Join-Path $HOME 'retake' }
-    $here = (Get-Location).Path
-    if (-not $env:RETAKE_DIR -and (Test-Path 'cli\main.blood') -and (Test-Path 'docs\install.ps1')) {
-        $dir = $here
-        Write-Host "Using this copy: $dir"
-    } elseif (Test-Path (Join-Path $dir '.git')) {
-        Write-Host "Updating $dir"
-        Run 'the update (your changes are safe; commit or move them, then run this again)' { git -C $dir pull --quiet --ff-only }
-    } elseif (Test-Path $dir) {
-        throw "retake: $dir exists and is not Retake. Set RETAKE_DIR to another folder."
-    } else {
-        Write-Host "Downloading Retake to $dir"
-        Run 'the download' { git clone --quiet --depth 1 $repo $dir }
-    }
-
-    Write-Host 'Building (some minutes the first time)'
-    $hadBloodCpu = Test-Path Env:BLOOD_CPU
-    $prevBloodCpu = $env:BLOOD_CPU
-    Push-Location $dir
+    $oldPath = $env:Path
     try {
-        if ([string]::IsNullOrWhiteSpace($env:BLOOD_CPU)) { $env:BLOOD_CPU = 'native' }
-        New-Item -ItemType Directory -Force build | Out-Null
-        Run 'the package download' { & $blood pkg fetch | Out-Null }
-        Run 'the build of retake' { & $blood build --release retake.cli.main -o build/retake.exe }
-        Run 'the build of the window (close Retake if it is open)' { & $blood build --release retake.app.main -o build/retake-app.exe }
+        if ($clangBin) {
+            Write-Host "Using Clang in $clangBin"
+            $env:Path = "$clangBin;$oldPath"
+        }
+        $blood = "$env:LOCALAPPDATA\Programs\Blood\bin\blood.exe"
+        $have = if (Test-Path $blood) { (& $blood --version | Select-Object -First 1) } else { '' }
+        if ($have -notmatch [regex]::Escape("blood $version")) {
+            Write-Host "Installing the Blood compiler $version"
+            $script = Join-Path ([IO.Path]::GetTempPath()) "blood-install-$([guid]::NewGuid()).ps1"
+            Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.ps1" -OutFile $script
+            try {
+                Run 'the Blood installer' { powershell -NoProfile -ExecutionPolicy Bypass -File $script -Version $version }
+            } finally { Remove-Item $script -ErrorAction SilentlyContinue }
+        }
+
+        $dir = if ($env:RETAKE_DIR) { $env:RETAKE_DIR } else { Join-Path $HOME 'retake' }
+        $here = (Get-Location).Path
+        if (-not $env:RETAKE_DIR -and (Test-Path 'cli\main.blood') -and (Test-Path 'docs\install.ps1')) {
+            $dir = $here
+            Write-Host "Using this copy: $dir"
+        } elseif (Test-Path (Join-Path $dir '.git')) {
+            Write-Host "Updating $dir"
+            Run 'the update (your changes are safe; commit or move them, then run this again)' { git -C $dir pull --quiet --ff-only }
+        } elseif (Test-Path $dir) {
+            throw "retake: $dir exists and is not Retake. Set RETAKE_DIR to another folder."
+        } else {
+            Write-Host "Downloading Retake to $dir"
+            Run 'the download' { git clone --quiet --depth 1 $repo $dir }
+        }
+
+        Write-Host 'Building (some minutes the first time)'
+        $hadBloodCpu = Test-Path Env:BLOOD_CPU
+        $prevBloodCpu = $env:BLOOD_CPU
+        Push-Location $dir
+        try {
+            if ([string]::IsNullOrWhiteSpace($env:BLOOD_CPU)) { $env:BLOOD_CPU = 'native' }
+            New-Item -ItemType Directory -Force build | Out-Null
+            Run 'the package download' { & $blood pkg fetch | Out-Null }
+            Run 'the build of retake' { & $blood build --release retake.cli.main -o build/retake.exe }
+            Run 'the build of the window (close Retake if it is open)' { & $blood build --release retake.app.main -o build/retake-app.exe }
+        } finally {
+            if ($hadBloodCpu) { $env:BLOOD_CPU = $prevBloodCpu } else { Remove-Item Env:BLOOD_CPU -ErrorAction SilentlyContinue }
+            Pop-Location
+        }
     } finally {
-        if ($hadBloodCpu) { $env:BLOOD_CPU = $prevBloodCpu } else { Remove-Item Env:BLOOD_CPU -ErrorAction SilentlyContinue }
-        Pop-Location
+        if ($clangBin) { $env:Path = $oldPath }
     }
 
     Write-Host 'Linking the skill'

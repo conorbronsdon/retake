@@ -170,3 +170,37 @@ test "generated song main builds WithBuiltins banks conditionally per dispatch p
     assert src.contains("retake.instruments.WithBuiltins.for_sounds(Band {}, needed.view_of())")
     assert src.contains("retake.instruments.WithBuiltins.for_sounds(Band {}, lane_sounds.view_of())")
 }
+
+test "new scaffolds a playable score without touching another song or claiming trust" {
+    provide { std.sys.MemFs } {
+        assert scaffold("root", "  7th   Avenue!  ")? == "songs/7th-avenue"
+        let dir = "root/songs/7th-avenue"
+        let loaded = retake.song.load_song(dir)?
+        assert loaded.song.name == "7th   Avenue!"
+        assert loaded.song.bars() == 4 && loaded.song.lanes.len() == 2 && loaded.song.patterns[0].notes.len() > 0
+        assert song_namespace(retake.song.read_file_text(std.path.join(dir, "instruments/band.blood"))?)? == "song.track_7th_avenue"
+        assert !retake.song.file_exists(std.path.join(dir, "mixer.json"))
+        retake.song.atomic_write_text(retake.song.song_path(dir), "keep")?
+        let refused = try { let _ = scaffold("root", "7th-avenue")?; false } catch { Stop { .. } => true }
+        assert refused && retake.song.read_file_text(retake.song.song_path(dir))? == "keep"
+        for bad in ["..", "../outside", "a\\b", "   ", "a\nb"] {
+            let invalid = try { let _ = scaffold("root", bad)?; false } catch { Stop { .. } => true }
+            assert invalid
+        }
+        assert song_slug("con")? == "song-con"
+    }
+}
+
+test "portable LLVM reaches later song builds without overriding the caller's CPU or tools" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("LOCALAPPDATA", "local")
+        std.sys.Env.Test.set("PATH", "tools")
+        std.sys.Env.Test.set("BLOOD_CPU", "generic")
+        assert llvm_bin().is_empty()
+        retake.song.atomic_write_text("local/Programs/LLVM/bin/clang.exe", "")?
+        let dir = llvm_bin()
+        assert !dir.is_empty()
+        assert blood_command_env(dir) is .Some(env) && env.contains("PATH=tools;${dir}") && env.contains("BLOOD_CPU=generic")
+        assert std.sys.Env.var("PATH") == .Some("tools")
+    }
+}
