@@ -26,9 +26,9 @@ pub fn retake_slider(mut v: ui.View<Msg>, key: str, spec: retake.mixer.Spec, e: 
     let control = spec.control
     let x = travel * spec.to_position(e.value)
     let box_st = if learn_state == 3u8 {
-        v.style(ui.Style { bg: .Some(ui.Color.scale_alpha(p.accent, 0.16)), border: .Some(p.accent), border_w: 1.5, radius: 5.0 })
+        v.style(ui.Style { bg: .Some(ui.Color.scale_alpha(p.text, 0.16)), border: .Some(p.text), border_w: 1.5, radius: 5.0 })
     } else if learn_state == 2u8 {
-        v.style(ui.Style { bg: .Some(ui.Color.scale_alpha(p.accent, 0.08)), border: .Some(ui.Color.scale_alpha(p.accent, 0.55)), border_w: 1.0, radius: 5.0 })
+        v.style(ui.Style { bg: .Some(ui.Color.scale_alpha(p.text, 0.08)), border: .Some(ui.Color.scale_alpha(p.text, 0.55)), border_w: 1.0, radius: 5.0 })
     } else if learn_state == 1u8 {
         v.style(ui.Style { border: .Some(ui.Color.scale_alpha(p.muted, 0.25)), border_w: 1.0, radius: 5.0 })
     } else {

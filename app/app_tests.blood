@@ -1265,149 +1265,167 @@ test "tracks, selection and curves agree in the first frame after a lane opens" 
     }
 }
 
-test "FX pages target the selected lane or master, type a value and undo" {
-    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+fn show_panel(mut s: State, lane: u64, kind: retake.mixer.Plugin, inst: u64 = 0) {
+    s.panel = Panel { active: true, lane, slot: retake.mixer.Slot { kind, inst } }
+}
+
+fn panel_step(mut w: ui.Scene<Msg>, mut sh: ui.FakeShell, s: State) {
+    w.invalidate()
+    let _ = w.step_with(s,mut sh,ui.OutlineText {},draw_plugin)
+}
+
+test "Plugin windows target the selected lane or master, type a value and undo" {
+    let w = ui.Scene.open<Msg>(64, 460.0, 430.0)
     w.prefer(ui.MotionPref.Instant)
     let sh = ui.FakeShell {}
     let s = loaded()
     update(mut s, Msg.OpenLane { lane: 1 })
-    update(mut s, Msg.FxPage { master: false, page: 1 })
+    show_panel(mut s,1,.Comp)
     update(mut s, Msg.FxToggle { lane: 1, control: .CompOn })
     assert s.mix.value("kick", .CompOn) == 1.0 && s.mix.value("bass", .CompOn) == 0.0
     update(mut s, Msg.Type { lane: 1, control: .Key })
-    step(mut w, mut sh, s)
-    assert w.rect_of(fx_field_id(.Key)).is_some()
+    panel_step(mut w,mut sh,s)
+    assert w.rect_of(rack_field_id(.Key)).is_some()
     update(mut s, Msg.TypeText { text: "Bass" })
     update(mut s, Msg.TypeDone { apply: true })
     assert s.mix.value("kick", .Key) == 1.0
     update(mut s, Msg.Undo)
     assert s.mix.value("kick", .Key) == 0.0
     for page in 1..7u64 {
-        update(mut s, Msg.FxPage { master: true, page })
-        step(mut w, mut sh, s)
+        show_panel(mut s,MASTER,retake.mixer.plugin_at(page-1))
+        panel_step(mut w,mut sh,s)
     }
     update(mut s, Msg.FxToggle { lane: 0, control: .FinishOn })
     assert s.mix.value("", .FinishOn) == 1.0
-    update(mut s, Msg.Type { lane: 0, control: .Trim })
-    step(mut w, mut sh, s)
-    assert w.rect_of(fx_field_id(.Trim)).is_some()
+    show_panel(mut s,MASTER,.Finish)
+    update(mut s, Msg.Type { lane: MASTER, control: .Trim })
+    panel_step(mut w,mut sh,s)
+    assert w.rect_of(rack_field_id(.Trim)).is_some()
     update(mut s, Msg.TypeText { text: "-2 dB" })
     update(mut s, Msg.TypeDone { apply: true })
     assert s.mix.value("", .Trim) == -2.0
     update(mut s, Msg.Undo)
     assert s.mix.value("", .Trim) == 0.0
-    update(mut s, Msg.FxPage { master: true, page: 4 })
+    show_panel(mut s,MASTER,.Eq)
     update(mut s, Msg.Type { lane: 0, control: .MasterBand4Gain })
-    step(mut w, mut sh, s)
-    assert w.rect_of(fx_field_id(.MasterBand4Gain)).is_some()
+    panel_step(mut w,mut sh,s)
+    assert w.rect_of(rack_field_id(.MasterBand4Gain)).is_some()
     update(mut s, Msg.TypeText { text: "-3 dB" })
     update(mut s, Msg.TypeDone { apply: true })
     assert s.mix.value("", .MasterBand4Gain) == -3.0
-    update(mut s, Msg.Close)
-    assert s.fx_page == 0
+    update(mut s, Msg.ClosePlugin)
+    assert s.panel.close
 }
 
-test "rack handles EQ point and rotary gestures with one undo each" {
-    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+test "Plugin window handles EQ point and rotary gestures with one undo each" {
+    let w = ui.Scene.open<Msg>(64, 460.0, 430.0)
     w.prefer(ui.MotionPref.Instant)
     let sh = ui.FakeShell {}
     let s = loaded()
-    update(mut s, Msg.FxPage { master: true, page: 1 })
-    step(mut w, mut sh, s)
-    let top = ui.key("root").child("body").child("rack").child("list").index(0)
+    show_panel(mut s,MASTER,.Eq)
+    panel_step(mut w,mut sh,s)
+    let top = ui.key("plugin")
     let node = top.index(0).child("graph").index(1).child("node")
     let .Some(n) = w.rect_of(node) else { assert false
         return }
     let x = n.x+n.w*0.5
     let y = n.y+n.h*0.5
-    w.input_with(mut s, ui.Input.Down { x,y }, draw, on)
-    w.input_with(mut s, ui.Input.Move { x: x+18.0,y: y-12.0 }, draw, on)
-    w.input_with(mut s, ui.Input.Up { x: x+18.0,y: y-12.0 }, draw, on)
-    assert s.band == 1
+    w.input_with(mut s, ui.Input.Down { x,y }, draw_plugin, on)
+    w.input_with(mut s, ui.Input.Move { x: x+18.0,y: y-12.0 }, draw_plugin, on)
+    w.input_with(mut s, ui.Input.Up { x: x+18.0,y: y-12.0 }, draw_plugin, on)
+    assert s.panel.band == 1
     assert s.mix.value("",.MasterBand2Hz) > 900.0 && s.mix.value("",.MasterBand2Gain) > 0.0
     update(mut s, Msg.Undo)
     assert s.mix.value("",.MasterBand2Hz) == 900.0 && s.mix.value("",.MasterBand2Gain) == 0.0
-    step(mut w, mut sh, s)
+    show_panel(mut s,MASTER,.Ott)
+    panel_step(mut w,mut sh,s)
     let knob = top.index(1).index(0).index(retake.mixer.Control.MasterDepth.index()).child("dial").child("hit")
     let .Some(k) = w.rect_of(knob) else { assert false
         return }
     x = k.x+k.w*0.5
     y = k.y+k.h*0.5
-    w.input_with(mut s, ui.Input.Down { x,y }, draw, on)
-    w.input_with(mut s, ui.Input.Move { x,y: y-32.0 }, draw, on)
-    w.input_with(mut s, ui.Input.Up { x,y: y-32.0 }, draw, on)
+    w.input_with(mut s, ui.Input.Down { x,y }, draw_plugin, on)
+    w.input_with(mut s, ui.Input.Move { x,y: y-32.0 }, draw_plugin, on)
+    w.input_with(mut s, ui.Input.Up { x,y: y-32.0 }, draw_plugin, on)
     assert s.mix.value("",.MasterDepth) == 55.0
     update(mut s, Msg.Undo)
     assert s.mix.value("",.MasterDepth) == 35.0
 }
 
-test "rack dials honor held release, agent suggestion accept, discrete controls, and fine EQ drag" {
-    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+test "Plugin dials honor held release, agent suggestion accept, discrete controls, and fine EQ drag" {
+    let w = ui.Scene.open<Msg>(64, 460.0, 430.0)
     w.prefer(ui.MotionPref.Instant)
     let sh = ui.FakeShell {}
     let s = loaded()
-    update(mut s, Msg.FxPage { master: true, page: 1 })
-    step(mut w, mut sh, s)
+    show_panel(mut s,MASTER,.Eq)
+    panel_step(mut w,mut sh,s)
 
     // Panel order matches DSP chain: FINISH is panel 3, LIMITER is panel 4.
-    update(mut s, Msg.Type { lane: 0, control: .Trim })
-    step(mut w, mut sh, s)
-    assert w.rect_of(ui.key("root").child("body").child("rack").child("list").index(1).index(3).index(1).index(retake.mixer.Control.Trim.index()).child("field")).is_some()
+    show_panel(mut s,MASTER,.Finish)
+    update(mut s, Msg.Type { lane: MASTER, control: .Trim })
+    panel_step(mut w,mut sh,s)
+    assert w.rect_of(ui.key("plugin").index(3).index(1).index(retake.mixer.Control.Trim.index()).child("field")).is_some()
     update(mut s, Msg.TypeDone { apply: false })
-    update(mut s, Msg.Type { lane: 0, control: .Ceiling })
-    step(mut w, mut sh, s)
-    assert w.rect_of(ui.key("root").child("body").child("rack").child("list").index(1).index(4).index(0).index(retake.mixer.Control.Ceiling.index()).child("field")).is_some()
+    show_panel(mut s,MASTER,.Limiter)
+    update(mut s, Msg.Type { lane: MASTER, control: .Ceiling })
+    panel_step(mut w,mut sh,s)
+    assert w.rect_of(ui.key("plugin").index(4).index(0).index(retake.mixer.Control.Ceiling.index()).child("field")).is_some()
     update(mut s, Msg.TypeDone { apply: false })
 
-    // Hold MasterDepth and verify hidden_master_fx reports it, then accept an agent suggestion on the dial.
+    // Hold MasterDepth and verify its OTT slot reports it, then accept an agent suggestion on the dial.
     update(mut s, Msg.Slide { lane: 0, control: .MasterDepth, ev: .Step { dir: 2, fine: false } })
     assert s.mix.entry("", .MasterDepth).held && s.mix.value("", .MasterDepth) == 45.0
-    let (act0, h0, sug0, _) = hidden_master_fx(s)
+    let (act0, h0, sug0) = slot_status(s,"",retake.mixer.Slot { kind: .Ott })
     assert !act0 && h0 && !sug0
 
     let prop = retake.mixer.no_proposals()
     prop.master.insert("ott_depth", 80.0f32)
     apply_event(mut s, .Proposals { proposals: prop })
     assert s.mix.entry("", .MasterDepth).suggested == .Some(80.0f32)
-    let (_, h1, sug1, _) = hidden_master_fx(s)
+    let (_, h1, sug1) = slot_status(s,"",retake.mixer.Slot { kind: .Ott })
     assert h1 && sug1
 
+    show_panel(mut s,MASTER,.Ott)
     // Click the hollow suggestion ring on the MasterDepth dial to accept 80%.
-    step(mut w, mut sh, s)
-    let top = ui.key("root").child("body").child("rack").child("list").index(0)
+    panel_step(mut w,mut sh,s)
+    let top = ui.key("plugin")
     let knob = top.index(1).index(0).index(retake.mixer.Control.MasterDepth.index()).child("dial").child("hit")
     let .Some(k) = w.rect_of(knob) else { assert false; return }
     let pos = retake.mixer.Control.MasterDepth.spec().to_position(80.0)
     let ang = (pos - 0.5) * 4.712389
     let sx = k.x + 21.0 + 17.5 * std.f32.sin(ang)
     let sy = k.y + 21.0 - 17.5 * std.f32.cos(ang)
-    w.input_with(mut s, ui.Input.Down { x: sx, y: sy }, draw, on)
-    w.input_with(mut s, ui.Input.Up { x: sx, y: sy }, draw, on)
+    w.input_with(mut s, ui.Input.Down { x: sx, y: sy }, draw_plugin, on)
+    w.input_with(mut s, ui.Input.Up { x: sx, y: sy }, draw_plugin, on)
     assert s.mix.value("", .MasterDepth) == 80.0 && s.mix.entry("", .MasterDepth).suggested is .None
 
     // Double-click releases the hold (held = false, back to default 35%).
-    w.input_with(mut s, ui.Input.Down { x: k.x + 21.0, y: k.y + 21.0 }, draw, on)
-    w.input_with(mut s, ui.Input.Up { x: k.x + 21.0, y: k.y + 21.0 }, draw, on)
-    w.input_with(mut s, ui.Input.Down { x: k.x + 21.0, y: k.y + 21.0 }, draw, on)
-    w.input_with(mut s, ui.Input.Up { x: k.x + 21.0, y: k.y + 21.0 }, draw, on)
+    w.input_with(mut s, ui.Input.Down { x: k.x + 21.0, y: k.y + 21.0 }, draw_plugin, on)
+    w.input_with(mut s, ui.Input.Up { x: k.x + 21.0, y: k.y + 21.0 }, draw_plugin, on)
+    w.input_with(mut s, ui.Input.Down { x: k.x + 21.0, y: k.y + 21.0 }, draw_plugin, on)
+    w.input_with(mut s, ui.Input.Up { x: k.x + 21.0, y: k.y + 21.0 }, draw_plugin, on)
     assert !s.mix.entry("", .MasterDepth).held && s.mix.value("", .MasterDepth) == 35.0
     update(mut s, Msg.Undo)
     assert s.mix.entry("", .MasterDepth).held && s.mix.value("", .MasterDepth) == 80.0
 
     // Discrete SHAPE pill sets Bell in one click and SIDECHAIN steps to Lane 1.
+    show_panel(mut s,MASTER,.Eq)
     let bell_id = top.index(0).index(0).index(retake.mixer.Control.MasterBand1Shape.index()).child("shape_box").child("pills").child("s1")
-    step(mut w, mut sh, s)
+    panel_step(mut w,mut sh,s)
     let .Some(b) = w.rect_of(bell_id) else { assert false; return }
-    w.input_with(mut s, ui.Input.Down { x: b.x + b.w * 0.5, y: b.y + b.h * 0.5 }, draw, on)
-    w.input_with(mut s, ui.Input.Up { x: b.x + b.w * 0.5, y: b.y + b.h * 0.5 }, draw, on)
+    w.input_with(mut s, ui.Input.Down { x: b.x + b.w * 0.5, y: b.y + b.h * 0.5 }, draw_plugin, on)
+    w.input_with(mut s, ui.Input.Up { x: b.x + b.w * 0.5, y: b.y + b.h * 0.5 }, draw_plugin, on)
     assert s.mix.value("", .MasterBand1Shape) == 1.0 && s.mix.entry("", .MasterBand1Shape).held
 
+    show_panel(mut s,MASTER,.Comp)
+    panel_step(mut w,mut sh,s)
     let sc_next = top.index(2).index(1).index(retake.mixer.Control.MasterKey.index()).child("key_box").child("next")
     let .Some(sn) = w.rect_of(sc_next) else { assert false; return }
-    w.input_with(mut s, ui.Input.Down { x: sn.x + sn.w * 0.5, y: sn.y + sn.h * 0.5 }, draw, on)
-    w.input_with(mut s, ui.Input.Up { x: sn.x + sn.w * 0.5, y: sn.y + sn.h * 0.5 }, draw, on)
+    w.input_with(mut s, ui.Input.Down { x: sn.x + sn.w * 0.5, y: sn.y + sn.h * 0.5 }, draw_plugin, on)
+    w.input_with(mut s, ui.Input.Up { x: sn.x + sn.w * 0.5, y: sn.y + sn.h * 0.5 }, draw_plugin, on)
     assert s.mix.value("", .MasterKey) == 1.0 && s.mix.entry("", .MasterKey).held
 
+    show_panel(mut s,MASTER,.Eq)
     // Slow fine (Shift) drag on an EQ node at 20 Hz accumulates instead of stalling.
     update(mut s, Msg.RackSet { control: .MasterBand1Hz, value: 20.0 })
     assert s.mix.value("", .MasterBand1Hz) == 20.0
@@ -1576,10 +1594,11 @@ test "Change.Mix undoes by lane id and never overwrites another track or inserts
     assert s2.mix.lanes.lookup("").is_none()
 }
 
-test "Close clears grip, curve_drag and drag; FxPage clears grip; toggle_loop clamps negative start" {
+test "Close clears grip, curve_drag and drag; Mixer clears grip; toggle_loop clamps negative start" {
     let s = loaded()
     s.grip = .Some(Grip { lane: 0, control: .Level, x: 10.0, pos: 0.5 })
-    update(mut s, Msg.FxPage { master: false, page: 1 })
+    update(mut s, Msg.Mixer)
+    update(mut s, Msg.Mixer)
     assert s.grip is .None
 
     s.grip = .Some(Grip { lane: 0, control: .Level, x: 10.0, pos: 0.5 })

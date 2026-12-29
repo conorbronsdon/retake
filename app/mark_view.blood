@@ -209,6 +209,9 @@ pub fn work_light(p: Palette, b: MarkBox, clock: f32, still: bool) -> (ui.LiveBo
     let u = turn - std.f32.floor(turn)
     let a = std.f32.max(u * (wide + long) - long, 0.0)
     let z = std.f32.min(u * (wide + long), wide)
+    // Quarter points add up exactly, so the line never passes the end of the box.
+    a = std.f32.floor(a * 4.0) / 4.0
+    z = std.f32.floor(z * 4.0) / 4.0
     let run = if still { ui.Rect.new(0.0, 0.0, wide, 3.0) } else { ui.Rect.new(a, 0.0, std.f32.max(z - a, 0.0), 3.0) }
     (glow, ui.LiveBox { fill: p.accent, rect: .Some(run) })
 }

@@ -28,7 +28,8 @@ pub enum IoCmd {
     ViewTake { take: u64 }
     /// Put the files of a take back and make it current.
     MakeCurrent { take: u64 }
-    Claim { lane: str, control: retake.mixer.Control, entry: retake.mixer.Entry }
+    ClaimChain { patches: Vec<retake.mixer.StripPatch> }
+    Claim { lane: str, inst: u64 = 0, control: retake.mixer.Control, entry: retake.mixer.Entry }
     /// The slot the person hears. A load never goes into it.
     Listening { slot: u32 }
     /// Words typed into a draft that was not sent.
@@ -1138,7 +1139,8 @@ priv fn Io.run_cmd(mut io: Io, move cmd: IoCmd, sets: std.sync.Channel<SetMsg>, 
         .ListTakes => io.list_takes(events)?,
         .ViewTake { take } => io.viewing = take,
         .MakeCurrent { take } => io.make_current(take, events)?,
-        .Claim { lane, control, entry } => update_claim(io.dir, lane, control, entry)?,
+        .ClaimChain { patches } => update_chain_claim(io.dir,patches)?,
+        .Claim { lane, control, entry, inst } => update_claim(io.dir, lane, control, entry,inst)?,
         .Listening { slot } => io.listening = std.num.min(slot.to_u64(), 1),
         .Words { mark, words } => {
             if io.mark_id(mark) is .Some(id) {
@@ -1363,7 +1365,7 @@ priv struct ClaimFile {
 
 /// Puts one hand-moved control into the claim. Other entries stay as claimed, so an outside
 /// edit cannot hide behind a later hand move. Never creates the file.
-priv fn update_claim(dir: str, lane: str, control: retake.mixer.Control, entry: retake.mixer.Entry)
+priv fn update_claim(dir: str, lane: str, control: retake.mixer.Control, entry: retake.mixer.Entry, inst: u64 = 0)
     needs { std.sys.Fs } fails { retake.song.SongError }
 {
     let path = std.path.join(dir, ".retake/claim.json")
@@ -1371,11 +1373,21 @@ priv fn update_claim(dir: str, lane: str, control: retake.mixer.Control, entry: 
     let claim = retake.song.read_json<ClaimFile>(path)?
     let spec = control.spec()
     if spec.scope == .Master {
-        claim.mixer.master.insert(spec.key.clone(), entry)
+        claim.mixer.master.insert(retake.mixer.instance_key(spec.key,inst), entry)
     } else {
         let strip = claim.mixer.lanes.lookup(lane) ?? Map.new()
-        strip.insert(spec.key.clone(), entry)
+        strip.insert(retake.mixer.instance_key(spec.key,inst), entry)
         claim.mixer.lanes.insert(lane.clone(), strip)
     }
     retake.song.write_json(path, claim)?
+}
+
+fn update_chain_claim(dir: str, patches: Vec<retake.mixer.StripPatch>)
+    needs { std.sys.Fs } fails { retake.song.SongError }
+{
+    let path = std.path.join(dir, ".retake/claim.json")
+    if !retake.song.file_exists(path) { return }
+    let claim = retake.song.read_json<ClaimFile>(path)?
+    for patch in patches { let _ = claim.mixer.apply_patch(patch) }
+    retake.song.write_json(path,claim)?
 }

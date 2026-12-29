@@ -117,3 +117,9 @@ void retake_bg_order_front(void) {
 int32_t retake_menu_audio_clip(const uint8_t *input, uint64_t len, uint8_t *out, uint64_t cap) {
     return -1;
 }
+
+// The desktop host orders its own window in Window.set_visible.
+void retake_bg_front_plugin(const uint8_t *title, uint64_t len) {
+    (void)title;
+    (void)len;
+}

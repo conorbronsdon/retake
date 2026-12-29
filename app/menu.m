@@ -4,7 +4,7 @@
 #import <AppKit/AppKit.h>
 #include <stdint.h>
 
-enum { SETTINGS = 1, EXPORT = 2, PANEL = 3, MAKE = 4, BACK = 5, ADD_TRACK = 6, DEL_TRACK = 7, MIDI_LEARN = 8, MIDI_MAPS = 9, TAKE = 1000 };
+enum { SETTINGS = 1, EXPORT = 2, PANEL = 3, MAKE = 4, BACK = 5, ADD_TRACK = 6, DEL_TRACK = 7, MIDI_LEARN = 8, MIDI_MAPS = 9, MIXER = 10, TAKE = 1000 };
 #define WAITING 16u
 
 static uint64_t waiting[WAITING];
@@ -61,6 +61,9 @@ uint64_t retake_menu_install(void) {
         [view insertItem:entry(@"MIDI Learn", MIDI_LEARN, @"M") atIndex:2];
         [view insertItem:entry(@"MIDI Mappings…", MIDI_MAPS, @"") atIndex:3];
         [view insertItem:[NSMenuItem separatorItem] atIndex:4];
+        NSMenuItem *mixer = entry(@"Mixer", MIXER, [NSString stringWithFormat:@"%C", (unichar)NSF3FunctionKey]);
+        mixer.keyEquivalentModifierMask = 0;
+        [view insertItem:mixer atIndex:2];
         NSMenu *file = add_menu(bar, @"File", 1);
         [file addItem:entry(@"New Track…", ADD_TRACK, @"N")];
         [file addItem:entry(@"Delete Track", DEL_TRACK, @"\b")];

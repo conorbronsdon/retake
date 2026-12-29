@@ -1,0 +1,223 @@
+namespace retake.app
+
+fn add_insert(mut s: State, lane: u64, kind: retake.mixer.Plugin) {
+    insert_action(mut s,.Drop { origin: Origin { kind },lane,gap: 8 })
+}
+
+test "console drag moves a second COMP, window follows through undo and copy has its own entries" {
+    let s = loaded()
+    update(mut s,Msg.Mixer)
+    add_insert(mut s,0,.Comp)
+    add_insert(mut s,0,.Comp)
+    assert s.mix.chain("bass") == ["comp","comp@2"] && s.undo.len() == 2
+    update(mut s,Msg.RackSet { lane: 0,control: .Threshold,inst: 1,value: -31.0 })
+    assert s.mix.value("bass",.Threshold) == -16.0 && s.mix.value("bass",.Threshold,1) == -31.0
+    let origin = Origin { kind: .Comp,inst: 1,source: .Some((0,1)) }
+    let g = console_geometry(s)
+    let x = 56.0f32
+    let y = g.line(1)+8.0
+    for _ in 0..2u64 {
+        insert_action(mut s,.Press { origin,x,y,copy: false })
+        insert_action(mut s,.Up { x: x+3.0,y,copy: false })
+    }
+    assert s.windows.len() == 1 && s.windows[0].target.title(s) == "Bass · COMP 2"
+    let token = s.windows[0].token
+    for cancel in [true,false] {
+        insert_action(mut s,.Press { origin,x,y,copy: false })
+        insert_action(mut s,.Move { x: g.master_x+10.0,y,copy: false })
+        if cancel { update(mut s,Msg.Close) }
+        insert_action(mut s,.Up { x: -1.0,y,copy: false })
+        assert s.console && s.undo.len() == 3 && s.mix.chain("bass").len() == 2
+    }
+    for copy in [true,false] {
+        insert_action(mut s,.Press { origin,x,y,copy })
+        insert_action(mut s,.Up { x: g.master_x+16.0,y,copy })
+        assert s.undo.len() == 4 && s.mix.value("",.MasterThreshold) == -31.0
+        assert s.mix.entry("",.MasterThreshold).held && s.mix.value("",.MasterCompOn) == 1.0
+        assert s.windows[0].token == token
+        if copy { assert s.windows[0].target.id == "bass" && s.mix.chain("bass").len() == 2 }
+        else { assert s.windows[0].target.title(s) == "Master · COMP" && s.mix.chain("bass").len() == 1 }
+        undo(mut s)
+        assert s.windows[0].target.title(s) == "Bass · COMP 2"
+        assert s.mix.chain("").is_empty() && s.mix.value("bass",.CompOn,1) == 1.0
+    }
+    insert_action(mut s,.Drop { origin,lane: 0,gap: 0 })
+    assert s.mix.chain("bass") == ["comp@2","comp"]
+    undo(mut s)
+    assert s.mix.chain("bass") == ["comp","comp@2"]
+    insert_action(mut s,.Remove { lane: 0,at: 1 })
+    assert s.windows.is_empty() && s.mix.entry("bass",.CompOn,1).held && s.mix.value("bass",.CompOn,1) == 0.0
+    undo(mut s)
+    assert s.mix.value("bass",.CompOn,1) == 1.0
+    undo(mut s)
+    assert s.mix.value("bass",.Threshold,1) == -16.0
+    undo(mut s)
+    assert s.mix.chain("bass") == ["comp"]
+}
+
+test "console geometry pins master on narrow and last pages and refuses a full strip" {
+    for page in 0..6u64 {
+        let g = console_layout(860.0,480.0,15,page)
+        assert console_layout(860.0,480.0,15,page,true).fader_h >= 64.0
+        assert g.strip_w(0) >= 146.0 && g.master_x+g.master_w == 860.0
+        assert g.count <= g.capacity && g.start+g.count <= 15 && g.fader_h >= 64.0
+        for lane in g.start..g.start+g.count {
+            for k in 0..9u64 { assert g.hit(g.x(lane)+5.0,g.line(k)) == .Some((lane,k)) }
+        }
+        assert g.hit(850.0,g.line(2)) == .Some((MASTER,2u64))
+        assert g.hit(860.0,g.line(0)).is_none() && g.hit(30.0,g.header-1.0).is_none()
+    }
+    let s = loaded()
+    for _ in 0..5u64 { add_insert(mut s,0,.Eq) }
+    assert s.undo.len() == 4 && !s.mix_notice.is_empty()
+    for _ in 0..4u64 { add_insert(mut s,0,.Ott) }
+    add_insert(mut s,1,.Finish)
+    let source = Origin { kind: .Finish, source: .Some((1,0)) }
+    insert_action(mut s,.Drop { origin: source,lane: 0,gap: 4 })
+    assert s.mix_notice.contains("full") && s.mix.chain("kick") == ["finish"] && s.undo.len() == 9
+}
+
+test "console scene F3 palette drag click and vertical fader use the displayed geometry" {
+    let s = loaded()
+    s.win_w = 860.0
+    s.win_h = 600.0
+    let w = ui.Scene.open<Msg>(68,860.0,600.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    step(mut w,mut sh,s)
+    w.input_with(mut s,ui.Input.Key { key: .F { n: 3 } },draw,on)
+    assert s.console
+    step(mut w,mut sh,s)
+    let base = ui.key("root").child("body").child("console")
+    let .Some(add) = w.rect_of(base.child("palette").child("add2")) else { assert false; return }
+    let g = console_geometry(s)
+    let x = g.x(0)+50.0
+    let y = g.line(0)+60.0
+    w.input_with(mut s,ui.Input.Down { x: add.x+12.0,y: add.y+12.0 },draw,on)
+    w.input_with(mut s,ui.Input.Move { x,y },draw,on)
+    assert s.insert_drag is .Some(d) && d.moved
+    step(mut w,mut sh,s)
+    w.input_with(mut s,ui.Input.Up { x,y },draw,on)
+    assert s.mix.chain("bass") == ["comp"]
+    step(mut w,mut sh,s)
+    let strip = base.child("strips").index(0)
+    let .Some(r) = w.rect_of(strip.child("slots").index(0).child("line").child("name")) else { assert false; return }
+    assert (r.y-(48.0+g.line(0))).abs() < 1.1
+    w.input_with(mut s,ui.Input.Down { x,y },draw,on)
+    w.input_with(mut s,ui.Input.Up { x,y },draw,on)
+    assert s.windows.len() == 1
+    let .Some(f) = w.rect_of(strip.child("fader").child("gain").child("hit")) else { assert false; return }
+    assert (f.h-g.fader_h).abs() < 1.0 && f.y+f.h < 528.0
+    w.input_with(mut s,ui.Input.Down { x: f.x+50.0,y: f.y+22.0 },draw,on)
+    w.input_with(mut s,ui.Input.Move { x: f.x+50.0,y: f.y+41.0 },draw,on)
+    w.input_with(mut s,ui.Input.Up { x: f.x+50.0,y: f.y+41.0 },draw,on)
+    assert s.mix.value("bass",.Level) < -1.0 && s.mix.entry("bass",.Level).held
+    let .Some(master) = w.rect_of(base.child("strips").index(MASTER)) else { assert false; return }
+    assert (master.x-g.master_x).abs() <= 1.0 && master.x+master.w <= 860.0
+}
+
+test "console chain claim contains only touched entries, including instance 2, and preserves frozen files" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = temp()
+        song_fixture(dir)
+        let path = std.path.join(dir,".retake/claim.json")
+        try { std.sys.Fs.make_dir_all(std.path.join(dir,".retake"))? } catch { _ => {} }
+        put(path,r#"{"mark":1,"take":1,"mixer":{"master":{},"lanes":{}},"frozen":{"rules.json":"abc"}}"#)
+        let _ = session(dir) { s, _events, _cmds =>
+            add_insert(mut s,0,.Comp)
+            add_insert(mut s,0,.Comp)
+            update(mut s,Msg.Slide { lane: 0,control: .Threshold,inst: 1,ev: .Step { dir: -1,fine: false } })
+            insert_action(mut s,.Drop { origin: Origin { kind: .Comp,inst: 1,source: .Some((0,1)) },lane: MASTER,gap: 0 })
+        }
+        let text = read(path)
+        assert text.contains("comp_on@2") && text.contains("threshold@2") && text.contains("abc")
+        assert text.contains("master_chain") && text.contains("lane_chains") && !text.contains("tone")
+        drop_dir(dir)
+    }
+}
+
+test "MIDI Learn binds, filters, controls and unmaps only the second compressor" {
+    let s = loaded()
+    add_insert(mut s,0,.Comp)
+    add_insert(mut s,0,.Comp)
+    let cc = MidiMsg { status: 0xB0u8,d1: 74u8,d2: 0u8 }
+    update(mut s,Msg.MidiLearnPick { lane: 0,control: .Threshold,inst: 1 })
+    assert learn_target_label(s,0,.Threshold,1) == "Bass · COMP 2 · Threshold"
+    assert is_learning_target(s,0,.Threshold,1) && !is_learning_target(s,0,.Threshold)
+    assert handle_midi_learn_cc(mut s,cc)
+    update(mut s,Msg.MidiLearn)
+    assert active_cc_filter(s).blocks(cc)
+    assert s.settings.midi_mappings[0].control == "threshold@2"
+    assert mapping_for_control(s,0,.Threshold,1).is_some() && mapping_for_control(s,0,.Threshold).is_none()
+    assert handle_midi_learn_cc(mut s,cc)
+    assert s.mix.value("bass",.Threshold,1) == -40.0 && s.mix.value("bass",.Threshold) == -16.0
+    update(mut s,Msg.MidiUnmapTarget { lane: 0,control: .Threshold,inst: 1 })
+    assert !active_cc_filter(s).blocks(cc) && !handle_midi_learn_cc(mut s,cc)
+}
+
+test "console menus add, reorder and copy across strips without dragging" {
+    let s = loaded()
+    s.win_w = 860.0
+    s.win_h = 600.0
+    s.console = true
+    let w = ui.Scene.open<Msg>(68,860.0,600.0)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let body = ui.key("root").child("body")
+    let slots = body.child("console").child("strips").index(0).child("slots")
+    let menu = body.child("menu_at").child("choices")
+    for key in [slots.index(0).child("line").child("empty"),menu.child("add2"),
+        slots.index(1).child("line").child("empty"),menu.child("add0"),
+        slots.index(1).child("line").child("options"),menu.child("up"),
+        slots.index(0).child("line").child("options"),menu.child("copy"),menu.child("dest${MASTER}")] {
+        step(mut w,mut sh,s)
+        let .Some(box) = w.rect_of(key) else { assert false; return }
+        let x = box.x+box.w/2.0
+        let y = box.y+box.h/2.0
+        assert y > 48.0 && y < 528.0
+        w.input_with(mut s,ui.Input.Down { x,y },draw,on)
+        w.input_with(mut s,ui.Input.Up { x,y },draw,on)
+    }
+    assert s.mix.chain("bass") == ["eq","comp"] && s.mix.chain("") == ["eq"]
+    assert s.undo.len() == 4 && s.insert_menu.is_none()
+}
+
+test "the first touch saves a legacy chain and an unavailable slot survives the next edit" {
+    let s = loaded()
+    s.mix = retake.mixer.parse_state(r#"{"master":{},"lanes":{"bass":{"eq_on":{"value":1,"held":false},"threshold":{"value":-22,"held":false}}}}"#)?
+    assert s.mix.saved_chain("bass").is_none() && s.mix.chain("bass") == ["eq","comp"]
+    update(mut s,Msg.Slide { lane: 0,control: .Pan,ev: .Step { dir: 1,fine: false } })
+    assert s.mix.saved_chain("bass") == .Some(["eq","comp"])
+    s.mix.store_chain("bass",.Some(["future/processor","eq","comp"]))
+    insert_action(mut s,.Click { origin: Origin { kind: .Unavailable,source: .Some((0,0)) } })
+    assert s.windows.is_empty() && s.mix_notice.contains("Unavailable")
+    add_insert(mut s,0,.Finish)
+    assert s.mix.chain("bass") == ["future/processor","eq","comp","finish"]
+    assert s.mix.entry("bass",.LaneFinish).held && s.mix.value("bass",.LaneFinish) == 1.0
+    undo(mut s)
+    assert s.mix.chain("bass") == ["future/processor","eq","comp"]
+}
+
+test "every meter level is accepted by the frame at many window sizes" {
+    let s = loaded()
+    s.console = true
+    let refused: u64 = 0
+    for size in 0..12u64 {
+        s.win_w = 860.0 + size.to_f32() * 97.0
+        s.win_h = 600.0 + size.to_f32() * 31.0
+        let w = ui.Scene.open<Msg>(68, s.win_w, s.win_h)
+        w.prefer(ui.MotionPref.Instant)
+        let sh = ui.Window.headless(.Dark)
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let g = console_geometry(s)
+        let values: [ui.LiveBox; 33] = [ui.LiveBox { fill: ui.Color.clear() }; 33]
+        for i in 0..200u64 {
+            for k in 0..g.count + 1 {
+                values[k] = ui.LiveBox { fill: ui.Color.srgb(255, 255, 255, 1.0), rect: .Some(meter_rect(g.fader_h - 24.0, (i * 7 + k * 13).to_f32() / 1500.0)) }
+            }
+            if !sh.core.fb.apply_live(values[0..g.count + 1]) { refused += 1 }
+        }
+    }
+    assert refused == 0
+}

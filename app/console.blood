@@ -1,0 +1,288 @@
+/// Coordinates are relative to the body, immediately below the title bar.
+/// A page always has room for the master. Empty space on the last page
+/// doesn't change the widths or shift the master to the left.
+namespace retake.app
+
+pub struct ConsoleLayout {
+    pub start: u64, pub count: u64, pub capacity: u64, pub last: u64
+    pub width: f32, pub master_x: f32, pub master_w: f32
+    pub height: f32, pub header: f32, pub name_h: f32, pub slot_h: f32
+    pub row_h: f32, pub fader_h: f32
+}
+
+pub fn console_layout(width: f32, height: f32, lanes: u64, page: u64, learn: bool = false) -> ConsoleLayout {
+    let master_w = std.f32.clamp(width*0.15,168.0,198.0)
+    let room = std.f32.max(1.0,width-master_w-12.0)
+    let capacity = std.num.max(1u64,std.f32.floor(room/148.0).to_u64())
+    let last = (std.num.max(lanes,1u64)-1)/capacity
+    let start = std.num.min(page,last)*capacity
+    let count = std.num.min(capacity,lanes-start)
+    let w = std.f32.min(208.0,room/std.num.max(1u64,std.num.min(lanes,capacity)).to_f32())
+    let header = 44.0 + if learn && height >= 516.0 { 36.0 } else { 0.0 }
+    let large = height-header >= 530.0
+    let name_h: f32 = if large { 42.0 } else { 32.0 }
+    let slot_h: f32 = if large { 29.0 } else { 24.0 }
+    let row_h: f32 = if large { 32.0 } else { 24.0 }
+    let fader_h = height-header-name_h-slot_h*8.0-row_h*3.0-64.0
+    ConsoleLayout { start, count, capacity, last, width: w, master_x: width-master_w,
+        master_w, height, header, name_h, slot_h, row_h, fader_h }
+}
+
+pub fn console_geometry(s: State) -> ConsoleLayout {
+    console_layout(s.win_w,layout_of(s).body_h,lane_count(s),s.mix_page,s.midi_learn)
+}
+
+pub fn ConsoleLayout.x(g: ConsoleLayout, lane: u64) -> f32 {
+    if lane == MASTER { g.master_x } else { (lane-std.num.min(lane,g.start)).to_f32()*g.width }
+}
+
+pub fn ConsoleLayout.strip_w(g: ConsoleLayout, lane: u64) -> f32 {
+    if lane == MASTER { g.master_w } else { g.width-2.0 }
+}
+
+pub fn ConsoleLayout.line(g: ConsoleLayout, gap: u64) -> f32 {
+    g.header+g.name_h+gap.to_f32()*g.slot_h
+}
+
+pub fn ConsoleLayout.hit(g: ConsoleLayout, x: f32, y: f32) -> Option<(u64,u64)> {
+    if y < g.header || y >= g.height { return .None }
+    for i in 0..g.count+1 {
+        let lane = if i == g.count { MASTER } else { g.start+i }
+        if x >= g.x(lane) && x < g.x(lane)+g.strip_w(lane) {
+            let at = std.f32.clamp((y-g.line(0))/g.slot_h,0.0,8.0)
+            return .Some((lane,std.f32.round(at).to_u64()))
+        }
+    }
+    .None
+}
+
+const METER_W: f32 = 8.0
+
+/// The bar of a vertical meter, `level` 0..1 of `h`. Quarter points add up exactly in f32.
+/// Without that, `y + height` can pass `h` by a rounding error, and `apply_live` refuses all bars.
+pub fn meter_rect(h: f32, level: f32) -> ui.Rect {
+    let whole = std.f32.floor(h*4.0)/4.0
+    let fill = std.f32.floor(whole*level*4.0)/4.0
+    ui.Rect.new(0.0,whole-fill,METER_W,fill)
+}
+
+pub fn console_live(s: State, p: Palette, c: retake.mixer.Controls, mut out: [ui.LiveBox]) -> u64 {
+    let g = console_geometry(s)
+    let h = g.fader_h-24.0
+    for i in 0..g.count+1 {
+        let lane = if i == g.count { MASTER } else { g.start+i }
+        let peak = if !s.playing { 0.0 } else if lane == MASTER { c.master_peak() } else { c.lane_peak(lane) }
+        out[i] = ui.LiveBox { fill: if lane == MASTER { p.text } else { lane_hue(p,lane) },
+            rect: .Some(meter_rect(h,meter_fill(peak))) }
+    }
+    g.count+1
+}
+
+fn mini_control(mut v: ui.View<Msg>, s: State, p: Palette, lane: u64, c: retake.mixer.Control, g: ConsoleLayout) {
+    let e = s.mix.entry(lane_id(s,lane),c)
+    let spec = c.spec()
+    let w = g.strip_w(lane)
+    let value = if c == .Pan {
+        if e.value == 0.0 { "C" } else { "${e.value.abs().to_u64()}${if e.value < 0.0 { "L" } else { "R" }}" }
+    } else if spec.is_off(e.value) { "Off" } else { number1(e.value) }
+    let badge = midi_learn_badge(s,lane,c)
+    let learn = learn_state(s,lane,c)
+    v.row_ix(c.index(),ui.Box { w: .Fill,h: .Fixed { pt: g.row_h },gap: 4.0,align: .Center,justify: .Center }) { mut v =>
+        v.text_box("name",spec.title,.Fixed { pt: 32.0 },.Hug,text_st(mut v,10.0,p.muted))
+        retake_slider(mut v,"slider",spec,e,lane,w-98.0,p,learn)
+        v.text_box("amount",if learn > 1 { badge } else { value },.Fixed { pt: 38.0 },.Hug,
+            v.style(ui.Style { font: ui.Font { tabular_digits: true,..ui.Font.sized(10.0,0u8) },color: .Some(if e.held { p.accent } else { p.text }),text_align: .Some(ui.TextAlign.Right) }))
+    }
+}
+
+fn master_readout(mut v: ui.View<Msg>, s: State, p: Palette, g: ConsoleLayout, i: u64) {
+    let labels: [str;3] = ["Loudness","Output peak","Limiter GR"]
+    let units: [str;3] = ["LUFS","dBFS","dB"]
+    let db = s.rack_levels[if i == 0 { 0u64 } else { i+1 }]
+    let amount = if s.playing && db > -100.0 { number1(db) } else { "—" }
+    v.row_ix(100+i,ui.Box { w: .Fill,h: .Fixed { pt: g.row_h },align: .Center }) { mut v =>
+        v.spacer("a",.Fixed { pt: 10.0 },.Hug)
+        v.text("label",labels[i],text_st(mut v,11.0,p.muted))
+        v.spacer("space",.Fill,.Hug)
+        v.text("amount","${amount} ${units[i]}",text_st(mut v,11.0,p.text))
+        v.spacer("b",.Fixed { pt: 10.0 },.Hug)
+    }
+}
+
+fn console_fader(mut v: ui.View<Msg>, s: State, p: Palette, lane: u64, h: f32, live: u64) {
+    let c: retake.mixer.Control = if lane == MASTER { .MasterLevel } else { .Level }
+    let e = s.mix.entry(lane_id(s,lane),c)
+    let spec = c.spec()
+    let travel = h-24.0
+    let y = travel*(1.0-spec.to_position(e.value))+12.0
+    let home = travel*(1.0-spec.to_position(0.0))+12.0
+    let hint = if e.suggested is .Some(sug) { travel*(1.0-spec.to_position(sug))+12.0 } else { -100.0 }
+    let ink = if e.held { p.accent } else { p.text }
+    v.row("fader",ui.Box { w: .Fill,h: .Fixed { pt: h },justify: .Center,align: .Center,gap: 8.0 }) { mut v =>
+        v.stack("gain",ui.Box { w: .Fixed { pt: 84.0 },h: .Fill }) { mut v =>
+            let st = v.style(ui.Style { bg: .Some(ui.Color.clear()),color: .Some(ui.Color.clear()),font: ui.Font.sized(0.0,0u8),
+                pad: ui.Insets.zero(),focus_for: v.scope_id().child("hit") })
+            v.button_box("hit",spoken("Level",spec,e),.Fill,.Fill,st,Msg.Nothing)
+            v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
+                let x = -ev.y-ev.rect.y
+                match ev.kind {
+                    .Down { clicks,.. } => {
+                        if clicks >= 2 { return .Send(Msg.Slide { lane,control: c,ev: .Release }) }
+                        if (ev.y-hint).abs() <= 6.0 && (ev.y-y).abs() > 5.0 { return .Send(Msg.Slide { lane,control: c,ev: .Accept }) }
+                        .Send(Msg.Slide { lane,control: c,ev: .Grab { x } })
+                    },
+                    .Move => .Send(Msg.Slide { lane,control: c,ev: .Drag { x,travel,fine: ev.mods.shift } }),
+                    .Up { .. } | .Cancel => .Send(Msg.Slide { lane,control: c,ev: .Drop }),
+                    .Key { key,.. } => match key {
+                        .Up | .Right => .Send(Msg.Slide { lane,control: c,ev: .Step { dir: 1,fine: ev.mods.shift } }),
+                        .Down | .Left => .Send(Msg.Slide { lane,control: c,ev: .Step { dir: -1,fine: ev.mods.shift } }),
+                        _ => .Pass,
+                    },
+                    _ => .Pass,
+                }
+            })
+            v.stack("art",ui.Box.fill()) { mut v =>
+                v.decorative()
+                let t: Vec<ui.engine.TriInst> = []
+                quad(mut t,52.0,12.0,h-12.0,56.0,12.0,h-12.0,p.track)
+                let lo = std.f32.min(y,home)
+                let hi = std.f32.max(y,home)
+                quad(mut t,53.0,lo,hi,55.0,lo,hi,ink)
+                let ticks: [f32;9] = [12.0,6.0,0.0,-6.0,-12.0,-18.0,-24.0,-36.0,-48.0]
+                let last = -100.0f32
+                for i in 0..ticks.len() {
+                    let db = ticks[i]
+                    if db > spec.max { continue }
+                    let at = 12.0+(1.0-spec.to_position(db))*travel
+                    let col = if db == 0.0 { p.text } else { p.muted }
+                    quad(mut t,32.0,at,at+1.0,if db == 0.0 { 46.0 } else { 39.0 },at,at+1.0,col)
+                    if db == 0.0 || ((at-home).abs() >= 15.0 && at-last >= 15.0) {
+                        let pad = v.style(ui.Style { pad: ui.Insets { left: 7.0,top: at-6.0,right: 0.0,bottom: 0.0 } })
+                        v.col_ix(i,ui.Box { style: pad }) { mut v =>
+                            v.text("db","${db.to_i64()}",text_st(mut v,10.0,col))
+                        }
+                        last = at
+                    }
+                }
+                if hint >= 0.0 {
+                    quad(mut t,41.0,hint-1.0,hint+1.0,67.0,hint-1.0,hint+1.0,p.accent)
+                }
+                v.rect("scale",ui.Box.fill())
+                v.tris(t.view_of())
+                let pad = v.style(ui.Style { pad: ui.Insets { left: 40.0,top: y-10.0,right: 0.0,bottom: 0.0 } })
+                v.col("cap",ui.Box { style: pad }) { mut v =>
+                    let face = v.style(ui.Style { gradient: .Some(ui.Gradient { from: ink,to: ui.Color.mix_srgb(ink,p.muted,0.45),vertical: true }),radius: 5.0,
+                        shadow_blur: 8.0,shadow_dy: 2.0,shadow_alpha: if p.dark { 0.6 } else { 0.25 } })
+                    v.col("thumb",ui.Box { w: .Fixed { pt: 28.0 },h: .Fixed { pt: 20.0 },style: face,justify: .Center }) { mut v =>
+                        v.rect("notch",ui.Box { w: .Fill,h: .Fixed { pt: 2.0 },style: fill_st(mut v,p.bg) })
+                    }
+                }
+            }
+        }
+        v.stack("meter",ui.Box { w: .Fixed { pt: METER_W },h: .Fixed { pt: travel },style: fill_st(mut v,p.fill) }) { mut v =>
+            v.row("level",ui.Box { w: .Fill,h: .Fill,style: fill_st(mut v,lane_hue(p,lane)) }) { mut v =>
+                let _ = v.live_box(live.to_u32())
+            }
+        }
+        // Balances the scale, so the fader, its value and the M key share the center line.
+        v.spacer("balance",.Fixed { pt: 0.0 },.Hug)
+    }
+    v.row("value",ui.Box { w: .Fill, h: .Fixed { pt: 26.0 },justify: .Center,align: .Center }) { mut v =>
+        if s.typing is .Some(t) && t.control == c && t.lane == lane {
+            v.field("field","Level",t.text,ui.FieldSpec { w: .Fixed { pt: 90.0 },h: .Fixed { pt: 24.0 } },{ move text => Msg.TypeText { text } })
+            v.on_key(.Enter,ui.Mods {},Msg.TypeDone { apply: true })
+            v.on_key(.Escape,ui.Mods {},Msg.TypeDone { apply: false })
+        } else {
+            let badge = midi_learn_badge(s,lane,c)
+            let shown = if s.midi_learn && !badge.is_empty() { badge } else { spec.format(e.value) }
+            let st = v.style(ui.Style { font: ui.Font { tabular_digits: true,..ui.Font.sized(12.0,ui.FACE_MEDIUM) },color: .Some(ink),
+                bg: .Some(p.track_bg),hover_bg: .Some(p.fill),border: .Some(p.line),border_w: 1.0,radius: 6.0,
+                text_align: .Some(ui.TextAlign.Center),pad: ui.Insets.zero(),focus_for: v.scope_id().child("db") })
+            v.button_box("db",shown,.Fixed { pt: 84.0 },.Fixed { pt: 24.0 },st,Msg.Type { lane,control: c })
+        }
+    }
+}
+
+/// A key with a word, in the look of the R, M and S keys.
+fn wide_key(mut v: ui.View<Msg>, key: str, label: str, p: Palette, move m: Msg) {
+    let st = v.style(ui.Style { font: ui.Font.sized(11.0,ui.FACE_MEDIUM),color: .Some(p.text),bg: .Some(key_face(p)),hover_bg: .Some(p.track),
+        text_align: .Some(ui.TextAlign.Center),radius: 7.0,pad: ui.Insets.zero(),focus_for: v.scope_id().child(key) })
+    v.button_box(key,label,.Fixed { pt: 72.0 },.Fixed { pt: 24.0 },st,m)
+}
+
+fn console_strip(mut v: ui.View<Msg>, s: State, p: Palette, g: ConsoleLayout, lane: u64, live: u64) {
+    let master = lane == MASTER
+    let width = g.strip_w(lane)
+    let hue = if master { p.text } else { lane_hue(p,lane) }
+    let id = lane_id(s,lane)
+    let names = s.mix.chain(id)
+    let bg = if master { ui.Color.mix_srgb(p.panel,p.text,0.04) } else { p.panel }
+    v.col_ix(lane,ui.Box { w: .Fixed { pt: width },h: .Fill,style: fill_st(mut v,bg) }) { mut v =>
+        v.rect("color",ui.Box { w: .Fill,h: .Fixed { pt: 4.0 },style: fill_st(mut v,hue) })
+        v.row("title",ui.Box { w: .Fill,h: .Fixed { pt: g.name_h-4.0 },gap: 7.0,align: .Center }) { mut v =>
+            v.spacer("a",.Fixed { pt: 3.0 },.Hug)
+            if !master { v.text("number","${lane+1}",text_st(mut v,11.0,p.muted)) }
+            let name = if master { "Master" } else { lane_name(s,lane) }
+            v.text_box("name",name,.Fill,.Hug,v.style(ui.Style { font: ui.Font.sized(13.0,ui.FACE_MEDIUM),color: .Some(p.text) }))
+        }
+        v.col("slots",ui.Box { w: .Fill,h: .Fixed { pt: g.slot_h*8.0 } }) { mut v =>
+            for k in 0..8u64 { insert_row(mut v,s,p,g,lane,k,names) }
+        }
+        if master {
+            for i in 0..3u64 { master_readout(mut v,s,p,g,i) }
+        } else {
+            mini_control(mut v,s,p,lane,.Space,g)
+            mini_control(mut v,s,p,lane,.Echo,g)
+            mini_control(mut v,s,p,lane,.Pan,g)
+        }
+        console_fader(mut v,s,p,lane,g.fader_h,live)
+        v.row("keys",ui.Box { w: .Fill,h: .Fixed { pt: 38.0 },gap: 6.0,align: .Center,justify: .Center }) { mut v =>
+            if master {
+                wide_key(mut v,"send","Reverb",p,Msg.OpenPlugin { lane,slot: retake.mixer.Slot { kind: .Reverb } })
+                wide_key(mut v,"limit","Limiter",p,Msg.OpenPlugin { lane,slot: retake.mixer.Slot { kind: .Limiter } })
+            } else {
+                if s.cur is .Some(t) && audio_lane(t,lane) { v.spacer("r",.Fixed { pt: 24.0 },.Hug) }
+                else { arm_letter(mut v,s.armed == .Some(lane),p,Msg.Arm { lane }) }
+                letter(mut v,"m","M",s.mix.value(id,.Mute) > 0.5,p,Msg.Mute { lane },learn_state(s,lane,.Mute))
+                letter(mut v,"s","S",s.mix.value(id,.Solo) > 0.5,p,Msg.Solo { lane },learn_state(s,lane,.Solo))
+            }
+        }
+    }
+}
+
+pub fn console_view(mut v: ui.View<Msg>, s: State, p: Palette) {
+    let g = console_geometry(s)
+    v.col("console",ui.Box.fill()) { mut v =>
+        v.row("palette",ui.Box { w: .Fill,h: .Fixed { pt: 44.0 },gap: 8.0,align: .Center }) { mut v =>
+            if s.midi_learn && g.header == 44.0 {
+                midi_learn_banner(mut v,s,p)
+            } else {
+                v.spacer("a",.Fixed { pt: 6.0 },.Hug)
+                v.text("label","Inserts",text_st(mut v,12.0,p.muted))
+                for i in 0..4u64 {
+                    let plugin = retake.mixer.plugin_at(i)
+                    insert_handle(mut v,"add${i}",plugin.label(),64.0,p,p.text,Origin { kind: plugin })
+                }
+                if s.win_w >= 1100.0 { v.text("help","Drag to insert  ·  Option-drag to copy",text_st(mut v,11.0,p.muted)) }
+                v.spacer("gap",.Fill,.Hug)
+                midi_learn_pill(mut v,s,p)
+            }
+            if g.last > 0 {
+                text_button(mut v,"prev","‹",30.0,p.text,p,Msg.MixPage { page: if g.start == 0 { 0 } else { g.start/g.capacity-1 } })
+                v.text("range","${g.start+1}–${g.start+g.count} of ${lane_count(s)}",text_st(mut v,11.0,p.muted))
+                text_button(mut v,"next","›",30.0,p.text,p,Msg.MixPage { page: std.num.min(g.last,g.start/g.capacity+1) })
+            }
+            v.spacer("end",.Fixed { pt: 8.0 },.Hug)
+        }
+        if g.header > 44.0 { midi_learn_banner(mut v,s,p) }
+        v.row("strips",ui.Box { w: .Fill,h: .Fill }) { mut v =>
+            for i in 0..g.count {
+                console_strip(mut v,s,p,g,g.start+i,i)
+                v.spacer("space${i}",.Fixed { pt: 2.0 },.Hug)
+            }
+            v.spacer("gap",.Fill,.Hug)
+            console_strip(mut v,s,p,g,MASTER,g.count)
+        }
+    }
+    insert_overlay(mut v,s,p,g)
+}

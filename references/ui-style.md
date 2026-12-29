@@ -94,14 +94,14 @@ This section wins over "Select first, then mark" for a drag on a note.
 - A choice that is not possible is not in the menu.
 
 ## Mixer
-- Closed lane (default): name, 2 pt level meter, Mute, Solo. No slider, no value, no arrow. The mixer column is 200 pt wide; the timeline gets the rest.
-- Click the lane name, or press Enter on the focused lane: the lane opens in place. Its row grows and the lanes below move down, so names and blocks stay aligned. Opening is 120 to 180 ms, or instant with reduced motion.
-- Open lane: a strip across the mixer and timeline width, below the lane's own row. First line: Level, Pan, Tone, Drive, Space. Second line, smaller: Echo, Low cut, Punch, Pump. Each has its name, slider and value with plain word. It is open on purpose, so text is welcome here.
-- One lane is open at a time. Click the name again, or press Esc, to close it. Shift + click keeps others open.
-- Slider: 2 pt track, 10 pt handle. Held = accent handle in a different shape. Suggested = hollow second handle.
-- A closed lane still tells the truth: a small accent dot after the name if any control is held, a hollow ring if the AI suggests a value. Hover and the screen reader say which, such as "Level held at -8 dB".
-- Mute and Solo: plain centered letters, no box, muted color. On = filled. Hit area stays 24 pt.
-- The meter has no visible track when silent.
+
+- Keep the arrange view quiet. A closed track shows its color bar, number, name, live meter and keys. Click its name or press Enter to show its controls below all tracks. Shift-click keeps other tracks open. Use a solid dot for a held value and a hollow ring for a suggestion.
+- **Mixer** in the transport, F3 and **View → Mixer** on macOS switch the timeline area to the console. Keep the transport in place. X stays Undo.
+- Give each track at least 146 pt. Page tracks with ‹ and › and show the visible range. Pin the master to the right. Use the same geometry for drawing, hit testing and the insertion line.
+- Start a strip with the 4 pt lane hue, number and name. Align eight slots across strips. Follow with Space, Echo, Pan, a long vertical fader with its meter alongside, the value and Record, Mute and Solo. The fader, its value and Mute share the center line. A key at rest has a quiet face and no outline. The master shows loudness, peak and limiter reduction in place of sends and pan.
+- Keep the palette in the header. Each slot has power, name, a menu and remove. An insert is a rounded chip with its name at the left. Only the first empty slot shows `+`; the others stay blank until the pointer is on them. An empty slot opens the insert menu. Show a short label at the pointer and a line at the destination after 4 pt of movement. Offer the same actions through menus. Esc or a drop outside cancels.
+- Use neutral surfaces and 4.5:1 text contrast in both themes. Save the orange accent for held and suggested values. Leave room around the 0 dB label on short faders. Use live boxes for meter bars.
+- Each plugin opens in a native window titled with the strip and instance, such as **Bass · COMP 2**. Share the same graph, dial, power, caption and meter designs on every strip. Cyan shows live signal. Draw a spectrum only in an open EQ window. Keep Reverb and Limiter on the master, separate from the movable inserts.
 
 ## Surfaces
 - Two surfaces: the background, and one panel color for track headers, ruler, top bar and transport.
@@ -115,9 +115,8 @@ This section wins over "Select first, then mark" for a drag on a note.
 - Pins: 18 pt, number centered.
 
 ## Lower area
-- Master is one closed line: "Master", loudness, the same dot or ring. A click opens its six sliders in the same strip style.
-- Moment: with no selection it takes no space. With one, one line: title and code line. Its sliders open with a click too.
-- The closed lower area is one line high, not 240 pt. The lanes get the space.
+- Keep the arrange controls compact. The closed master shows its label and loudness. A click opens its sliders. Insert editing belongs in plugin windows.
+- Give Moment a line for the title and code only when there is a selection. Leave the remaining space to the tracks.
 
 ## Side panel, bars
 - Active tab in text color, the others muted. No tab boxes.

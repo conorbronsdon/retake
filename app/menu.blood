@@ -68,6 +68,7 @@ pub fn menu_msg(code: u64) -> Option<Msg> {
     if code == 6 { return .Some(Msg.TrackMenu) }
     if code == 7 { return .Some(Msg.DeleteActiveTrack) }
     if code == 8 { return .Some(Msg.MidiLearn) }
+    if code == 10 { return .Some(Msg.Mixer) }
     if code == 9 { return .Some(Msg.MidiMapMenu) }
     .None
 }

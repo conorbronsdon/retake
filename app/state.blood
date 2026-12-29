@@ -91,10 +91,10 @@ pub enum Msg {
     DeleteTrack { lane: u64 }
     DeleteActiveTrack
     MidiLearn
-    MidiLearnPick { lane: u64, control: retake.mixer.Control }
+    MidiLearnPick { lane: u64, control: retake.mixer.Control, inst: u64 = 0 }
     MidiLearnCancel
     MidiUnmap { index: u64 }
-    MidiUnmapTarget { lane: u64, control: retake.mixer.Control }
+    MidiUnmapTarget { lane: u64, control: retake.mixer.Control, inst: u64 = 0 }
     MidiToggleFollow { index: u64 }
     MidiToggleInvert { index: u64 }
     MidiClearAll
@@ -116,16 +116,20 @@ pub enum Msg {
     ClickLane { lane: u64, shift: bool }
     FocusLane { lane: u64 }
     OpenMaster
-    FxPage { master: bool, page: u64 }
+    Mixer
+    MixPage { page: u64 }
+    Insert { action: InsertAction }
+    OpenPlugin { lane: u64, slot: retake.mixer.Slot }
+    ClosePlugin
     BandPick { band: u64 }
-    BandStart { band: u64, x: f32, y: f32 }
-    BandMove { x: f32, y: f32, fine: bool }
-    RackSet { control: retake.mixer.Control, value: f32 }
-    FxToggle { lane: u64, control: retake.mixer.Control }
+    BandStart { band: u64, x: f32, y: f32, inst: u64 = 0, lane: u64 = retake.mixer.MAX_LANES }
+    BandMove { x: f32, y: f32, fine: bool, inst: u64 = 0, lane: u64 = retake.mixer.MAX_LANES }
+    RackSet { control: retake.mixer.Control, value: f32, inst: u64 = 0, lane: u64 = retake.mixer.MAX_LANES }
+    FxToggle { lane: u64, control: retake.mixer.Control, inst: u64 = 0 }
     Close
-    Slide { lane: u64, control: retake.mixer.Control, ev: SliderEv }
+    Slide { lane: u64, control: retake.mixer.Control, ev: SliderEv, inst: u64 = 0 }
     /// Type a value instead of dragging.
-    Type { lane: u64, control: retake.mixer.Control }
+    Type { lane: u64, control: retake.mixer.Control, inst: u64 = 0 }
     TypeText { text: str }
     TypeDone { apply: bool }
     Undo
@@ -200,7 +204,7 @@ pub enum Msg {
 }
 
 @derive(Copy)
-pub struct Grip { pub lane: u64, pub control: retake.mixer.Control, pub x: f32, pub pos: f32 }
+pub struct Grip { pub inst: u64 = 0, pub lane: u64, pub control: retake.mixer.Control, pub x: f32, pub pos: f32 }
 
 /// A stretch of the song, in one lane or all of them.
 @derive(Copy)
@@ -220,7 +224,7 @@ pub struct CurveDrag { pub lane: u64, pub param: u64, pub x: f32, pub y: f32, pu
 /// The open 320 pt field.
 pub struct Field { pub mark: MarkRef, pub words: str, pub sel: Select }
 
-pub struct Typing { pub lane: u64, pub control: retake.mixer.Control, pub text: str }
+pub struct Typing { pub inst: u64 = 0, pub lane: u64, pub control: retake.mixer.Control, pub text: str }
 
 pub struct State {
     pub takes: Vec<TakeItem> = []
@@ -295,21 +299,21 @@ pub struct State {
     /// Lanes with an open strip. At rest, no slider exists.
     pub open: Vec<bool> = []
     pub master_open: bool = false
-    pub band: u64 = 0
-    pub band_moved: bool = false
-    pub band_drag: Option<BandDrag> = .None
-    pub fx_page: u64 = 0
-    pub fx_master: bool = false
+    pub console: bool = false
+    pub mix_page: u64 = 0
+    pub insert_drag: Option<InsertDrag> = .None
+    pub insert_menu: Option<InsertMenu> = .None
+    pub mix_notice: str = ""
+    pub mix_until: f32 = 0.0
+    pub panel: Panel = Panel {}
+    pub windows: Vec<WindowTarget> = []
+    pub window_serial: u64 = 0
     pub last_open: u64 = 0
     pub typing: Option<Typing> = .None
     pub span: Span = Span { t0: 0.0, dur: 1.0 }
     pub playing: bool = false
     /// Playback position in seconds.
     pub pos: f32 = 0.0
-    pub meters: retake.mixer.RackMeters = retake.mixer.RackMeters {}
-    pub comp_history: [f32;90] = [0.0;90]
-    pub limit_history: [f32;90] = [0.0;90]
-    pub history_pos: u64 = 0
     pub rack_levels: [f32; 4] = [-120.0,-120.0,-120.0,0.0]
     pub lufs: f32 = -120.0
     pub loop_on: Option<Select> = .None
@@ -408,7 +412,7 @@ pub fn song_seconds(s: State) -> f32 {
 pub fn curve_rows(s: State, lane: u64) -> u64 {
     let .Some(t) = s.cur else { return 0 }
     if lane >= t.info.len() || t.info[lane].params.is_empty() { return 0 }
-    let lower: f32 = if s.master_open && s.fx_page == 0 { 208.0 } else { 152.0 }
+    let lower: f32 = if s.master_open { 208.0 } else { 152.0 }
     let strips = std.num.max(open_strips(s), 1).to_f32()
     let room = s.win_h - 48.0 - 72.0 - 1.0 - lower - 148.0 - lane_count(s).to_f32() * 32.0
     let fit = std.num.clamp(std.f32.floor(room / (strips * 44.0)), 1.0, 4.0).to_u64()
@@ -436,7 +440,7 @@ pub fn open_strips(s: State) -> u64 {
 pub fn layout_of(s: State) -> Layout {
     let total: f32 = 0.0
     for h in strip_heights(s) { total = total + h }
-    layout(s.win_w, s.win_h, lane_count(s), total, if s.master_open && s.fx_page == 0 { 1 } else { 0 }, s.fx_page != 0 || strip_lane(s).is_some(), s.midi_learn)
+    layout(s.win_w, s.win_h, lane_count(s), total, if s.master_open { 1 } else { 0 }, strip_lane(s).is_some(), s.midi_learn)
 }
 
 /// A fitted view always shows the whole take, including on narrow screens.
@@ -481,34 +485,42 @@ pub fn sources_in(s: State, sel: Select, most: u64) -> Vec<str> {
 
 // ---- mixer ----
 
-priv fn remember(mut s: State, lane: u64, control: retake.mixer.Control) {
+priv fn remember(mut s: State, lane: u64, control: retake.mixer.Control, inst: u64 = 0) {
     let id = if control.spec().scope == .Master { "" } else { lane_id(s, lane) }
     if control.spec().scope != .Master && id.is_empty() { return }
-    let e = s.mix.entry(id, control)
-    remember_change(mut s, .Mix { lane_id: id, control, entry: e })
+    let e = s.mix.entry(id, control,inst)
+    remember_change(mut s, .Mix { lane_id: id, control, inst, entry: e })
 }
 
 priv fn changed(mut s: State) { s.out.push(.Mix { proposals_done: false }) }
 
-priv fn by_hand(mut s: State, lane: u64, control: retake.mixer.Control, value: f32) {
-    s.mix.set_by_hand(lane_id(s, lane), control, value)
-    touched(mut s, lane, control)
+fn by_hand(mut s: State, lane: u64, control: retake.mixer.Control, value: f32, inst: u64 = 0) {
+    s.mix.set_by_hand(lane_id(s, lane), control, value,inst)
+    touched(mut s, lane, control,inst)
 }
 
 /// A hand move. It also goes to the claim of a mark in work, so that `retake check` does
 /// not read it as tampering. Proposals and outside edits of mixer.json never come here.
-priv fn touched(mut s: State, lane: u64, control: retake.mixer.Control) {
-    let id = lane_id(s, lane)
-    let entry = s.mix.entry(id, control)
-    s.out.push(.Io { cmd: .Claim { lane: id, control, entry } })
+priv fn touched(mut s: State, lane: u64, control: retake.mixer.Control, inst: u64 = 0) {
+    let id = if control.spec().scope == .Master { "" } else { lane_id(s,lane) }
+    let first = s.mix.saved_chain(id).is_none()
+    if first {
+        let names = s.mix.chain(id)
+        s.mix.store_chain(id,.Some(names))
+    }
+    if first || (control.spec().kind == .Toggle && retake.mixer.plugin_of(control).is_some()) {
+        s.out.push(.Io { cmd: .ClaimChain { patches: [s.mix.patch(id)] } })
+    }
+    let entry = s.mix.entry(id, control,inst)
+    s.out.push(.Io { cmd: .Claim { lane: id, control, inst, entry } })
     changed(mut s)
 }
 
-priv fn toggle(mut s: State, lane: u64, control: retake.mixer.Control) {
-    if lane >= lane_count(s) { return }
-    remember(mut s, lane, control)
-    let on = s.mix.value(lane_id(s, lane), control) >= 0.5
-    by_hand(mut s, lane, control, if on { 0.0 } else { 1.0 })
+priv fn toggle(mut s: State, lane: u64, control: retake.mixer.Control, inst: u64 = 0) {
+    if control.spec().scope == .Lane && lane >= lane_count(s) { return }
+    remember(mut s, lane, control,inst)
+    let on = s.mix.value(lane_id(s, lane), control,inst) >= 0.5
+    by_hand(mut s, lane, control, if on { 0.0 } else { 1.0 },inst)
 }
 
 /// The stored source range supports all songs. Only offer keys present in this one.
@@ -519,43 +531,43 @@ pub fn slider_spec(s: State, control: retake.mixer.Control) -> retake.mixer.Spec
 }
 
 /// One slider event. A click never moves the value; a drag is relative.
-pub fn slide(mut s: State, lane: u64, control: retake.mixer.Control, ev: SliderEv) {
-    let id = lane_id(s, lane)
+pub fn slide(mut s: State, lane: u64, control: retake.mixer.Control, ev: SliderEv, inst: u64 = 0) {
+    let id = if control.spec().scope == .Master { "" } else { lane_id(s,lane) }
     let spec = slider_spec(s, control)
-    let value = s.mix.value(id, control)
+    let value = s.mix.value(id, control,inst)
     match ev {
         .Grab { x } => {
-            remember(mut s, lane, control)
-            s.grip = .Some(Grip { lane, control, x, pos: spec.to_position(value) })
-            by_hand(mut s, lane, control, value)
+            remember(mut s, lane, control,inst)
+            s.grip = .Some(Grip { lane, control, inst, x, pos: spec.to_position(value) })
+            by_hand(mut s, lane, control, value,inst)
         },
         .Drag { x, fine, travel } => {
-            if s.grip is .Some(g) && g.lane == lane && g.control == control && travel > 0.0 {
+            if s.grip is .Some(g) && g.lane == lane && g.control == control && g.inst == inst && travel > 0.0 {
                 let gain: f32 = if fine { 0.1 } else { 1.0 }
                 let pos = std.f32.clamp(g.pos + (x - g.x) / travel * gain, 0.0, 1.0)
-                s.grip = .Some(Grip { lane, control, x, pos })
+                s.grip = .Some(Grip { lane, control, inst, x, pos })
                 let next = spec.from_position(pos)
-                if next != value { by_hand(mut s, lane, control, next) }
+                if next != value { by_hand(mut s, lane, control, next,inst) }
             }
         },
         .Drop => s.grip = .None,
         .Step { dir, fine } => {
-            remember(mut s, lane, control)
-            by_hand(mut s, lane, control, spec.nudge(value, dir.to_f32(), fine))
+            remember(mut s, lane, control,inst)
+            by_hand(mut s, lane, control, spec.nudge(value, dir.to_f32(), fine),inst)
         },
         .Release => {
-            remember(mut s, lane, control)
+            remember(mut s, lane, control,inst)
             s.grip = .None
             let ids: Vec<str> = [id.clone()]
-            s.mix.release(retake.mixer.default_state(ids.view_of()), id, control)
-            touched(mut s, lane, control)
+            s.mix.release(retake.mixer.default_state(ids.view_of()), id, control,inst)
+            touched(mut s, lane, control,inst)
         },
         .Accept => {
-            if s.mix.entry(id, control).suggested is .Some(_) {
-                remember(mut s, lane, control)
+            if s.mix.entry(id, control,inst).suggested is .Some(_) {
+                remember(mut s, lane, control,inst)
                 s.grip = .None
-                s.mix.accept(id, control)
-                touched(mut s, lane, control)
+                s.mix.accept(id, control,inst)
+                touched(mut s, lane, control,inst)
             }
         },
     }
@@ -568,16 +580,20 @@ pub fn undo(mut s: State) {
         let last = s.undo.len() - 1
         let change = try { s.undo.remove(last)? } catch { _ => return }
         match move change {
-            .Band { band, hz, db } => {
-                put_back_id(mut s, "", rack_band(band,1), hz)
-                put_back_id(mut s, "", rack_band(band,0), db)
+            .Chain { patches, follow } => {
+                apply_chain(mut s,patches,follow,false)
                 return
             },
-            .Mix { lane_id, control, entry } => {
+            .Band { lane_id, inst, band, hz, db } => {
+                put_back_id(mut s, lane_id, rack_band(band,1,lane_id.is_empty()), hz,inst)
+                put_back_id(mut s, lane_id, rack_band(band,0,lane_id.is_empty()), db,inst)
+                return
+            },
+            .Mix { lane_id, control, inst, entry } => {
                 if control.spec().scope != .Master && (lane_id.is_empty() || (s.cur is .Some(t) && !t.lane_ids.contains(lane_id))) {
                     continue
                 }
-                put_back_id(mut s, lane_id, control, entry)
+                put_back_id(mut s, lane_id, control, entry,inst)
                 return
             },
             .Notes { edits } => {
@@ -620,22 +636,22 @@ pub fn undo(mut s: State) {
 }
 
 /// Puts back the entry from before a hand move. Keyed by lane id so track deletion never targets the wrong track.
-priv fn put_back_id(mut s: State, id: str, control: retake.mixer.Control, entry: retake.mixer.Entry) {
+priv fn put_back_id(mut s: State, id: str, control: retake.mixer.Control, entry: retake.mixer.Entry, inst: u64 = 0) {
     let spec = control.spec()
     if spec.scope == .Master {
-        s.mix.master.insert(spec.key.clone(), entry)
+        s.mix.master.insert(retake.mixer.instance_key(spec.key,inst), entry)
         s.grip = .None
-        s.out.push(.Io { cmd: .Claim { lane: "", control, entry: s.mix.entry("", control) } })
+        s.out.push(.Io { cmd: .Claim { lane: "", control, inst, entry } })
         changed(mut s)
         return
     }
     if id.is_empty() { return }
     if s.cur is .Some(t) && !t.lane_ids.contains(id) { return }
     let strip = s.mix.lanes.lookup(id) ?? Map.new()
-    strip.insert(spec.key.clone(), entry)
+    strip.insert(retake.mixer.instance_key(spec.key,inst), entry)
     s.mix.lanes.insert(id.clone(), strip)
     s.grip = .None
-    s.out.push(.Io { cmd: .Claim { lane: id.clone(), control, entry: s.mix.entry(id, control) } })
+    s.out.push(.Io { cmd: .Claim { lane: id.clone(), control, inst, entry } })
     changed(mut s)
 }
 
@@ -1078,7 +1094,6 @@ priv fn pin_at(mut s: State, x: f32, w: f32) {
 
 priv fn toggle_lane(mut s: State, lane: u64, keep: bool) {
     if lane >= s.open.len() { return }
-    s.fx_page = 0
     if s.open[lane] {
         s.open[lane] = false
         return
@@ -1221,11 +1236,11 @@ pub fn update(mut s: State, move msg: Msg) {
         .DeleteTrack { lane } => delete_track(mut s, lane),
         .DeleteActiveTrack => delete_active_track(mut s),
         .MidiLearn => toggle_midi_learn(mut s),
-        .MidiLearnPick { lane, control } => midi_learn_pick(mut s, lane, control),
+        .MidiLearnPick { lane, control, inst } => midi_learn_pick(mut s, lane, control,inst),
         .MidiLearnCancel => s.learn_target = .None,
         .MidiUnmap { index } => midi_unmap_index(mut s, index),
-        .MidiUnmapTarget { lane, control } => {
-            midi_unmap_target(mut s, lane, control)
+        .MidiUnmapTarget { lane, control,inst } => {
+            midi_unmap_target(mut s, lane, control,inst)
             s.learn_target = .None
         },
         .MidiToggleFollow { index } => midi_toggle_follow(mut s, index),
@@ -1309,68 +1324,76 @@ pub fn update(mut s: State, move msg: Msg) {
         .ClickLane { lane, shift } => toggle_lane(mut s, lane, shift),
         .FocusLane { lane } => s.focus = .Some(lane_button_id(lane)),
         .OpenMaster => {
-            s.fx_page = 0
             s.master_open = !s.master_open
         },
-        .FxPage { master, page } => {
+        .MixPage { page } => { s.mix_page = page; s.insert_menu = .None },
+        .Insert { action } => insert_action(mut s,action),
+        .Mixer => {
+            insert_action(mut s,.Cancel)
+            s.console = !s.console
             s.grip = .None
             s.typing = .None
-            s.band_drag = .None
-            s.fx_master = master
-            s.fx_page = page
+            s.drawer = false
         },
-        .RackSet { control, value } => {
+        .OpenPlugin { lane, slot } => open_plugin(mut s,lane,slot),
+        .ClosePlugin => s.panel.close = true,
+        .RackSet { control, value, lane, inst } => {
+            let id = lane_id(s,lane)
             if s.midi_learn {
-                midi_learn_pick(mut s, 0, control)
+                midi_learn_pick(mut s, lane, control,inst)
                 return
             }
-            if s.mix.value("", control) != value || !s.mix.entry("", control).held {
-                remember(mut s, 0, control)
-                by_hand(mut s, 0, control, value)
+            if s.mix.value(id,control,inst) != value || !s.mix.entry(id,control,inst).held {
+                remember(mut s, lane, control,inst)
+                by_hand(mut s, lane, control, value,inst)
             }
         },
         .BandPick { band } => {
-            s.band = band
+            s.panel.band = band
             s.typing = .None
-            s.band_drag = .None
+            s.panel.band_drag = .None
         },
-        .BandStart { band, x, y } => {
-            s.band = band
+        .BandStart { band, x, y, lane, inst } => {
+            let id = lane_id(s,lane)
+            s.panel.band = band
             s.typing = .None
-            let hz = rack_band(band, 1)
-            let db = rack_band(band, 0)
-            s.band_drag = .Some(BandDrag {
+            let hz = rack_band(band, 1,id.is_empty())
+            let db = rack_band(band, 0,id.is_empty())
+            s.panel.band_drag = .Some(BandDrag {
                 x, y,
-                hz_pos: hz.spec().to_position(s.mix.value("", hz)),
-                db_pos: db.spec().to_position(s.mix.value("", db)),
+                hz_pos: hz.spec().to_position(s.mix.value(id,hz,inst)),
+                db_pos: db.spec().to_position(s.mix.value(id,db,inst)),
             })
-            s.band_moved = false
+            s.panel.band_moved = false
         },
-        .BandMove { x, y, fine } => {
-            let hz = rack_band(s.band, 1)
-            let db = rack_band(s.band, 0)
-            if s.band_drag is .Some(d) {
+        .BandMove { x, y, fine, lane, inst } => {
+            let id = lane_id(s,lane)
+            let hz = rack_band(s.panel.band, 1,id.is_empty())
+            let db = rack_band(s.panel.band, 0,id.is_empty())
+            if s.panel.band_drag is .Some(d) {
                 let scale: f32 = if fine { 0.1 } else { 1.0 }
                 let hz_pos = std.f32.clamp(d.hz_pos + (x - d.x) * scale, 0.0, 1.0)
                 let db_pos = std.f32.clamp(d.db_pos + (d.y - y) * scale, 0.0, 1.0)
-                s.band_drag = .Some(BandDrag { x, y, hz_pos, db_pos })
+                s.panel.band_drag = .Some(BandDrag { x, y, hz_pos, db_pos })
                 let next_hz = hz.spec().from_position(hz_pos)
                 let next_db = db.spec().from_position(db_pos)
-                let cur_hz = s.mix.value("", hz)
-                let cur_db = s.mix.value("", db)
+                let cur_hz = s.mix.value(id,hz,inst)
+                let cur_db = s.mix.value(id,db,inst)
                 if next_hz != cur_hz || next_db != cur_db {
-                    if !s.band_moved {
-                        let change = Change.Band { band: s.band, hz: s.mix.entry("", hz), db: s.mix.entry("", db) }
+                    if !s.panel.band_moved {
+                        let change = Change.Band { lane_id: id.clone(), inst, band: s.panel.band, hz: s.mix.entry(id,hz,inst), db: s.mix.entry(id,db,inst) }
                         remember_change(mut s, change)
-                        s.band_moved = true
+                        s.panel.band_moved = true
                     }
-                    if next_hz != cur_hz { by_hand(mut s, 0, hz, next_hz) }
-                    if next_db != cur_db { by_hand(mut s, 0, db, next_db) }
+                    if next_hz != cur_hz { by_hand(mut s, lane, hz, next_hz,inst) }
+                    if next_db != cur_db { by_hand(mut s, lane, db, next_db,inst) }
                 }
             }
         },
-        .FxToggle { lane, control } => if s.midi_learn { midi_learn_pick(mut s, lane, control) } else { toggle(mut s, lane, control) },
+        .FxToggle { lane, control, inst } => if s.midi_learn { midi_learn_pick(mut s, lane, control,inst) } else { toggle(mut s, lane, control,inst) },
         .Close => {
+            if s.insert_menu.is_some() || s.insert_drag.is_some() { insert_action(mut s,.Cancel); return }
+            if s.console && !s.settings_open && !s.midi_learn && !s.midi_map_open && !s.take_menu && !s.track_menu { update(mut s,Msg.Mixer); return }
             if s.loop_drag.is_some() { cancel_loop_drag(mut s); return }
             if s.recording is .Some(_) {
                 cancel_recording(mut s)
@@ -1425,7 +1448,6 @@ pub fn update(mut s: State, move msg: Msg) {
             }
             let had = open_strips(s) > 0
             for i in 0..s.open.len() { s.open[i] = false }
-            s.fx_page = 0
             s.master_open = false
             s.grip = .None
             s.curve_drag = .None
@@ -1437,26 +1459,29 @@ pub fn update(mut s: State, move msg: Msg) {
             s.open_mark = .None
             if had { s.focus = .Some(lane_button_id(s.last_open)) }
         },
-        .Slide { lane, control, ev } => {
+        .Slide { lane, control, ev, inst } => {
             if s.midi_learn {
-                if ev is .Grab { .. } || ev is .Accept { midi_learn_pick(mut s, lane, control) }
+                if ev is .Grab { .. } || ev is .Accept { midi_learn_pick(mut s, lane, control,inst) }
                 return
             }
-            slide(mut s, lane, control, ev)
+            slide(mut s, lane, control, ev,inst)
         },
-        .Type { lane, control } => {
+        .Type { lane, control, inst } => {
             if s.midi_learn {
-                midi_learn_pick(mut s, lane, control)
+                midi_learn_pick(mut s, lane, control,inst)
                 return
             }
-            if s.fx_master && s.fx_page != 0 && control.index() >= rack_band(0,0).index() && control.index() <= rack_band(3,3).index() {
-                s.band = (control.index()-rack_band(0,0).index())/4
+            let base = rack_band(0,0,control.spec().scope == .Master).index()
+            if control.index() >= base && control.index() < base+16 {
+                s.panel.band = (control.index()-base)/4
             }
-            s.typing = .Some(Typing { lane, control, text: "" })
-            s.focus = .Some(if s.fx_page == 0 { value_field_id(lane, control) } else { fx_field_id(control) })
+            s.typing = .Some(Typing { lane, control, inst, text: "" })
+            s.focus = .Some(if s.panel.active { rack_field_id(control) }
+                else if s.console { ui.key("root").child("body").child("console").child("strips").index(lane).child("value").child("field") }
+                else { value_field_id(lane, control) })
         },
         .TypeText { text } => if s.typing is .Some(t) {
-            s.typing = .Some(Typing { lane: t.lane, control: t.control, text: move text })
+            s.typing = .Some(Typing { inst: t.inst, lane: t.lane, control: t.control, text: move text })
         },
         .TypeDone { apply } => {
             let .Some(t) = s.typing.take() else { return }
@@ -1465,16 +1490,16 @@ pub fn update(mut s: State, move msg: Msg) {
                 let name = std.text.ascii_lower_str(t.text.trim().clone())
                 for i in 0..lane_count(s) {
                     if name == std.text.ascii_lower_str(lane_name(s, i)) {
-                        remember(mut s, t.lane, t.control)
-                        by_hand(mut s, t.lane, t.control, (i + 1).to_f32())
+                        remember(mut s, t.lane, t.control,t.inst)
+                        by_hand(mut s, t.lane, t.control, (i + 1).to_f32(),t.inst)
                         return
                     }
                 }
             }
             if parse_value(t.control, t.text) is .Some(v) {
                 if v > slider_spec(s, t.control).max { return }
-                remember(mut s, t.lane, t.control)
-                by_hand(mut s, t.lane, t.control, v)
+                remember(mut s, t.lane, t.control,t.inst)
+                by_hand(mut s, t.lane, t.control, v,t.inst)
             }
         },
         .Undo => undo(mut s),
@@ -1488,7 +1513,7 @@ pub fn update(mut s: State, move msg: Msg) {
         },
         .DeleteNote => {
             if s.midi_learn && s.learn_target is .Some(tgt) {
-                midi_unmap_target(mut s, tgt.lane, tgt.control)
+                midi_unmap_target(mut s, tgt.lane, tgt.control,tgt.inst)
                 s.learn_target = .None
                 return
             }
@@ -1881,7 +1906,7 @@ pub fn apply_event(mut s: State, move ev: IoEvent) {
                 }
                 if s.learn_target is .Some(tgt) && tgt.control.spec().scope == .Lane {
                     match remap_lane(s, prev_ids, tgt.lane) {
-                        .Some(nl) => s.learn_target = .Some(LearnTarget { lane: nl, control: tgt.control }),
+                        .Some(nl) => s.learn_target = .Some(LearnTarget { lane: nl, control: tgt.control,inst: tgt.inst }),
                         .None => s.learn_target = .None,
                     }
                 }

@@ -1,4 +1,4 @@
-/// Stereo finishing stage after the master inserts, before the safety limiter.
+/// Stereo finishing insert on a track or master.
 namespace retake.mixer
 
 @derive(Copy)
@@ -112,20 +112,20 @@ fn Ramp.finish_target(mut r: Ramp, value: f32, first: bool) {
     if first { r.snap() }
 }
 
-fn Finishing.tune(mut f: Finishing, c: Controls, first: bool) {
-    let cut = c.get(0, .Rumble)
-    let bass = c.get(0, .MonoBass)
-    let soft = c.get(0, .SoftClip) * 0.01
-    f.wet.finish_target(c.get(0, .FinishOn), first)
+fn Finishing.tune(mut f: Finishing, c: Controls, first: bool, lane: u64 = MAX_LANES, inst: u64 = 0) {
+    let cut = setting(c,lane,.LaneRumble,inst)
+    let bass = setting(c,lane,.LaneMono,inst)
+    let soft = setting(c,lane,.LaneClip,inst) * 0.01
+    f.wet.finish_target(setting(c,lane,.LaneFinish,inst), first)
     f.cut_mix.finish_target(if cut > 0.0 { 1.0 } else { 0.0 }, first)
     f.bass_mix.finish_target(if bass > 0.0 { 1.0 } else { 0.0 }, first)
     if cut > 0.0 { f.cut_hz.finish_target(cut, first) }
     if bass > 0.0 { f.bass_hz.finish_target(bass, first) }
-    f.width.finish_target(c.get(0, .Width) * 0.01, first)
-    f.tone.finish_target(c.get(0, .BalanceTilt), first)
-    f.push.finish_target(db_to_gain(c.get(0, .Push)), first)
+    f.width.finish_target(setting(c,lane,.LaneWidth,inst) * 0.01, first)
+    f.tone.finish_target(setting(c,lane,.LaneTilt,inst), first)
+    f.push.finish_target(db_to_gain(setting(c,lane,.LanePush,inst)), first)
     f.clip.finish_target(soft, first)
-    f.trim.finish_target(db_to_gain(c.get(0, .Trim)), first)
+    f.trim.finish_target(db_to_gain(setting(c,lane,.LaneTrim,inst)), first)
     if first { f.clipper.snap(soft > 0.0) }
 }
 

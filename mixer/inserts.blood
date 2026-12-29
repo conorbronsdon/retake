@@ -271,37 +271,47 @@ fn EqBand.step(mut b: EqBand, l: f32, r: f32) -> (f32, f32) {
 }
 
 struct Inserts {
-    bypass: bool = true
+    finish: Finishing = Finishing {}
+    block: BlockLevels = BlockLevels {}
+    monitor: bool = false
+    fft: bool = false
+    cursor: u64 = 0
     eq: [EqBand; 4] = [EqBand {}; 4], comp: Compressor = Compressor {}, ott: Ott = Ott {}
 }
 
-fn setting(c: Controls, lane: u64, control: Control) -> f32 {
-    c.get(lane, insert_control(lane == MAX_LANES, control))
+fn setting(c: Controls, lane: u64, control: Control, inst: u64) -> f32 {
+    c.get(lane, insert_control(lane == MAX_LANES, control),inst)
 }
 
-fn Inserts.tune(mut fx: Inserts, c: Controls, lane: u64, first: bool, count: u64) {
-    let eq = setting(c, lane, .EqOn) > 0.5
-    for i in 0..4u64 {
-        let k = Control.Band1Gain.index() + 4*i
-        let db = if eq { setting(c, lane, control_at(k)) } else { 0.0 }
-        if db != 0.0 || fx.eq[i].db != 0.0 || fx.eq[i].fade != 0 || fx.eq[i].pending {
-            fx.eq[i].tune(setting(c, lane, control_at(k+1)), db, setting(c, lane, control_at(k+2)), setting(c, lane, control_at(k+3)), first)
+fn Inserts.tune(mut fx: Inserts, c: Controls, lane: u64, first: bool, count: u64, inst: u64 = 0, kind: Plugin = .Unavailable) {
+    if kind == .Eq || kind == .Unavailable {
+        let eq = setting(c, lane, .EqOn,inst) > 0.5
+        for i in 0..4u64 {
+            let k = Control.Band1Gain.index() + 4*i
+            let db = if eq { setting(c, lane, control_at(k),inst) } else { 0.0 }
+            if db != 0.0 || fx.eq[i].db != 0.0 || fx.eq[i].fade != 0 || fx.eq[i].pending {
+                fx.eq[i].tune(setting(c, lane, control_at(k+1),inst), db, setting(c, lane, control_at(k+2),inst), setting(c, lane, control_at(k+3),inst), first)
+            }
         }
     }
-    let depth = if setting(c, lane, .OttOn) > 0.5 { setting(c, lane, .Depth) * 0.01 } else { 0.0 }
-    if depth > 0.0 && fx.ott.depth.cur == 0.0 && fx.ott.depth.target == 0.0 { fx.ott = Ott {} }
-    fx.ott.depth.aim(depth, 720)
-    if depth > 0.0 {
-        let time = setting(c, lane, .OttTime)
-        fx.ott.bands[0].det.tune(8.0*time, 180.0*time)
-        fx.ott.bands[1].det.tune(3.0*time, 120.0*time)
-        fx.ott.bands[2].det.tune(time, 80.0*time)
-        fx.ott.up = setting(c, lane, .Up) * 0.01
-        fx.ott.down = setting(c, lane, .Down) * 0.01
+    if kind == .Ott || kind == .Unavailable {
+        let depth = if setting(c, lane, .OttOn,inst) > 0.5 { setting(c, lane, .Depth,inst) * 0.01 } else { 0.0 }
+        if depth > 0.0 && fx.ott.depth.cur == 0.0 && fx.ott.depth.target == 0.0 { fx.ott = Ott {} }
+        fx.ott.depth.aim(depth, 720)
+        if depth > 0.0 {
+            let time = setting(c, lane, .OttTime,inst)
+            fx.ott.bands[0].det.tune(8.0*time, 180.0*time)
+            fx.ott.bands[1].det.tune(3.0*time, 120.0*time)
+            fx.ott.bands[2].det.tune(time, 80.0*time)
+            fx.ott.up = setting(c, lane, .Up,inst) * 0.01
+            fx.ott.down = setting(c, lane, .Down,inst) * 0.01
+        }
+        if first { fx.ott.depth.snap() }
     }
-    let on = setting(c, lane, .CompOn)
+    if kind != .Comp && kind != .Unavailable { return }
+    let on = setting(c, lane, .CompOn,inst)
     if on > 0.5 {
-        let key = setting(c, lane, .Key).to_u64()
+        let key = setting(c, lane, .Key,inst).to_u64()
         if first || (fx.comp.wet.cur == 0.0 && fx.comp.wet.target == 0.0) {
             fx.comp = Compressor { key, old_key: key, want_key: key, makeup_mix: Ramp.at(if key == 0 { 1.0 } else { 0.0 }) }
         } else if key != fx.comp.want_key {
@@ -318,42 +328,24 @@ fn Inserts.tune(mut fx: Inserts, c: Controls, lane: u64, first: bool, count: u64
             }
         }
         fx.comp.makeup_mix.aim(if key == 0 { 1.0 } else { 0.0 }, 960)
-        let hp_hz = setting(c, lane, .KeyHP)
+        let hp_hz = setting(c, lane, .KeyHP,inst)
         if hp_hz != fx.comp.last_hp_hz {
             fx.comp.last_hp_hz = hp_hz
             fx.comp.hp = cutoff_coef(hp_hz)
             fx.comp.hp_on = hp_hz > 20.0
         }
-        fx.comp.det.tune(setting(c, lane, .Attack), setting(c, lane, .Release))
-        fx.comp.threshold.aim(setting(c, lane, .Threshold), 960)
-        fx.comp.ratio.aim(setting(c, lane, .Ratio), 960)
+        fx.comp.det.tune(setting(c, lane, .Attack,inst), setting(c, lane, .Release,inst))
+        fx.comp.threshold.aim(setting(c, lane, .Threshold,inst), 960)
+        fx.comp.ratio.aim(setting(c, lane, .Ratio,inst), 960)
         if key > count { on = 0.0 }
     }
     fx.comp.wet.aim(on, 960)
     if first {
-        fx.ott.depth.snap()
         fx.comp.wet.snap()
         fx.comp.threshold.snap()
         fx.comp.ratio.snap()
         fx.comp.makeup_mix.snap()
     }
-    fx.bypass = !eq && on == 0.0 && depth == 0.0 && fx.ott.depth.cur == 0.0 && fx.comp.wet.cur == 0.0
-    for i in 0..4u64 {
-        if fx.eq[i].fade != 0 || fx.eq[i].pending { fx.bypass = false }
-    }
-}
-
-fn Inserts.step(mut fx: Inserts, l: f32, r: f32, kl: f32, kr: f32, okl: f32, okr: f32) -> (f32, f32) {
-    if fx.bypass { return (l, r) }
-    let x = l
-    let y = r
-    for i in 0..4u64 {
-        let (a, b) = fx.eq[i].step(x, y)
-        x = a
-        y = b
-    }
-    let (a, b) = fx.ott.step(x, y)
-    fx.comp.step(a, b, kl, kr, okl, okr)
 }
 
 /// Squared magnitude of the actual biquad on the unit circle, in dB.

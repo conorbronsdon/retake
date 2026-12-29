@@ -1,0 +1,140 @@
+namespace retake.mixer
+
+test "legacy reference render" {
+    let s = state_with([
+        (.CompOn,1.0),(.Threshold,-20.0),(.EqOn,1.0),(.Band2Gain,4.0),(.OttOn,1.0),
+        (.MasterLevel,-3.0),(.MasterCompOn,1.0),(.MasterOttOn,1.0),(.MasterEqOn,1.0),
+        (.MasterBand3Gain,-2.5),(.FinishOn,1.0),(.Width,72.0),(.Push,4.0),(.SoftClip,90.0),
+        (.Space,-8.0),(.Plate,35.0),(.Echo,-4.0)],true)
+    let set = one_lane(noise(16384,0.32,123))
+    let mix = render_mix(set,s,lane_ids().view_of(),120.0,1024)
+    for lane in ["a",""] { s.store_chain(lane,.Some(["eq","ott","comp","finish"])) }
+    assert mix == render_mix(set,s,lane_ids().view_of(),120.0,1024)
+    let sum = 0u64
+    for sample in mix { sum = (sum * 31 + sample.to_bits().to_u64()) % 100000000000003u64 }
+    // Captured from f5c8d8c on Apple silicon. Other platforms have different libm rounding.
+    if std.os.target() is .MacOs { assert sum == 51128487318716u64 }
+}
+
+test "chains round trip explicit empty, old, unknown, copied and removed" {
+    let old = parse_state(r#"{"master":{},"lanes":{"a":{"threshold":{"value":-22,"held":false}}}}"#)?
+    assert old.chain("a") == ["comp"] && old.saved_chain("a").is_none()
+    assert old.chain("").is_empty()
+    let x = old.clone()
+    x.store_chain("",.Some([]))
+    x.store_chain("a",.Some(["future.unit","comp"]))
+    x = parse_state(std.json.encode(x))?
+    assert x.saved_chain("").is_some() && x.chain("a")[0] == "future.unit"
+    assert slot_named("future.unit").kind == .Unavailable
+    assert render_mix(one_lane(noise(256,0.2,3)),x,lane_ids().view_of(),120.0,0) == noise(256,0.2,3)
+    let .Some(add) = x.transfer(.None,.Comp,"a",2,false) else { assert false; return }
+    for p in add.patches { let _ = x.apply_patch(p) }
+    assert x.chain("a")[2] == "comp@2" && x.entry("a",.CompOn,1).held
+    x.set_by_hand("a",.Threshold,-31.0,1)
+    let .Some(copy) = x.transfer(.Some(("a",2)),.Comp,"",0,true) else { assert false; return }
+    for p in copy.patches { let _ = x.apply_patch(p) }
+    assert x.entry("",.MasterThreshold).held && x.value("",.MasterThreshold) == -31.0
+    let .Some(remove) = x.remove_patch("a",2) else { assert false; return }
+    let undo = x.apply_patch(remove)
+    let ask = parse_proposals(r#"{"master":{"eq_on":1},"lanes":{"a":{"comp_on@2":1,"threshold@2":-11}}}"#)?
+    let y = merge(x,ask)
+    assert y.chain("") == ["comp","eq"] && y.chain("a") == ["future.unit","comp"]
+    assert y.value("a",.CompOn,1) == 0.0 && y.entry("a",.CompOn,1).suggested == .Some(1.0f32)
+    assert y.entry("a",.Threshold,1).suggested == .Some(-11.0f32)
+    let _ = y.apply_patch(undo)
+    let back = parse_state(std.json.encode(y))?
+    assert back.value("a",.CompOn,1) == 1.0 && back.value("a",.Threshold,1) == -31.0
+    assert back.chain("a") == ["future.unit","comp","comp@2"]
+}
+
+test "chain order is audible and each compressor has its own detector and dry key" {
+    let ids: Vec<str> = ["a","key"]
+    let set = LaneSet { frames: 12288, lanes: [sine(12288,440.0,0.1),sine(12288,300.0,0.7)], kicks: [], trim_db: 0.0 }
+    let s = default_state(ids.view_of())
+    s.set_by_hand("key",.Mute,1.0)
+    s.set_by_hand("a",.LaneFinish,1.0)
+    s.set_by_hand("a",.LanePush,9.0)
+    for i in 0..2u64 {
+        s.set_by_hand("a",.CompOn,1.0,i)
+        s.set_by_hand("a",.Threshold,-24.0,i)
+        s.set_by_hand("a",.Key,if i == 0 { 1.0 } else { 2.0 },i)
+    }
+    let c = Controls.new()
+    c.apply(s,ids.view_of())
+    c.play()
+    c.monitor_plugin(0,0,true,false)
+    c.monitor_plugin(0,1,true,false)
+    let m = Mixer.new(set.clone())
+    let out = Vec.filled<f32>(24576,0.0)
+    budgeted(mut m,c,mut out.items.slice_mut(0,out.len()))
+    let a = RackMeters {}
+    let b = RackMeters {}
+    c.read_plugin(mut a,0,Slot { kind: .Comp })
+    c.read_plugin(mut b,0,Slot { kind: .Comp,inst: 1 })
+    assert a.detector+12.0 < b.detector && b.comp < a.comp-6.0
+    s.set_by_hand("a",.Key,0.0)
+    let one = render_mix(set,s,ids.view_of(),120.0,0)
+    s.store_chain("a",.Some(["finish","comp","comp@2"]))
+    let two = render_mix(set,s,ids.view_of(),120.0,0)
+    assert (peak(one.view_of(),0,6000,12000)-peak(two.view_of(),0,6000,12000)).abs() > 0.002
+}
+
+fn chain_changes(block: u64) -> Vec<f32> {
+    let c = Controls.new()
+    let m = Mixer.new(one_lane(sine(12288,100.0,0.15)))
+    let out = Vec.filled<f32>(24576,0.0)
+    let s = state_with([(.LaneFinish,1.0),(.LanePush,5.0),(.Band1Gain,6.0)],true)
+    c.play()
+    for part in 0..6u64 {
+        if part == 1 { s.set_by_hand("a",.EqOn,1.0) }
+        if part == 2 { s.store_chain("a",.Some(["finish","eq"])) }
+        if part == 3 { s.store_chain("a",.Some(["finish"])) }
+        if part == 4 { s.store_chain("a",.Some(["ott","finish"])) }
+        if part == 5 { s.store_chain("a",.Some(["finish","ott"])) }
+        c.apply(s,lane_ids().view_of())
+        let done = part*2048
+        while done < (part+1)*2048 {
+            let stop = std.num.min(done+block,(part+1)*2048)
+            budgeted(mut m,c,mut out.items.slice_mut(done*2,stop*2))
+            done = stop
+        }
+    }
+    out
+}
+
+test "chain add removal and swap are smooth sample accurate and allocation free" {
+    let a = chain_changes(2048)
+    assert a == chain_changes(37)
+    assert a == chain_changes(1)
+    assert max_step(a.view_of(),0) < 0.012
+    let zero = 4096+LIMITER_LATENCY+SMOOTH_FRAMES-1
+    assert a[2*zero] == 0.0
+    // Moving a bypassed OTT past FINISH must not fade the strip.
+    assert peak(a.view_of(),0,zero+6144-90,zero+6144+90) > 0.2
+}
+
+test "eight slots on both strips run within the callback budget and keep independent controls" {
+    let s = default_state(lane_ids().view_of())
+    for lane in ["a",""] {
+        s.store_chain(lane,.Some(["eq","comp","comp@2","eq@2","comp@3","comp@4","ott","finish"]))
+        for i in 0..4u64 {
+            let master = lane.is_empty()
+            s.set_by_hand(lane,insert_control(master,.CompOn),1.0,i)
+            s.set_by_hand(lane,insert_control(master,.Threshold),-15.0-i.to_f32(),i)
+            if i < 2 {
+                s.set_by_hand(lane,insert_control(master,.EqOn),1.0,i)
+                s.set_by_hand(lane,insert_control(master,.Band2Gain),2.0+i.to_f32(),i)
+            }
+        }
+        s.set_by_hand(lane,insert_control(lane.is_empty(),.OttOn),1.0)
+        s.set_by_hand(lane,insert_control(lane.is_empty(),.LaneFinish),1.0)
+    }
+    let c = Controls.new()
+    c.apply(s,lane_ids().view_of())
+    c.play()
+    assert c.get(0,.Threshold,2) == -17.0 && c.get(MAX_LANES,.MasterThreshold,3) == -18.0
+    let m = Mixer.new(one_lane(noise(4096,0.2,123)))
+    let out = Vec.filled<f32>(8192,0.0)
+    budgeted(mut m,c,mut out.items.slice_mut(0,out.len()))
+    assert peak(out.view_of(),0,2000,4000) > 0.01
+}

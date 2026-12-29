@@ -5,9 +5,13 @@ test "rack FFT preserves opposite polarity stereo and clears old audio on restar
     let m = Mixer.new(LaneSet.empty())
     let x = sine(12288,937.5,0.5)
     for i in 0..12288u64 { x[2*i+1] = -x[2*i] }
-    c.monitor.publish(m,x.view_of())
+    c.apply(default_state(lane_ids().view_of()),lane_ids().view_of())
+    c.monitor_plugin(0,0,true,true)
+    let out = Vec.filled<f32>(x.len(),0.0)
+    process_with_live(mut m,c,.Some(0),x.view_of(),mut out.items.slice_mut(0,x.len()))
+    c.monitor_plugin(0,0,false,false)
     let meters = RackMeters {}
-    c.read_rack(mut meters)
+    c.read_plugin(mut meters,0,Slot { kind: .Eq })
     let top = 0u64
     for i in 1..SPECTRUM_BINS {
         if meters.spectrum[i] > meters.spectrum[top] { top = i }
@@ -16,10 +20,10 @@ test "rack FFT preserves opposite polarity stereo and clears old audio on restar
     assert meters.spectrum[10] < -80.0
     let blank = Vec.filled<f32>(512,0.0)
     process(mut m,c,mut blank.items.slice_mut(0,512))
-    c.monitor_rack(true)
+    c.monitor_plugin(0,0,true,true)
     process(mut m,c,mut blank.items.slice_mut(0,512))
     let fresh = RackMeters {}
-    c.read_rack(mut fresh)
+    c.read_plugin(mut fresh,0,Slot { kind: .Eq })
     for db in fresh.spectrum { assert db <= -100.0 }
 }
 
@@ -40,11 +44,11 @@ test "active rack meters are allocation free on audio thread and do not change s
     c.play()
     for i in 0..32u64 { budgeted(mut a,c,mut x.items.slice_mut(i*1024,(i+1)*1024)) }
     c.play()
-    c.monitor_rack(true)
+    c.monitor_plugin(MAX_LANES,0,true,true)
     for i in 0..32u64 { budgeted(mut b,c,mut y.items.slice_mut(i*1024,(i+1)*1024)) }
     for i in 0..32768u64 { assert x[i] == y[i] }
     let meters = RackMeters {}
-    c.read_rack(mut meters)
+    c.read_plugin(mut meters,MAX_LANES,Slot { kind: .Eq })
     assert meters.comp < -1.0 && meters.clip < -0.5 && meters.limiter < -0.1
     assert meters.send > -50.0 && meters.wet > -100.0 && meters.bands[2] < 0.0
 }

@@ -1,0 +1,249 @@
+/// A file name identifies a processor for its whole lifetime on a strip.
+/// Indices are only ever insertion positions. The empty lane id means master.
+namespace retake.mixer
+
+pub const SLOTS: u64 = 8
+pub const INSTANCES: u64 = 4
+
+@derive(Copy, Eq, Show)
+pub enum Plugin { Eq, Ott, Comp, Finish, Limiter, Reverb, Unavailable }
+
+@derive(Copy, Eq, Show)
+pub struct Slot { pub kind: Plugin, pub inst: u64 = 0 }
+
+pub fn Plugin.index(p: Plugin) -> u64 {
+    match p { .Eq => 0, .Ott => 1, .Comp => 2, .Finish => 3, .Limiter => 4, .Reverb => 5, .Unavailable => 6 }
+}
+
+pub fn plugin_at(i: u64) -> Plugin {
+    match i { 0 => .Eq, 1 => .Ott, 2 => .Comp, 3 => .Finish, 4 => .Limiter, 5 => .Reverb, _ => .Unavailable }
+}
+
+pub fn Plugin.label(p: Plugin) -> str {
+    match p { .Eq => "EQ", .Ott => "OTT", .Comp => "COMP", .Finish => "FINISH",
+        .Limiter => "LIMITER", .Reverb => "REVERB", .Unavailable => "Unavailable" }
+}
+
+pub fn Slot.title(slot: Slot) -> str {
+    if slot.inst == 0 { slot.kind.label() } else { "${slot.kind.label()} ${slot.inst+1}" }
+}
+
+pub fn instance_key(base: str, inst: u64 = 0) -> str {
+    if inst == 0 { base.clone() } else { "${base}@${inst+1}" }
+}
+
+pub fn Slot.name(slot: Slot) -> str {
+    instance_key(std.text.ascii_lower_str(slot.kind.label()), slot.inst)
+}
+
+fn suffix(key: str) -> u64 {
+    if key.ends_with("@2") { 1 } else if key.ends_with("@3") { 2 } else if key.ends_with("@4") { 3 } else { 0 }
+}
+
+pub fn slot_named(key: str) -> Slot {
+    let inst = suffix(key)
+    let name = key[0..if inst == 0 { key.len() } else { key.len()-2 }]
+    let kind: Plugin = if name == "eq" { .Eq } else if name == "ott" { .Ott }
+        else if name == "comp" { .Comp } else if name == "finish" { .Finish } else { .Unavailable }
+    Slot { kind, inst: if kind == .Unavailable { 0 } else { inst } }
+}
+
+pub fn Plugin.power(p: Plugin, master: bool) -> Control {
+    insert_control(master, match p { .Eq => .EqOn, .Ott => .OttOn, .Comp => .CompOn, _ => .LaneFinish })
+}
+
+pub fn Plugin.size(p: Plugin) -> u64 {
+    match p { .Eq => 17, .Ott => 5, .Comp => 7, .Finish => 8, _ => 0 }
+}
+
+pub fn plugin_of(control: Control) -> Option<Plugin> {
+    let n = control.index()
+    for i in 0..4u64 {
+        let p = plugin_at(i)
+        let base = p.power(n >= LANE_CONTROL_COUNT).index()
+        if n >= base && n < base+p.size() { return .Some(p) }
+    }
+    .None
+}
+
+pub fn address(scope: Scope, key: str) -> Option<(Control, u64)> {
+    let inst = suffix(key)
+    let end = if inst == 0 { key.len() } else { key.len()-2 }
+    let .Some(c) = find_control(scope, key[0..end]) else { return .None }
+    if inst > 0 && plugin_of(c).is_none() { return .None }
+    .Some((c,inst))
+}
+
+pub fn MixerState.saved_chain(s: MixerState, lane: str) -> Option<Vec<str>> {
+    if lane.is_empty() { s.master_chain.clone() } else { s.lane_chains.lookup(lane) }
+}
+
+pub fn MixerState.store_chain(mut s: MixerState, lane: str, move names: Option<Vec<str>>) {
+    if lane.is_empty() { s.master_chain = names }
+    else if move names is .Some(list) { s.lane_chains.insert(lane.clone(),list) }
+    else { let _ = s.lane_chains.remove(lane) }
+}
+
+fn MixerState.visible(s: MixerState, lane: str, slot: Slot) -> bool {
+    let base = slot.kind.power(lane.is_empty()).index()
+    for k in base..base+slot.kind.size() {
+        let c = control_at(k)
+        let e = s.entry(lane,c,slot.inst)
+        if e.held || e.suggested.is_some() || e.value != c.spec().default { return true }
+    }
+    false
+}
+
+pub fn MixerState.chain(s: MixerState, lane: str) -> Vec<str> {
+    let list: Vec<str> = []
+    if s.saved_chain(lane) is .Some(saved) {
+        // Keep the original file intact until an edit. Both the UI and the
+        // engine ignore duplicate identities and slots past the eighth.
+        for i in 0..std.num.min(saved.len(),SLOTS) {
+            if !list.contains(saved[i]) { list.push(saved[i].clone()) }
+        }
+        return list
+    }
+    for i in 0..4u64 {
+        let slot = Slot { kind: plugin_at(i) }
+        if s.visible(lane,slot) { list.push(slot.name()) }
+    }
+    list
+}
+
+/// Four groups of four codes, one byte per slot. Zero is an empty or
+/// unavailable processor. Keep implicit slots addressable by live controls.
+pub fn Slot.code(slot: Slot) -> u64 {
+    if slot.kind.index() < 4 && slot.inst < INSTANCES { 1+slot.kind.index()*INSTANCES+slot.inst } else { 0 }
+}
+
+pub fn MixerState.packed(s: MixerState, lane: str) -> u64 {
+    let .Some(list) = s.saved_chain(lane) else { return 0x0d090501u64 }
+    let word = 0u64
+    for i in 0..std.num.min(list.len(),SLOTS) {
+        word = word | (slot_named(list[i]).code() << (8*i))
+    }
+    word
+}
+
+/// Proposals can append an available processor, never reorder any existing pair.
+/// A held-off removal stays absent until the person accepts or adds it back.
+pub fn MixerState.ensure_slot(mut s: MixerState, lane: str, c: Control, inst: u64 = 0) {
+    let .Some(kind) = plugin_of(c) else { return }
+    let id = if c.index() >= LANE_CONTROL_COUNT { "" } else { lane.clone() }
+    if inst == 0 && s.saved_chain(id).is_none() { return }
+    let names = s.chain(id)
+    let name = Slot { kind, inst }.name()
+    if names.len() < SLOTS && !names.contains(name) {
+        names.push(name)
+        s.store_chain(id,.Some(names))
+    }
+}
+
+/// A reversible strip patch carries only the affected keys and order. The
+/// same patch updates a claim without blessing unrelated changes on disk.
+pub struct StripPatch {
+    pub lane: str
+    pub order: Option<Vec<str>>
+    pub entries: Map<str, Option<Entry>> = Map.new()
+}
+
+pub fn MixerState.patch(s: MixerState, lane: str) -> StripPatch {
+    StripPatch { lane: lane.clone(), order: s.saved_chain(lane) }
+}
+
+pub fn MixerState.apply_patch(mut s: MixerState, patch: StripPatch) -> StripPatch {
+    let id = patch.lane.clone()
+    let back = s.patch(id)
+    s.store_chain(id,patch.order.clone())
+    if patch.entries.len() > 0 {
+        let strip = if id.is_empty() { std.mem.take(mut s.master) } else { s.lanes.remove(id) ?? Map.new() }
+        for key in patch.entries.keys_view() {
+            back.entries.insert(key.clone(),strip.remove(key))
+            if patch.entries.lookup(key) is .Some(.Some(e)) { strip.insert(key.clone(),e) }
+        }
+        if id.is_empty() { s.master = strip } else { s.lanes.insert(id,strip) }
+    }
+    back
+}
+
+pub fn MixerState.remove_patch(s: MixerState, lane: str, at: u64) -> Option<StripPatch> {
+    let names = s.chain(lane)
+    if at >= names.len() { return .None }
+    let slot = slot_named(names[at])
+    try { let _ = names.remove(at)? } catch { std.NotFound {} => return .None }
+    let patch = StripPatch { lane: lane.clone(), order: .Some(names) }
+    if slot.kind != .Unavailable {
+        let key = instance_key(slot.kind.power(lane.is_empty()).spec().key,slot.inst)
+        patch.entries.insert(key,.Some(Entry { value: 0.0, held: true, suggested: .None }))
+    }
+    .Some(patch)
+}
+
+pub struct Transfer {
+    pub patches: Vec<StripPatch>
+    pub dest: Slot
+}
+
+pub fn MixerState.free_instance(s: MixerState, lane: str, kind: Plugin) -> u64 {
+    let names = s.chain(lane)
+    for inst in 0..INSTANCES {
+        if !names.contains(Slot { kind,inst }.name()) { return inst }
+    }
+    INSTANCES
+}
+
+/// Source is absent for the palette. The destination is a gap before a slot.
+pub fn MixerState.transfer(s: MixerState, source: Option<(str,u64)>, kind: Plugin, lane: str, gap: u64, copy: bool) -> Option<Transfer> {
+    let names = s.chain(lane)
+    let pos = std.num.min(gap,names.len())
+    let src = Slot { kind }
+    let name = src.name()
+    let reorder = false
+    let patches: Vec<StripPatch> = []
+    if source is .Some((id,at)) {
+        let old = s.chain(id)
+        if at >= old.len() { return .None }
+        name = old[at].clone()
+        src = slot_named(name)
+        if !copy {
+            if lane == id {
+                reorder = true
+                if pos > at { pos -= 1 }
+                if pos == at { return .None }
+                try { let _ = names.remove(at)? } catch { std.NotFound {} => return .None }
+            } else {
+                let .Some(off) = s.remove_patch(id,at) else { return .None }
+                patches.push(off.clone())
+            }
+        }
+    } else if kind.index() >= 4 { return .None }
+    if names.len() >= SLOTS { return .None }
+    let dest = src
+    if !reorder && src.kind != .Unavailable {
+        dest.inst = s.free_instance(lane,src.kind)
+        if dest.inst >= INSTANCES { return .None }
+        name = dest.name()
+    } else if names.contains(name) { return .None }
+    let next: Vec<str> = []
+    for i in 0..names.len()+1 {
+        if i == pos { next.push(name.clone()) }
+        if i < names.len() { next.push(names[i].clone()) }
+    }
+    let patch = StripPatch { lane: lane.clone(), order: .Some(next) }
+    if !reorder && dest.kind != .Unavailable {
+        let base = dest.kind.power(lane.is_empty()).index()
+        for k in 0..dest.kind.size() {
+            let c = control_at(base+k)
+            let key = instance_key(c.spec().key,dest.inst)
+            if source is .Some((id,_)) {
+                let from = control_at(src.kind.power(id.is_empty()).index()+k)
+                patch.entries.insert(key,.Some(s.entry(id,from,src.inst)))
+            } else if k == 0 {
+                patch.entries.insert(key,.Some(Entry { value: 1.0, held: true, suggested: .None }))
+            }
+        }
+    }
+    patches.push(patch)
+    .Some(Transfer { patches, dest })
+}

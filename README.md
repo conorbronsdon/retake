@@ -167,24 +167,32 @@ Click **Loop** or press **L** to toggle playback looping. A selection or open ma
 
 ## Mix with effects
 
-Click a lane name, then its **FX** button at the bottom of the window. Click **Master FX** to open the full stereo rack. Choose **‹ Mix** to return to the faders. Click a power switch to enable an insert.
+Open **Mixer** in the transport, press `F3`, or choose **View → Mixer** on macOS. Use the same command to return to the timeline. Page through tracks with **‹** and **›**. The master stays on the right. Hold Shift for fine changes to a fader or knob. Double-click to return to the song default and release the hold.
 
-In the master rack, drag a knob vertically, hold Shift for fine changes, use the arrow keys or click the number to type. Double-click a knob to reset its value. Drag an EQ point horizontally for frequency and vertically for gain. One undo restores both. Select a band by number to edit overlapping points.
+Each track and the master have eight insert slots. You can use up to four of each plugin.
 
-The curves preview the filter and dynamics settings, including while bypassed. The dynamics plots show steady-state response before automatic makeup. The top strip shows live playback loudness, output sample peak and limiter gain reduction.
+- Click an empty slot to add a plugin, or drag one from the header. It starts on and held. Click power to bypass it or **×** to remove it. Removal holds power off, so an agent can only suggest switching it back on.
+- Click a plugin name to open its window. Click again to bring it forward. Several windows can stay open. Space plays or pauses the song. Esc closes the focused plugin window.
+- Drag a name to change the order or move it to another strip. The line shows where it will go. Its settings and window follow it. Hold Option while dropping to copy it. Esc or dropping outside the strips cancels.
+- The **⋯** menu also lets you move, copy or insert before a slot. Use **Move up** and **Move down** to set the order. One `Cmd+Z` undoes a whole add, move, copy or removal.
+- For example, add **COMP** twice on Bass. Set the second compressor’s sidechain to Kick. Drag **COMP 2** to Master. The first compressor stays on Bass and the moved one keeps Kick as its key.
 
-Press Play to see the stereo output spectrum behind the EQ. The spectrum covers −84 to 0 dBFS, independently of the EQ gain scale. Cyan marks signal level, including the compressor detector or external key and the limiter input. The amber trace at the top of each dynamics graph shows roughly three seconds of gain reduction, with the newest reading on the right. The compressor reading is before makeup. OTT shows each band's boost or cut at the current depth before makeup. Finish shows input, clipper reduction and output. Reverb shows send and return levels.
+The master fader controls the sum of the tracks and the effects returns. Its inserts run next, in the order shown. The safety **Limiter** always runs last. Click **Limiter** on the master to set the ceiling. The master displays loudness, output peak and limiter gain reduction. Playback and WAV export use the same settings.
 
-The order is **EQ → OTT → Comp**. The master inserts process the combined signal, including effects returns, before the final limiter. All three inserts start off. Playback and WAV export use the same settings.
+Older songs keep the order **EQ → OTT → COMP → FINISH**. The mixer shows inserts that are enabled, held, suggested or changed. The first manual edit saves the strip’s order. A plugin shown as **Unavailable** stays in the file and passes audio through.
 
-- **EQ 1–2** and **EQ 3–4** share one switch. Each band has gain, frequency, Q and a choice of low shelf, bell or high shelf. Set gain to zero to bypass one band.
-- **OTT** splits at 120 Hz and 2.5 kHz. Depth blends in compression, Time scales attack and release, and Up and Down control how strongly the processor lifts quiet sounds and restrains loud ones.
-- **Comp** uses stereo-linked detection and automatic makeup with **Key** set to **Self**. To duck the bass when the kick hits, open Bass FX, turn on Comp and set Key to Kick. Type the lane name or its number, starting at 1. The source follows lane order and is tapped before effects, mute and fader. External keys disable makeup. Key HP filters only the detector.
-- **Master FX → Reverb** blends the existing room into a stereo plate. Raise **Space** on a lane to send it to the shared return. Reverb sets decay in seconds. Damp darkens the plate tail. Plate at 0% retains the original room sound.
+### Plugin windows
 
-### Master FX → Finish
+Drag knobs vertically, use the arrow keys or click a value to type it. The graphs preview the settings even while bypassed. During playback, cyan shows signal level. The dynamics plots show response before automatic makeup. The trace along the top shows the last three seconds of gain reduction, newest on the right.
 
-Switch **Finish** on to process the stereo mix after compression. It starts bypassed. The safety limiter and its shared **Ceiling** control stay active even when Finish is off.
+- **EQ** has four bands with gain, frequency, Q and a choice of low shelf, bell or high shelf. Drag a point horizontally for frequency and vertically for gain. One undo restores both. Select a band by number to edit overlapping points. Zero gain bypasses a band. The live stereo spectrum covers −84 to 0 dBFS independently of the gain scale.
+- **OTT** splits at 120 Hz and 2.5 kHz. Depth blends in compression, Time scales attack and release, and Up and Down control how strongly it lifts quiet sounds and restrains loud ones. Each meter shows a band’s boost or cut before makeup.
+- **COMP** uses stereo-linked detection and automatic makeup with **Sidechain** set to **Self**. Each instance has its own key. Type a track name or number, starting at 1. The source follows track order and is tapped before effects, mute and fader. External keys disable makeup. Key HP filters only the detector.
+- **Reverb** on the master controls the shared send. Raise **Space** on a track to send it to the return. Plate blends the original room into a stereo plate. At 0% you hear the original room. Decay sets the tail length in seconds. Damp darkens it. The meters show send and return levels.
+
+### FINISH
+
+Use **FINISH** anywhere on a track or the master. Its meters show input, clipper reduction and output.
 
 - **Low cut** removes rumble from both channels. **Tilt** brightens the mix at positive values and warms it at negative values.
 - **Mono bass** filters low frequencies out of the stereo difference signal. **Width** adjusts that signal across the remaining spectrum. Use 100% for the original width or 0% to check the mono mix.
@@ -260,8 +268,8 @@ Retake stores decoded WAVs in the song’s `audio/` folder. Keep it with `song.j
 
 ## MIDI Learn
 
-- Click **MIDI** in the lower bar or the **Master FX** header (or press `Cmd+Shift+M` / **View → MIDI Learn**) to enter MIDI Learn mode.
-- Click any slider, Master FX knob, power switch, Mute, or Solo key, then move a knob or fader on your MIDI controller to bind it immediately. Press `Backspace` while a control is selected to unmap it, or `Esc` to exit.
+- Click **MIDI** in the lower bar or the **Mixer** header (or press `Cmd+Shift+M` / **View → MIDI Learn**) to enter MIDI Learn mode.
+- Click a slider, fader, plugin knob, power switch, Mute or Solo key, then move a knob or fader on your MIDI controller to bind it immediately. Each plugin instance has its own mapping. Press `Backspace` while a control is selected to unmap it, or `Esc` in the main window to exit.
 - Click **Mappings** (or **View → MIDI Mappings…**) to view live incoming CC values, switch a track mapping between **Track** (pinned to one track) and **Active** (follows whichever track is open or armed), invert a control, or clear bindings. Mappings are saved automatically in `~/.config/retake/settings.json`.
 
 ## Record MIDI and controllers

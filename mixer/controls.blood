@@ -16,6 +16,7 @@ pub enum Control {
         Band1Hz, Band1Q, Band1Shape, Band2Gain, Band2Hz,
         Band2Q, Band2Shape, Band3Gain, Band3Hz, Band3Q,
         Band3Shape, Band4Gain, Band4Hz, Band4Q, Band4Shape,
+        LaneFinish, LaneRumble, LaneMono, LaneWidth, LaneTilt, LanePush, LaneClip, LaneTrim,
         MasterLevel, Ceiling, MasterPump, Reverb, EchoTime,
         Repeats, MasterCompOn, MasterThreshold, MasterRatio, MasterAttack,
         MasterRelease, MasterKey, MasterKeyHP, MasterOttOn, MasterDepth,
@@ -52,11 +53,11 @@ pub struct Spec {
     pub always: bool
 }
 
-pub const CONTROL_COUNT: u64 = 85
-pub const LANE_CONTROL_COUNT: u64 = 40
+pub const CONTROL_COUNT: u64 = 93
+pub const LANE_CONTROL_COUNT: u64 = 48
 
 pub fn control_at(i: u64) -> Control {
-    let all: [Control; 85] = [
+    let all: [Control; 93] = [
         .Mute, .Solo, .Level, .Pan, .Tone,
         .Drive, .Space, .Echo, .LowCut, .Punch,
         .Pump, .CompOn, .Threshold, .Ratio, .Attack,
@@ -65,6 +66,7 @@ pub fn control_at(i: u64) -> Control {
         .Band1Hz, .Band1Q, .Band1Shape, .Band2Gain, .Band2Hz,
         .Band2Q, .Band2Shape, .Band3Gain, .Band3Hz, .Band3Q,
         .Band3Shape, .Band4Gain, .Band4Hz, .Band4Q, .Band4Shape,
+        .LaneFinish, .LaneRumble, .LaneMono, .LaneWidth, .LaneTilt, .LanePush, .LaneClip, .LaneTrim,
         .MasterLevel, .Ceiling, .MasterPump, .Reverb, .EchoTime,
         .Repeats, .MasterCompOn, .MasterThreshold, .MasterRatio, .MasterAttack,
         .MasterRelease, .MasterKey, .MasterKeyHP, .MasterOttOn, .MasterDepth,
@@ -88,15 +90,16 @@ pub fn Control.index(c: Control) -> u64 {
         .Band1Hz => 25, .Band1Q => 26, .Band1Shape => 27, .Band2Gain => 28, .Band2Hz => 29,
         .Band2Q => 30, .Band2Shape => 31, .Band3Gain => 32, .Band3Hz => 33, .Band3Q => 34,
         .Band3Shape => 35, .Band4Gain => 36, .Band4Hz => 37, .Band4Q => 38, .Band4Shape => 39,
-        .MasterLevel => 40, .Ceiling => 41, .MasterPump => 42, .Reverb => 43, .EchoTime => 44,
-        .Repeats => 45, .MasterCompOn => 46, .MasterThreshold => 47, .MasterRatio => 48, .MasterAttack => 49,
-        .MasterRelease => 50, .MasterKey => 51, .MasterKeyHP => 52, .MasterOttOn => 53, .MasterDepth => 54,
-        .MasterOttTime => 55, .MasterUp => 56, .MasterDown => 57, .MasterEqOn => 58, .MasterBand1Gain => 59,
-        .MasterBand1Hz => 60, .MasterBand1Q => 61, .MasterBand1Shape => 62, .MasterBand2Gain => 63, .MasterBand2Hz => 64,
-        .MasterBand2Q => 65, .MasterBand2Shape => 66, .MasterBand3Gain => 67, .MasterBand3Hz => 68, .MasterBand3Q => 69,
-        .MasterBand3Shape => 70, .MasterBand4Gain => 71, .MasterBand4Hz => 72, .MasterBand4Q => 73, .MasterBand4Shape => 74,
-        .Plate => 75, .Damp => 76,
-        .FinishOn => 77, .Rumble => 78, .MonoBass => 79, .Width => 80, .BalanceTilt => 81, .Push => 82, .SoftClip => 83, .Trim => 84,
+        .LaneFinish => 40, .LaneRumble => 41, .LaneMono => 42, .LaneWidth => 43, .LaneTilt => 44, .LanePush => 45, .LaneClip => 46, .LaneTrim => 47,
+        .MasterLevel => 48, .Ceiling => 49, .MasterPump => 50, .Reverb => 51, .EchoTime => 52,
+        .Repeats => 53, .MasterCompOn => 54, .MasterThreshold => 55, .MasterRatio => 56, .MasterAttack => 57,
+        .MasterRelease => 58, .MasterKey => 59, .MasterKeyHP => 60, .MasterOttOn => 61, .MasterDepth => 62,
+        .MasterOttTime => 63, .MasterUp => 64, .MasterDown => 65, .MasterEqOn => 66, .MasterBand1Gain => 67,
+        .MasterBand1Hz => 68, .MasterBand1Q => 69, .MasterBand1Shape => 70, .MasterBand2Gain => 71, .MasterBand2Hz => 72,
+        .MasterBand2Q => 73, .MasterBand2Shape => 74, .MasterBand3Gain => 75, .MasterBand3Hz => 76, .MasterBand3Q => 77,
+        .MasterBand3Shape => 78, .MasterBand4Gain => 79, .MasterBand4Hz => 80, .MasterBand4Q => 81, .MasterBand4Shape => 82,
+        .Plate => 83, .Damp => 84,
+        .FinishOn => 85, .Rumble => 86, .MonoBass => 87, .Width => 88, .BalanceTilt => 89, .Push => 90, .SoftClip => 91, .Trim => 92,
     }
 }
 
@@ -141,14 +144,14 @@ pub fn Control.spec(c: Control) -> Spec {
         .Band4Q | .MasterBand4Q => row(c, "eq4_q", "4 Q", scope, .Scalar, 0.2, 12.0, .None, 0.71, 0.1, 0.01, false),
         .Band4Shape | .MasterBand4Shape => row(c, "eq4_shape", "4 Type", scope, .Shape, 0.0, 2.0, .None, 2.0, 1.0, 1.0, false),
         .Plate => row(c, "plate", "Plate", .Master, .Percent, 0.0, 100.0, .None, 0.0, 5.0, 1.0, false),
-        .FinishOn => row(c, "mastering", "Finish", .Master, .Toggle, 0.0, 1.0, .None, 0.0, 1.0, 1.0, false),
-        .Rumble => row(c, "rumble", "Low cut", .Master, .Hertz, 15.0, 80.0, .Some(0.0), 0.0, 5.0, 1.0, false),
-        .MonoBass => row(c, "mono_bass", "Mono bass", .Master, .Hertz, 30.0, 350.0, .Some(0.0), 0.0, 10.0, 1.0, false),
-        .Width => row(c, "width", "Width", .Master, .Percent, 0.0, 180.0, .None, 100.0, 5.0, 1.0, false),
-        .BalanceTilt => row(c, "tilt", "Tilt", .Master, .TiltDb, -4.0, 4.0, .None, 0.0, 0.5, 0.1, false),
-        .Push => row(c, "push", "Push", .Master, .TiltDb, 0.0, 12.0, .None, 0.0, 0.5, 0.1, false),
-        .SoftClip => row(c, "soft_clip", "Soft clip", .Master, .Percent, 0.0, 100.0, .None, 0.0, 5.0, 1.0, false),
-        .Trim => row(c, "trim", "Trim", .Master, .TiltDb, -12.0, 6.0, .None, 0.0, 0.5, 0.1, false),
+        .LaneFinish | .FinishOn => row(c, "mastering", "Finish", scope, .Toggle, 0.0, 1.0, .None, 0.0, 1.0, 1.0, false),
+        .LaneRumble | .Rumble => row(c, "rumble", "Low cut", scope, .Hertz, 15.0, 80.0, .Some(0.0), 0.0, 5.0, 1.0, false),
+        .LaneMono | .MonoBass => row(c, "mono_bass", "Mono bass", scope, .Hertz, 30.0, 350.0, .Some(0.0), 0.0, 10.0, 1.0, false),
+        .LaneWidth | .Width => row(c, "width", "Width", scope, .Percent, 0.0, 180.0, .None, 100.0, 5.0, 1.0, false),
+        .LaneTilt | .BalanceTilt => row(c, "tilt", "Tilt", scope, .TiltDb, -4.0, 4.0, .None, 0.0, 0.5, 0.1, false),
+        .LanePush | .Push => row(c, "push", "Push", scope, .TiltDb, 0.0, 12.0, .None, 0.0, 0.5, 0.1, false),
+        .LaneClip | .SoftClip => row(c, "soft_clip", "Soft clip", scope, .Percent, 0.0, 100.0, .None, 0.0, 5.0, 1.0, false),
+        .LaneTrim | .Trim => row(c, "trim", "Trim", scope, .TiltDb, -12.0, 6.0, .None, 0.0, 0.5, 0.1, false),
         .Damp => row(c, "plate_damp", "Damp", .Master, .Percent, 0.0, 100.0, .None, 50.0, 5.0, 1.0, false),
         .Mute => row(c, "mute", "Mute", .Lane, .Toggle, 0.0, 1.0, .None, 0.0, 1.0, 1.0, true),
         .Solo => row(c, "solo", "Solo", .Lane, .Toggle, 0.0, 1.0, .None, 0.0, 1.0, 1.0, true),
@@ -220,8 +223,18 @@ fn find_insert_control(key: str) -> Option<Control> {
             else { .None },
         'r' => if key == "ratio" { .Some(.Ratio) }
             else if key == "release_ms" { .Some(.Release) }
+            else if key == "rumble" { .Some(.LaneRumble) }
             else { .None },
-        't' => if key == "threshold" { .Some(.Threshold) } else { .None },
+        't' => if key == "threshold" { .Some(.Threshold) }
+            else if key == "tilt" { .Some(.LaneTilt) }
+            else if key == "trim" { .Some(.LaneTrim) }
+            else { .None },
+        'm' => if key == "mastering" { .Some(.LaneFinish) }
+            else if key == "mono_bass" { .Some(.LaneMono) }
+            else { .None },
+        'p' => if key == "push" { .Some(.LanePush) } else { .None },
+        's' => if key == "soft_clip" { .Some(.LaneClip) } else { .None },
+        'w' => if key == "width" { .Some(.LaneWidth) } else { .None },
         _ => .None,
     }
 }
@@ -251,19 +264,11 @@ pub fn find_control(scope: Scope, key: str) -> Option<Control> {
                 'c' => if key == "ceiling" { return .Some(.Ceiling) },
                 'e' => if key == "echo" { return .Some(.EchoTime) },
                 'l' => if key == "level" { return .Some(.MasterLevel) },
-                'm' => if key == "mastering" { return .Some(.FinishOn) }
-                    else if key == "mono_bass" { return .Some(.MonoBass) },
                 'p' => if key == "pump" { return .Some(.MasterPump) }
                     else if key == "plate" { return .Some(.Plate) }
-                    else if key == "plate_damp" { return .Some(.Damp) }
-                    else if key == "push" { return .Some(.Push) },
+                    else if key == "plate_damp" { return .Some(.Damp) },
                 'r' => if key == "reverb" { return .Some(.Reverb) }
-                    else if key == "repeats" { return .Some(.Repeats) }
-                    else if key == "rumble" { return .Some(.Rumble) },
-                's' => if key == "soft_clip" { return .Some(.SoftClip) },
-                't' => if key == "tilt" { return .Some(.BalanceTilt) }
-                    else if key == "trim" { return .Some(.Trim) },
-                'w' => if key == "width" { return .Some(.Width) },
+                    else if key == "repeats" { return .Some(.Repeats) },
                 _ => {},
             }
             match find_insert_control(key) {
@@ -425,8 +430,11 @@ pub fn Spec.word(s: Spec, value: f32) -> str {
     }
 }
 
-/// Inserts use identical parameter order on the lanes and master.
+/// Plugins use identical parameter order on the lanes and the master.
 pub fn insert_control(master: bool, lane_control: Control) -> Control {
-    if master { control_at(Control.MasterCompOn.index() + lane_control.index() - Control.CompOn.index()) }
-    else { lane_control }
+    if !master { return lane_control }
+    let i = lane_control.index()
+    let finish = Control.LaneFinish.index()
+    if i >= finish { control_at(Control.FinishOn.index() + i - finish) }
+    else { control_at(Control.MasterCompOn.index() + i - Control.CompOn.index()) }
 }

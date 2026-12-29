@@ -28,3 +28,16 @@ void retake_bg_order_front(void) {
         [NSApp activateIgnoringOtherApps:YES];
     }
 }
+
+// Ordering a visible surface alone can leave it behind the main window.
+void retake_bg_front_plugin(const uint8_t *title, uint64_t len) {
+    @autoreleasepool {
+        NSString *name = [[[NSString alloc] initWithBytes:title length:len encoding:NSUTF8StringEncoding] autorelease];
+        for (NSWindow *window in NSApp.windows) {
+            if (![window.title isEqualToString:name]) continue;
+            if (window.miniaturized) [window deminiaturize:nil];
+            [window makeKeyAndOrderFront:nil];
+            break;
+        }
+    }
+}

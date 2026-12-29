@@ -1,0 +1,265 @@
+/// The palette, slot menu and drag gesture all issue the same edit.
+namespace retake.app
+
+@derive(Copy)
+pub struct Origin {
+    pub kind: retake.mixer.Plugin
+    pub source: Option<(u64,u64)> = .None
+    pub inst: u64 = 0
+}
+
+@derive(Copy)
+pub struct InsertDrag {
+    pub origin: Origin
+    pub x: f32, pub y: f32, pub start_x: f32, pub start_y: f32
+    pub moved: bool = false, pub copy: bool = false
+}
+
+@derive(Copy)
+pub enum InsertMenu {
+    Add { lane: u64, gap: u64 }
+    Actions { origin: Origin }
+    Destination { origin: Origin, copy: bool }
+}
+
+@derive(Copy)
+pub enum InsertAction {
+    Menu { menu: InsertMenu }
+    Press { origin: Origin, x: f32, y: f32, copy: bool }
+    Move { x: f32, y: f32, copy: bool }
+    Up { x: f32, y: f32, copy: bool }
+    Cancel
+    Remove { lane: u64, at: u64 }
+    Drop { origin: Origin, lane: u64, gap: u64, copy: bool = false }
+    Click { origin: Origin }
+}
+
+fn Origin.valid(o: Origin, s: State) -> bool {
+    if o.source is .Some((lane,k)) {
+        if lane != MASTER && lane >= lane_count(s) { return false }
+        let names = s.mix.chain(lane_id(s,lane))
+        return k < names.len() && retake.mixer.slot_named(names[k]) == retake.mixer.Slot { kind: o.kind,inst: o.inst }
+    }
+    o.kind.index() < 4
+}
+
+fn insert_notice(mut s: State, text: str) {
+    s.mix_notice = text.clone()
+    s.mix_until = s.clock+2.5
+}
+
+fn drop_insert(mut s: State, origin: Origin, lane: u64, gap: u64, copy: bool) {
+    if (lane != MASTER && lane >= lane_count(s)) || !origin.valid(s) { return }
+    let id = lane_id(s,lane)
+    let src: Option<(str,u64)> = .None
+    let follow: Option<Relocate> = .None
+    if origin.source is .Some((from,at)) {
+        let pos = std.num.min(gap,s.mix.chain(id).len())
+        if lane == from && !copy && (pos == at || pos == at+1) { return }
+        src = .Some((lane_id(s,from),at))
+    }
+    let .Some(edit) = s.mix.transfer(src,origin.kind,id,gap,copy) else {
+        insert_notice(mut s,if s.mix.chain(id).len() >= 8 { "All 8 slots are full" } else { "No free instance on this strip" })
+        return
+    }
+    if !copy && src is .Some((from,at)) && from != id {
+        let slot = retake.mixer.slot_named(s.mix.chain(from)[at])
+        follow = .Some(Relocate { from: Target { id: from.clone(),slot },to: Target { id,slot: edit.dest } })
+    }
+    apply_chain(mut s,edit.patches,follow)
+}
+
+pub fn insert_action(mut s: State, action: InsertAction) {
+    s.insert_menu = .None
+    s.mix_notice = ""
+    match action {
+        .Menu { menu } => s.insert_menu = .Some(menu),
+        .Click { origin } => {
+            if !origin.valid(s) { return }
+            if origin.source is .Some((lane,k)) {
+                let slot = retake.mixer.slot_named(s.mix.chain(lane_id(s,lane))[k])
+                if slot.kind == .Unavailable { insert_notice(mut s,"Unavailable · audio passes through") }
+                else { open_plugin(mut s,lane,slot) }
+            } else { s.insert_menu = .Some(.Destination { origin,copy: false }) }
+        },
+        .Press { origin,x,y,copy } => {
+            s.insert_drag = .Some(InsertDrag { origin,x,y,start_x: x,start_y: y,copy })
+        },
+        .Move { x,y,copy } | .Up { x,y,copy } => {
+            let .Some(d) = s.insert_drag.take() else { return }
+            let dx = x-d.start_x
+            let dy = y-d.start_y
+            let moved = d.moved || dx*dx+dy*dy >= 16.0
+            let copying = copy && d.origin.source.is_some()
+            if action is .Move { .. } {
+                s.insert_drag = .Some(InsertDrag { x,y,moved,copy: copying,..d })
+            } else if !moved {
+                insert_action(mut s,.Click { origin: d.origin })
+            } else if console_geometry(s).hit(x,y) is .Some((lane,gap)) {
+                drop_insert(mut s,d.origin,lane,gap,copying)
+            }
+        },
+        .Cancel => s.insert_drag = .None,
+        .Remove { lane,at } => {
+            if lane != MASTER && lane >= lane_count(s) { return }
+            if s.mix.remove_patch(lane_id(s,lane),at) is .Some(patch) { apply_chain(mut s,[patch.clone()],.None) }
+        },
+        .Drop { origin,lane,gap,copy } => drop_insert(mut s,origin,lane,gap,copy),
+    }
+}
+
+pub fn insert_handle(mut v: ui.View<Msg>, key: str, name: str, width: f32, p: Palette, color: ui.Color, origin: Origin) {
+    let st = v.style(ui.Style { color: .Some(color),font: ui.Font.sized(11.0,ui.FACE_MEDIUM),
+        bg: .Some(if origin.source.is_none() { p.fill } else { ui.Color.clear() }),
+        hover_bg: .Some(if color == p.text { p.track } else { p.panel }),radius: 5.0,pad: ui.Insets { left: if origin.source.is_none() { 0.0 } else { 4.0 },top: 0.0,right: 0.0,bottom: 0.0 },
+        text_align: .Some(if origin.source.is_none() { ui.TextAlign.Center } else { ui.TextAlign.Left }),
+        focus_for: v.scope_id().child(key) })
+    v.button_box(key,name,.Fixed { pt: width },.Fixed { pt: 24.0 },st,Msg.Insert { action: .Click { origin } })
+    v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
+        let x = ev.rect.x+ev.x
+        let y = ev.rect.y+ev.y-48.0
+        let copy = ev.mods.opt
+        match ev.kind {
+            .Down { .. } => .Send(Msg.Insert { action: .Press { origin,x,y,copy } }),
+            .Move => .Send(Msg.Insert { action: .Move { x,y,copy } }),
+            .Up { .. } => .Send(Msg.Insert { action: .Up { x,y,copy } }),
+            .Cancel => .Send(Msg.Insert { action: .Cancel }),
+            _ => .Pass,
+        }
+    })
+}
+
+fn slot_status(s: State, id: str, slot: retake.mixer.Slot) -> (bool,bool,bool) {
+    let power = slot.kind.power(id.is_empty())
+    let held = false
+    let suggested = false
+    for i in 0..slot.kind.size() {
+        let c = retake.mixer.control_at(power.index()+i)
+        let entry = s.mix.entry(id,c,slot.inst)
+        held = held || entry.held
+        suggested = suggested || entry.suggested.is_some()
+    }
+    (s.mix.value(id,power,slot.inst) > 0.5,held,suggested)
+}
+
+pub fn insert_row(mut v: ui.View<Msg>, s: State, p: Palette, g: ConsoleLayout, lane: u64, k: u64, names: Vec<str>) {
+    let width = g.strip_w(lane)
+    let occupied = k < names.len()
+    // An insert is a chip in one quiet well. Free slots show nothing until the pointer is on them.
+    let look = v.style(ui.Style { bg: .Some(if occupied { p.fill } else { ui.Color.clear() }),radius: 5.0 })
+    let well = v.style(ui.Style { bg: .Some(p.track_bg),pad: ui.Insets { left: 6.0,top: 1.0,right: 6.0,bottom: 1.0 } })
+    v.col_ix(k,ui.Box { w: .Fill,h: .Fixed { pt: g.slot_h },style: well }) { mut v =>
+        v.row("line",ui.Box { w: .Fill,h: .Fixed { pt: g.slot_h-2.0 },align: .Center,style: look }) { mut v =>
+            if !occupied {
+                let st = v.style(ui.Style { color: .Some(if k == names.len() { p.muted } else { ui.Color.clear() }),font: ui.Font.sized(12.0,0u8),radius: 5.0,
+                    bg: .Some(ui.Color.clear()),hover_bg: .Some(p.fill),pad: ui.Insets.zero(),text_align: .Some(ui.TextAlign.Center),focus_for: v.scope_id().child("empty") })
+                v.button_box("empty",if k == names.len() { "+" } else { "·" },.Fill,.Fixed { pt: 24.0 },st,Msg.Insert { action: .Menu { menu: .Add { lane,gap: k } } })
+            } else {
+                let slot = retake.mixer.slot_named(names[k])
+                let origin = Origin { kind: slot.kind,inst: slot.inst,source: .Some((lane,k)) }
+                let on = false
+                let hint = 0.0f32
+                if slot.kind != .Unavailable {
+                    let control = slot.kind.power(lane == MASTER)
+                    let (active,held,suggested) = slot_status(s,lane_id(s,lane),slot)
+                    on = active
+                    let ink = if held || suggested { p.accent } else if on { p.text } else { p.muted }
+                    text_button(mut v,"power",if on { "⏻" } else { "○" },24.0,ink,p,Msg.FxToggle { lane,control,inst: slot.inst })
+                    if suggested { hint = 10.0; v.text_box("hint","○",.Fixed { pt: hint },.Hug,text_st(mut v,10.0,p.accent)) }
+                }
+                insert_handle(mut v,"name",slot.title(),width-12.0-hint-if slot.kind == .Unavailable { 48.0 } else { 72.0 },p,if on { p.text } else { p.muted },origin)
+                text_button(mut v,"options","⋯",24.0,p.muted,p,Msg.Insert { action: .Menu { menu: .Actions { origin } } })
+                text_button(mut v,"remove","×",24.0,p.muted,p,Msg.Insert { action: .Remove { lane,at: k } })
+            }
+        }
+    }
+}
+
+fn insert_choices(mut v: ui.View<Msg>, s: State, p: Palette, menu: InsertMenu) {
+    match menu {
+        .Add { lane,gap } => {
+            for i in 0..4u64 {
+                let kind = retake.mixer.plugin_at(i)
+                let c = kind.power(lane == MASTER)
+                let id = lane_id(s,lane)
+                let inst = s.mix.free_instance(id,kind)
+                let hint = inst < retake.mixer.INSTANCES && s.mix.entry(id,c,inst).suggested.is_some()
+                menu_item(mut v,"add${i}",if hint { "${kind.label()}  ·  suggested" } else { kind.label() },192.0,p,
+                    Msg.Insert { action: .Drop { origin: Origin { kind },lane,gap } })
+            }
+        },
+        .Actions { origin } => {
+            let .Some((lane,at)) = origin.source else { return }
+            if at > 0 { menu_item(mut v,"up","Move up",192.0,p,Msg.Insert { action: .Drop { origin,lane,gap: at-1 } }) }
+            if at+1 < s.mix.chain(lane_id(s,lane)).len() {
+                menu_item(mut v,"down","Move down",192.0,p,Msg.Insert { action: .Drop { origin,lane,gap: at+2 } })
+            }
+            menu_item(mut v,"move","Move to…",192.0,p,Msg.Insert { action: .Menu { menu: .Destination { origin,copy: false } } })
+            menu_item(mut v,"copy","Copy to…",192.0,p,Msg.Insert { action: .Menu { menu: .Destination { origin,copy: true } } })
+            menu_item(mut v,"before","Insert before…",192.0,p,Msg.Insert { action: .Menu { menu: .Add { lane,gap: at } } })
+        },
+        .Destination { origin,copy } => {
+            for i in 0..lane_count(s)+1 {
+                let lane = if i == lane_count(s) { MASTER } else { i }
+                let name = if lane == MASTER { "Master" } else { "${i+1}   ${lane_name(s,i)}" }
+                menu_item(mut v,"dest${lane}",name,192.0,p,Msg.Insert { action: .Drop { origin,lane,gap: 8,copy } })
+            }
+        },
+    }
+}
+
+pub fn insert_overlay(mut v: ui.View<Msg>, s: State, p: Palette, g: ConsoleLayout) {
+    if s.insert_drag is .Some(d) && d.moved {
+        if g.hit(d.x,d.y) is .Some((lane,k)) {
+            let at = std.num.min(k,s.mix.chain(lane_id(s,lane)).len())
+            let pos = v.style(ui.Style { overlay: true, pad: ui.Insets { left: g.x(lane),top: g.line(at)-1.0,right: 0.0,bottom: 0.0 } })
+            v.col("guide",ui.Box { style: pos }) { mut v =>
+                v.decorative()
+                v.rect("line",ui.Box { w: .Fixed { pt: g.strip_w(lane) },h: .Fixed { pt: 2.0 },style: fill_st(mut v,p.text) })
+            }
+        }
+        let x = std.f32.clamp(d.x+12.0,0.0,s.win_w-116.0)
+        let y = std.f32.clamp(d.y+14.0,0.0,g.height-38.0)
+        let pos = v.style(ui.Style { overlay: true,pad: ui.Insets { left: x,top: y,right: 0.0,bottom: 0.0 } })
+        v.col("drag",ui.Box { style: pos }) { mut v =>
+            v.decorative()
+            let face = v.style(glass(p,7.0,ui.Insets.all(8.0)))
+            v.row("tag",ui.Box { w: .Hug,h: .Hug,style: face }) { mut v =>
+                let label = retake.mixer.Slot { kind: d.origin.kind, inst: d.origin.inst }.title()
+                v.text("name",if d.copy { "+  ${label}" } else { label },text_st(mut v,12.0,p.text))
+            }
+        }
+    }
+    if !s.mix_notice.is_empty() && s.clock < s.mix_until {
+        let look = v.style(ui.Style { overlay: true,..glass(p,8.0,ui.Insets.all(12.0)) })
+        v.row("notice",ui.Box { w: .Hug,h: .Hug,style: look }) { mut v =>
+            v.text("text",s.mix_notice,text_st(mut v,12.0,p.text))
+        }
+    }
+    let .Some(menu) = s.insert_menu else { return }
+    let layer = v.style(ui.Style { overlay: true,blocks_input: true,bg: .Some(ui.Color.clear()) })
+    v.stack("backdrop",ui.Box { w: .Fill,h: .Fill,style: layer }) { mut v =>
+        v.rect("area",ui.Box.fill())
+        v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
+            match e.kind { .Down { .. } => .Send(Msg.Insert { action: .Cancel }), _ => .Pass }
+        })
+    }
+    let (x,y,rows) = match menu {
+        .Add { lane,gap } => (g.x(lane),g.line(gap+1),4u64),
+        .Actions { origin } => {
+            let (lane,at) = origin.source ?? (0u64,0u64)
+            let up = if at > 0 { 1u64 } else { 0u64 }
+            let down = if at+1 < s.mix.chain(lane_id(s,lane)).len() { 1u64 } else { 0u64 }
+            (g.x(lane),g.line(at+1),3+up+down)
+        },
+        .Destination { .. } => (64.0f32,g.header,lane_count(s)+1),
+    }
+    let h = std.f32.min(g.height-24.0,rows.to_f32()*26.0+14.0)
+    let pos = v.style(ui.Style { pad: ui.Insets { left: std.f32.min(s.win_w-216.0,x),top: std.f32.min(g.height-h,y),right: 0.0,bottom: 0.0 } })
+    v.row("menu_at",ui.Box { w: .Fill,h: .Hug,style: pos }) { mut v =>
+        let look = v.style(ui.Style { overlay: true,..glass(p,10.0,ui.Insets.all(8.0)) })
+        v.scroll("choices",ui.Box { w: .Fixed { pt: 212.0 },h: .Fixed { pt: h },gap: 2.0,style: look }) { mut v =>
+            insert_choices(mut v,s,p,menu)
+        }
+    }
+}

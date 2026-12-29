@@ -82,7 +82,8 @@ def main():
         run(cc, "-std=c11", NATIVE / "midi.c", *libs, "-o", midi)
         run(midi)
         if mac:
-            run(cc, "-fblocks", NATIVE / "picker_mac.m", "-framework", "AppKit", "-o", work / "picker")
+            run(cc, "-fblocks", NATIVE / "picker_mac.m", "-framework", "AppKit",
+                "-framework", "AVFoundation", "-framework", "UniformTypeIdentifiers", "-o", work / "picker")
             run(work / "picker", work)
         elif win:
             run(cc, "-DUNICODE", "-D_UNICODE", NATIVE / "picker_win.c", "-luser32", "-lole32", "-luuid",

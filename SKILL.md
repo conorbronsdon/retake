@@ -118,7 +118,9 @@ After three failed checks, stop: `build/retake stuck MARK "what you tried" --son
 
 - While you work on a song, write only inside that song folder: `song.json` and `instruments/`.
 - A note with `"hand": true` is locked. The person edited it. Never change, move or delete it. If the mark needs that change, use `retake ask`. In `next`, its events have `"locked": true`.
-- Do not write `mixer.json`. A value in `held` belongs to the user. To suggest a mixer value: `build/retake propose LANE CONTROL VALUE --song SONG`.
+- The person owns the insert order. Never write `mixer.json` or `.retake/claim.json`. Use `build/retake propose LANE CONTROL VALUE --song SONG` with a lane id or `master`. A held value can only receive a suggestion.
+- To load a compressor, use `build/retake propose bass comp_on on --song SONG`. The app can add a missing insert when there is room. Removing an insert by hand holds its power off. Leave that decision to the person.
+- Address a plugin by instance, even after reordering. The first compressor is `comp` with `threshold`. The second is `comp@2` with `comp_on@2` and `threshold@2`. For example, use `build/retake propose bass threshold@2 -24 --song SONG`. Each strip has eight slots and up to four instances per kind. Keep the limiter last and use Space for the shared reverb.
 - Leave level, reverb and echo to the mixer. Lanes stay dry.
 - Changes to `mixer/` or `checks/` need the user's explicit approval. Trust depends on them.
 - A song folder contains code. Run `build/retake trust SONG` only after the user says they trust that song.

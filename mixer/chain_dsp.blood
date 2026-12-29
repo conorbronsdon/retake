@@ -1,0 +1,183 @@
+/// The order read by the audio thread is one acquire load. During a transition
+/// both outgoing and incoming processors can be present (16 distinct ids).
+namespace retake.mixer
+
+fn has_instance(word: u64, inst: u64) -> bool {
+    for k in 0..SLOTS {
+        let code = (word >> (8*k)) & 255
+        if code != 0 && (code-1)%INSTANCES == inst { return true }
+    }
+    false
+}
+
+@derive(Copy)
+struct Order {
+    ids: [u8;16] = [0u8;16]
+    len: u64 = 0
+}
+
+fn Order.index(o: Order, id: u64) -> u64 {
+    for j in 0..o.len { if o.ids[j].to_u64() == id { return j } }
+    o.len
+}
+
+fn Order.insert(mut o: Order, at: u64, id: u64) {
+    let k = o.len
+    while k > at {
+        o.ids[k] = o.ids[k-1]
+        k -= 1
+    }
+    o.ids[at] = id.to_u8()
+    o.len += 1
+}
+
+struct ChainDsp {
+    banks: Vec<Inserts>
+    wet: [Ramp;16] = [Ramp.at(0.0);16]
+    order: Order = Order {}
+    next: Order = Order {}
+    gain: Ramp = Ramp.at(1.0)
+    changing: bool = false
+    settle: u64 = 0
+}
+
+fn ChainDsp.new() -> ChainDsp {
+    let banks: Vec<Inserts> = Vec.with_capacity(INSTANCES)
+    for _ in 0..INSTANCES { banks.push(Inserts {}) }
+    ChainDsp { banks }
+}
+
+fn Inserts.wake(mut b: Inserts, kind: Plugin) {
+    match kind {
+        .Eq => b.eq = [EqBand {};4],
+        .Comp => b.comp = Compressor {},
+        .Ott => b.ott = Ott {},
+        .Finish => b.finish = Finishing {},
+        _ => {},
+    }
+}
+
+fn ChainDsp.tune(mut d: ChainDsp, c: Controls, lane: u64, first: bool, count: u64) {
+    let word = c.chains[lane].load(std.sync.Ordering.Acquire)
+    for inst in 0..INSTANCES {
+        let tap = lane*INSTANCES+inst
+        d.banks[inst].begin(c.monitors[tap])
+    }
+    let wanted = Order {}
+    let previous = 0u64
+    let reorder = false
+    let active = 0u64
+    for i in 0..SLOTS {
+        let code = (word >> (i*8)) & 255
+        if code == 0 || code > 16 { continue }
+        let id = code-1
+        if wanted.index(id) < wanted.len { continue }
+        let inst = id%INSTANCES
+        let kind = plugin_at(id/INSTANCES)
+        let on = c.get(lane,kind.power(lane == MAX_LANES),inst) > 0.5
+        // Bypassed windows still meter their dry signal.
+        if on || (kind == .Eq && d.banks[inst].fft) || ((kind == .Finish || kind == .Comp) && d.banks[inst].monitor) {
+            wanted.insert(wanted.len,id)
+        }
+        if !on { continue }
+        active = active | (1u64 << id)
+        let wake = d.wet[id].cur == 0.0 && d.wet[id].target == 0.0
+        if wake { d.banks[inst].wake(kind) }
+        if kind == .Finish { d.banks[inst].finish.tune(c,first || wake,lane,inst) }
+        else { d.banks[inst].tune(c,lane,first || wake,count,inst,kind) }
+        let old = d.order.index(id)
+        if old < d.order.len && d.wet[id].cur > 0.0 {
+            if old < previous { reorder = true }
+            previous = old+1
+        }
+        d.wet[id].aim(1.0,SMOOTH_FRAMES)
+        if first { d.wet[id].snap() }
+    }
+    // Merge retiring slots into gaps in the new order, leaving their filters
+    // and parameters alone until their wet ramps have reached zero.
+    let joined = wanted
+    let after = 0u64
+    let retiring = 0u64
+    for i in 0..d.order.len {
+        let id = d.order.ids[i].to_u64()
+        if (active & (1u64 << id)) == 0 { d.wet[id].aim(0.0,SMOOTH_FRAMES) }
+        let j = joined.index(id)
+        if j != joined.len { after = j+1 }
+        else if d.wet[id].cur > 0.0 {
+            joined.insert(after,id)
+            after += 1
+            retiring = std.num.max(retiring,d.wet[id].left)
+        }
+    }
+    d.next = wanted
+    if reorder || d.changing {
+        d.changing = true
+        d.gain.aim(0.0,SMOOTH_FRAMES)
+    } else {
+        d.order = joined
+        d.settle = retiring
+    }
+}
+
+fn Inserts.run(mut b: Inserts, kind: u64, l: f32, r: f32, keys: [f32], i: u64) -> (f32,f32) {
+    match kind {
+        0 => {
+            let x = l
+            let y = r
+            for j in 0..4u64 {
+                let (a,z) = b.eq[j].step(x,y)
+                x = a
+                y = z
+            }
+            (x,y)
+        },
+        1 => b.ott.step(l,r),
+        2 => {
+            b.comp.prepare_key()
+            let k = (b.comp.key*MAX_BLOCK_FRAMES+i)*2
+            let old = (b.comp.old_key*MAX_BLOCK_FRAMES+i)*2
+            b.comp.step(l,r,keys[k],keys[k+1],keys[old],keys[old+1])
+        },
+        _ => b.finish.step(l,r),
+    }
+}
+
+fn ChainDsp.step(mut d: ChainDsp, l: f32, r: f32, keys: [f32], i: u64, c: Controls, lane: u64) -> (f32,f32) {
+    let x = l
+    let y = r
+    for j in 0..d.order.len {
+        let id = d.order.ids[j].to_u64()
+        let inst = id%INSTANCES
+        let kind = id/INSTANCES
+        let wet = d.wet[id].next()
+        let (a,b) = if wet > 0.0 { d.banks[inst].run(kind,x,y,keys,i) } else { (x,y) }
+        let u = if wet == 1.0 { a } else { x+wet*(a-x) }
+        let v = if wet == 1.0 { b } else { y+wet*(b-y) }
+        if d.banks[inst].monitor {
+            d.banks[inst].measure(c.monitors[lane*INSTANCES+inst],kind,x,y,u,v,wet)
+        }
+        x = u
+        y = v
+    }
+    if d.changing || d.gain.cur != 1.0 {
+        let g = d.gain.next()
+        if d.changing && g == 0.0 {
+            // An edit during fade-out can leave a partly wet retiring slot.
+            // At silence it is safe to retire it and arrange a clean next wake.
+            for k in 0..d.order.len {
+                let old = d.order.ids[k].to_u64()
+                if d.next.index(old) == d.next.len { d.wet[old] = Ramp.at(0.0) }
+            }
+            d.order = d.next
+            d.changing = false
+            d.settle = 0
+            d.gain.aim(1.0,SMOOTH_FRAMES)
+        }
+        return (x*g,y*g)
+    }
+    if d.settle > 0 {
+        d.settle -= 1
+        if d.settle == 0 { d.order = d.next }
+    }
+    (x,y)
+}

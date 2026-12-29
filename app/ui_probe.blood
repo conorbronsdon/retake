@@ -50,7 +50,7 @@ priv fn press_export(mut w: ui.Scene<Msg>, mut s: State) -> bool {
 
 enum ProbeStep { Wait, Next, Failed { why: str }, Done }
 
-fn WindowProbe.step(mut p: WindowProbe, mut w: ui.Scene<Msg>, mut s: State, reconfigured: u64) -> ProbeStep {
+fn WindowProbe.step(mut p: WindowProbe, mut w: ui.Scene<Msg>, mut s: State, reconfigured: u64, mut editors: Vec<Editor>) -> ProbeStep {
     let root = ui.key("root")
     let bar = root.child("transport")
     let sheet = root.child("body").child("settings_at").child("settings").child("body")
@@ -115,9 +115,44 @@ fn WindowProbe.step(mut p: WindowProbe, mut w: ui.Scene<Msg>, mut s: State, reco
     } else if p.stage == 14 {
         if !s.notice.starts_with("Export failed") { return .Wait }
         if !press_export(mut w, mut s) { return .Failed { why: "export after failure" } }
-    } else {
+    } else if p.stage == 15 {
         if !s.notice.starts_with("Exported ") { return .Wait }
+        w.input_with(mut s,ui.Input.Key { key: .F { n: 3 } },draw,on)
+        if !s.console { return .Failed { why: "F3 opens mixer" } }
+        for inst in 0..2u64 {
+            insert_action(mut s,.Drop { origin: Origin { kind: .Comp },lane: 2,gap: 8 })
+            open_plugin(mut s,2,retake.mixer.Slot { kind: .Comp,inst })
+        }
+    } else if p.stage == 16 {
+        if editors.len() != 2 || !editors[0].host.is_open() || !editors[1].host.is_open() {
+            return .Failed { why: "two native COMP windows" }
+        }
+        let g = console_geometry(s)
+        let x = g.x(2)+56.0
+        let y = g.line(1)+60.0
+        w.input_with(mut s,ui.Input.Down { x,y },draw,on)
+        w.input_with(mut s,ui.Input.Move { x: g.master_x+42.0,y },draw,on)
+        w.input_with(mut s,ui.Input.Up { x: g.master_x+42.0,y },draw,on)
+    } else if p.stage == 17 {
+        if editors.len() != 2 || editors[1].title != "Master · COMP" || editors[0].title != "Bass · COMP" {
+            return .Failed { why: "window follows COMP to master" }
+        }
+        editors[0].probe_key(mut s,.Space)
+        if !s.playing { return .Failed { why: "play from plugin" } }
+        editors[1].probe_key(mut s,.Escape)
+    } else if p.stage == 18 {
+        if editors.len() != 1 || !s.playing { return .Failed { why: "Escape closes only the master plugin" } }
+        editors[0].probe_key(mut s,.Space)
+        insert_action(mut s,.Remove { lane: 2,at: 0 })
+    } else {
+        if !editors.is_empty() || s.playing { return .Failed { why: "remove closes window and Space paused" } }
         return .Done
     }
     .Next
+}
+
+fn Editor.probe_key(mut e: Editor, mut s: State, key: ui.KeyIn) {
+    let old = std.mem.replace(mut s.panel,std.mem.replace(mut e.panel,Panel {}))
+    e.scene.input_with(mut s,ui.Input.Key { key },draw_plugin,on)
+    e.panel = std.mem.replace(mut s.panel,old)
 }

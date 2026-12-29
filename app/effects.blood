@@ -1,68 +1,208 @@
-/// The FX pages occupy the existing two-row channel strip. All sliders use the
-/// same drag, keyboard, held-value, undo and persistence paths as the main mix.
+/// Logical window identities live in State so transfer, undo and deletion work
+/// the same with a fake shell and with any number of native windows.
 namespace retake.app
 
-pub fn fx_tabs(mut v: ui.View<Msg>, s: State, p: Palette) {
-    let labels: [str; 5] = ["Mix", "Comp", "OTT", "EQ 1–2", "EQ 3–4"]
-    let ids: [str; 5] = ["mix", "comp", "ott", "eq12", "eq34"]
-    for i in 0..5u64 {
-        let color = if s.fx_page == i { p.accent } else { p.text }
-        text_button(mut v, ids[i], labels[i], 58.0, color, p, Msg.FxPage { master: false, page: i })
+pub const MASTER: u64 = retake.mixer.MAX_LANES
+
+@derive(Eq)
+pub struct Target { pub id: str, pub slot: retake.mixer.Slot }
+pub struct Relocate { pub from: Target, pub to: Target }
+pub struct WindowTarget { pub token: u64, pub target: Target, pub raise: bool = true }
+
+pub fn Target.lane(t: Target, s: State) -> Option<u64> {
+    if t.id.is_empty() { return .Some(MASTER) }
+    if s.cur is .Some(view) {
+        for i in 0..view.lane_ids.len() { if view.lane_ids[i] == t.id { return .Some(i) } }
+    }
+    .None
+}
+
+pub fn Target.exists(t: Target, s: State) -> bool {
+    if t.slot.kind == .Unavailable || t.lane(s).is_none() { return false }
+    if t.slot.kind.index() >= 4 { return t.id.is_empty() }
+    s.mix.chain(t.id).contains(t.slot.name())
+}
+
+pub fn Target.title(t: Target, s: State) -> str {
+    let name = if t.id.is_empty() { "Master" } else { lane_name(s,t.lane(s) ?? MASTER) }
+    "${name} · ${t.slot.title()}"
+}
+
+pub fn open_plugin(mut s: State, lane: u64, slot: retake.mixer.Slot) {
+    if lane != MASTER && lane >= lane_count(s) { return }
+    let target = Target { id: lane_id(s,lane), slot }
+    if !target.exists(s) { return }
+    for i in 0..s.windows.len() {
+        if s.windows[i].target == target { s.windows[i].raise = true; return }
+    }
+    s.window_serial += 1
+    s.windows.push(WindowTarget { token: s.window_serial, target })
+}
+
+pub fn prune_windows(mut s: State) {
+    let i = s.windows.len()
+    while i > 0 {
+        i -= 1
+        if !s.windows[i].target.exists(s) { try { let _ = s.windows.remove(i)? } catch { std.NotFound {} => { break } } }
     }
 }
 
-fn fx_controls(page: u64) -> Vec<retake.mixer.Control> {
-    match page {
-        1 => [.Threshold, .Ratio, .Attack, .Release, .Key, .KeyHP],
-        2 => [.Depth, .OttTime, .Up, .Down],
-        3 => [.Band1Gain, .Band1Hz, .Band1Q, .Band1Shape, .Band2Gain, .Band2Hz, .Band2Q, .Band2Shape],
-        _ => [.Band3Gain, .Band3Hz, .Band3Q, .Band3Shape, .Band4Gain, .Band4Hz, .Band4Q, .Band4Shape],
-    }
-}
-
-pub fn fx_field_id(control: retake.mixer.Control) -> ui.Id {
-    if control.spec().scope == .Master { return rack_field_id(control) }
-    let row: u64 = match control {
-        .Key | .KeyHP => 1,
-        _ => {
-            let k = control.index()
-            let start = retake.mixer.Control.Band1Gain.index()
-            if k >= start && k < start + 16 { ((k - start) / 4) % 2 } else { 0 }
-        },
-    }
-    ui.key("root").child("body").child("row").child("main").child("lower").child("fx").child("grid").index(row).index(control.index()).child("t").child("field")
-}
-
-pub fn fx_strip(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
-    let lane = strip_lane(s) ?? 0u64
-    let label = lane_name(s, lane)
-    let controls = fx_controls(s.fx_page)
-    let cell = std.f32.min(216.0, std.f32.floor((strip_width(lay, s.drawer) - 184.0) / 4.0))
-    let inset = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 8.0, right: 16.0, bottom: 0.0 } })
-    v.row("fx", ui.Box { w: .Fill, h: .Fixed { pt: 112.0 }, style: inset }) { mut v =>
-        v.col("who", ui.Box { w: .Fixed { pt: 104.0 }, gap: 12.0 }) { mut v =>
-            v.text("title", label, text_st(mut v, 13.0, p.text))
-            let control: retake.mixer.Control = match s.fx_page { 1 => .CompOn, 2 => .OttOn, _ => .EqOn }
-            let enabled = s.mix.value(lane_id(s, lane), control) > 0.5
-            let badge = if s.midi_learn { midi_learn_badge(s, lane, control) } else { "" }
-            let caption = if !badge.is_empty() { badge } else if enabled { "${control.spec().title}  On" } else { "${control.spec().title}  Off" }
-            let ink = if !badge.is_empty() || enabled { p.accent } else { p.muted }
-            text_button(mut v, "enable", caption, 88.0, ink, p, Msg.FxToggle { lane, control })
+pub fn apply_chain(mut s: State, patches: Vec<retake.mixer.StripPatch>, follow: Option<Relocate>, remember: bool = true) {
+    let back: Vec<retake.mixer.StripPatch> = []
+    for patch in patches { back.push(s.mix.apply_patch(patch)) }
+    let reverse: Option<Relocate> = .None
+    if follow is .Some(f) {
+        for i in 0..s.windows.len() {
+            if s.windows[i].target == f.from { s.windows[i].target = f.to.clone() }
         }
-        v.col("grid", ui.Box { gap: 0.0 }) { mut v =>
-            for row in 0..2u64 {
-                v.row_ix(row, ui.Box { gap: 16.0, h: .Fixed { pt: 48.0 }, align: .Center }) { mut v =>
-                    for i in row*4..std.num.min(row*4+4, controls.len()) {
-                        let c = controls[i]
-                        v.col_ix(c.index(), ui.Box { w: .Fixed { pt: cell } }) { mut v =>
-                            slider_cell(mut v, s, p, lane, c, cell, 12.0)
-                        }
-                    }
-                    if row == 1 && s.fx_page == 2 {
-                        v.text("crossovers", "Three bands  ·  120 Hz and 2.5 kHz crossover points", text_st(mut v, 12.0, p.muted))
-                    }
-                }
+        reverse = .Some(Relocate { from: f.to.clone(), to: f.from.clone() })
+    }
+    prune_windows(mut s)
+    if remember { remember_change(mut s,.Chain { patches: back, follow: reverse }) }
+    s.out.push(.Io { cmd: .ClaimChain { patches: patches.clone() } })
+    s.out.push(.Mix { proposals_done: false })
+}
+
+pub struct Panel {
+    pub active: bool = false
+    pub close: bool = false
+    pub lane: u64 = MASTER
+    pub slot: retake.mixer.Slot = retake.mixer.Slot { kind: .Eq }
+    pub width: f32 = 460.0
+    pub band: u64 = 0
+    pub band_moved: bool = false
+    pub band_drag: Option<BandDrag> = .None
+    pub meters: retake.mixer.RackMeters = retake.mixer.RackMeters {}
+    pub comp_history: [f32;90] = [0.0;90]
+    pub limit_history: [f32;90] = [0.0;90]
+    pub history_pos: u64 = 0
+}
+
+pub fn panel_height(kind: retake.mixer.Plugin) -> f32 {
+    match kind { .Eq => 358.0, .Ott => 392.0, .Comp => 404.0, .Finish => 324.0, .Limiter => 324.0, _ => 240.0 }
+}
+
+struct Editor {
+    token: u64
+    host: ui.Window
+    scene: ui.Scene<Msg>
+    panel: Panel
+    title: str
+    typing: Option<Typing> = .None
+    last: u64 = 0
+}
+
+fn Editor.open(w: WindowTarget, s: State, background: bool) -> Editor needs { ui.WindowHost } {
+    let title = w.target.title(s)
+    let height = panel_height(w.target.slot.kind)
+    let theme: ui.tokens.Theme = if s.dark { .Dark } else { .Light }
+    let mode: ui.SurfaceMode = if background { .FloatingPanel { focus: .NoKey, ignores_mouse: true } }
+        else { .Standard { min_w_pt: 410.0, min_h_pt: height } }
+    let host = ui.Window.open(460.0,height,title,theme,mode)
+    let panel = Panel { active: true, lane: w.target.lane(s) ?? MASTER, slot: w.target.slot }
+    Editor { token: w.token, host, scene: ui.Scene.new<Msg>(460.0,height), panel, title }
+}
+
+fn Editor.poll(mut e: Editor, mut s: State, target: Target, raise: bool, c: retake.mixer.Controls, now: u64) -> (bool,bool)
+    needs { ui.WindowHost, Background }
+{
+    if !e.host.is_open() { return (false,true) }
+    let lane = target.lane(s) ?? MASTER
+    let title = target.title(s)
+    if title != e.title || lane != e.panel.lane || target.slot != e.panel.slot {
+        let _ = e.host.set_title(title)
+        e.title = title
+        e.panel = Panel { active: true, lane, slot: target.slot, width: e.panel.width }
+        e.typing = .None
+        e.last = 0
+    }
+    if raise {
+        e.host.set_visible(true)
+        if std.os.target() is .MacOs {
+            let bytes: [u8] = e.title
+            Background.front_plugin(bytes)
+        }
+    }
+    let events: [ui.engine.HostEvent;64] = [ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0 };64]
+    let n = e.host.poll_window(0u64,mut events,mut e.scene,ui.OutlineText {})
+    let old = std.mem.replace(mut s.panel,std.mem.replace(mut e.panel,Panel {}))
+    let typing = std.mem.replace(mut s.typing,e.typing.take())
+    let focus = s.focus.take()
+    let input = false
+    for i in 0..n {
+        let ev = events[i]
+        if ev.kind == ui.engine.EV_RESIZE { s.panel.width = ev.a.to_f32()/16.0 }
+        if ev.kind != ui.engine.EV_TICK { input = true }
+        if !e.host.route_event_with(ev,mut e.scene,mut s,draw_plugin,on) { s.panel.close = true }
+        if s.panel.close { break }
+    }
+    if !s.panel.close && (input || e.last == 0 || now-e.last >= 33000000) {
+        if e.last == 0 || now-e.last >= 33000000 {
+            e.last = now
+            if s.playing {
+                c.read_plugin(mut s.panel.meters,lane,target.slot)
+                let i = s.panel.history_pos
+                s.panel.comp_history[i] = s.panel.meters.comp
+                s.panel.limit_history[i] = s.panel.meters.limiter
+                s.panel.history_pos = (i+1)%90
             }
         }
+        e.scene.invalidate()
+        let frame = e.scene.step_host_with(s,mut e.host,draw_plugin)
+        let _ = e.host.present(mut e.scene,frame,true)
     }
+    e.typing = std.mem.replace(mut s.typing,typing)
+    s.focus = focus
+    e.panel = std.mem.replace(mut s.panel,old)
+    (!e.panel.close,input)
+}
+
+fn close_editors(mut editors: Vec<Editor>) needs { ui.WindowHost } {
+    for i in 0..editors.len() { editors[i].host.close() }
+}
+
+fn poll_editors(mut editors: Vec<Editor>, mut s: State, c: retake.mixer.Controls, now: u64, background: bool) -> bool
+    needs { ui.WindowHost, Background }
+{
+    if editors.is_empty() && s.windows.is_empty() { return false }
+    prune_windows(mut s)
+    let changed = false
+    let active: [bool;68] = [false;68]
+    let eq: [bool;68] = [false;68]
+    let i = 0u64
+    while i < s.windows.len() {
+        let w = s.windows[i].clone()
+        let j = 0u64
+        while j < editors.len() && editors[j].token != w.token { j += 1 }
+        let existing = j < editors.len()
+        if !existing {
+            editors.push(Editor.open(w,s,background))
+            if background { Background.order_back() }
+        }
+        s.windows[i].raise = false
+        let (keep,input) = editors[j].poll(mut s,w.target,existing && w.raise && !background,c,now)
+        if input { changed = true }
+        if !keep {
+            if i < s.windows.len() && s.windows[i].token == w.token {
+                try { let _ = s.windows.remove(i)? } catch { std.NotFound {} => { break } }
+            }
+            continue
+        }
+        let k = (w.target.lane(s) ?? MASTER)*retake.mixer.INSTANCES+w.target.slot.inst
+        active[k] = true
+        if w.target.slot.kind == .Eq { eq[k] = true }
+        i += 1
+    }
+    let j = editors.len()
+    while j > 0 {
+        j -= 1
+        let found = false
+        for w in s.windows { if editors[j].token == w.token { found = true } }
+        if !found {
+            editors[j].host.close()
+            try { let _ = editors.remove(j)? } catch { std.NotFound {} => { break } }
+        }
+    }
+    for k in 0..68u64 { c.monitor_plugin(k/4,k%4,active[k],eq[k]) }
+    changed
 }

@@ -11,6 +11,8 @@ pub struct Entry {
 /// `mixer.json`. Keys are `Spec.key`; lanes are keyed by lane id.
 @derive(std.Json)
 pub struct MixerState {
+    @std.Json(omit_empty) pub master_chain: Option<Vec<str>> = .None
+    @std.Json(omit_empty) pub lane_chains: Map<str, Vec<str>> = Map.new()
     pub master: Map<str, Entry>
     pub lanes: Map<str, Map<str, Entry>>
 }
@@ -43,58 +45,62 @@ pub fn no_proposals() -> Proposals {
 }
 
 /// The entry of a control. `lane` is ignored for master controls. Missing entries are defaults.
-pub fn MixerState.entry(s: MixerState, lane: str, control: Control) -> Entry {
+pub fn MixerState.entry(s: MixerState, lane: str, control: Control, inst: u64 = 0) -> Entry {
     let spec = control.spec()
+    let key = instance_key(spec.key,inst)
     let fallback = Entry { value: spec.default, held: false, suggested: .None }
-    if spec.scope == .Master { return s.master.lookup(spec.key) ?? fallback }
-    if s.lanes.get_view(lane) is .Some(strip) { return strip.lookup(spec.key) ?? fallback }
+    if spec.scope == .Master { return s.master.lookup(key) ?? fallback }
+    if s.lanes.get_view(lane) is .Some(strip) { return strip.lookup(key) ?? fallback }
     fallback
 }
 
-pub fn MixerState.value(s: MixerState, lane: str, control: Control) -> f32 {
-    control.spec().clamp(s.entry(lane, control).value)
+pub fn MixerState.value(s: MixerState, lane: str, control: Control, inst: u64 = 0) -> f32 {
+    control.spec().clamp(s.entry(lane, control,inst).value)
 }
 
-fn MixerState.put(mut s: MixerState, lane: str, control: Control, move e: Entry) {
+fn MixerState.put(mut s: MixerState, lane: str, control: Control, move e: Entry, inst: u64 = 0) {
     let spec = control.spec()
+    let key = instance_key(spec.key,inst)
     if spec.scope == .Master {
-        s.master.insert(spec.key.clone(), e)
+        s.master.insert(key, e)
     } else {
-        let strip = s.lanes.lookup(lane) ?? default_strip(.Lane)
-        strip.insert(spec.key.clone(), e)
+        let strip = s.lanes.remove(lane) ?? default_strip(.Lane)
+        strip.insert(key, e)
         s.lanes.insert(lane.clone(), strip)
     }
 }
 
 /// A person's touch: the value becomes held.
-pub fn MixerState.set_by_hand(mut s: MixerState, lane: str, control: Control, value: f32) {
+pub fn MixerState.set_by_hand(mut s: MixerState, lane: str, control: Control, value: f32, inst: u64 = 0) {
     let v = control.spec().clamp(value)
-    s.put(lane, control, Entry { value: v, held: true, suggested: .None })
+    if v > 0.5 && control.spec().kind == .Toggle { s.ensure_slot(lane,control,inst) }
+    s.put(lane, control, Entry { value: v, held: true, suggested: .None },inst)
 }
 
 /// Double-click: not held any more, back to the song's default.
-pub fn MixerState.release(mut s: MixerState, song_defaults: MixerState, lane: str, control: Control) {
-    let v = song_defaults.value(lane, control)
-    s.put(lane, control, Entry { value: v, held: false, suggested: .None })
+pub fn MixerState.release(mut s: MixerState, song_defaults: MixerState, lane: str, control: Control, inst: u64 = 0) {
+    let v = song_defaults.value(lane, control,inst)
+    s.put(lane, control, Entry { value: v, held: false, suggested: .None },inst)
 }
 
 /// Click on the hollow handle. A person did it, so the value is held. No-op without a suggestion.
-pub fn MixerState.accept(mut s: MixerState, lane: str, control: Control) {
-    let e = s.entry(lane, control)
+pub fn MixerState.accept(mut s: MixerState, lane: str, control: Control, inst: u64 = 0) {
+    let e = s.entry(lane, control,inst)
     if e.suggested is .Some(v) {
-        s.set_by_hand(lane, control, v)
+        s.set_by_hand(lane, control, v,inst)
     }
 }
 
-fn apply_proposal(mut s: MixerState, lane: str, control: Control, proposed: f32) {
+fn apply_proposal(mut s: MixerState, lane: str, control: Control, proposed: f32, inst: u64) {
     if !std.f32.is_finite(proposed) { return }
     let v = control.spec().clamp(proposed)
-    let e = s.entry(lane, control)
+    let e = s.entry(lane, control,inst)
     if e.held {
         let suggested: Option<f32> = if v == e.value { .None } else { .Some(v) }
-        s.put(lane, control, Entry { value: e.value, held: true, suggested })
+        s.put(lane, control, Entry { value: e.value, held: true, suggested },inst)
     } else {
-        s.put(lane, control, Entry { value: v, held: false, suggested: .None })
+        if v > 0.5 && control.spec().kind == .Toggle { s.ensure_slot(lane,control,inst) }
+        s.put(lane, control, Entry { value: v, held: false, suggested: .None },inst)
     }
 }
 
@@ -103,15 +109,15 @@ fn apply_proposal(mut s: MixerState, lane: str, control: Control, proposed: f32)
 pub fn merge(current: MixerState, proposals: Proposals) -> MixerState {
     let out = current.clone()
     for key in proposals.master.keys_view() {
-        if find_control(.Master, key) is .Some(c) {
-            if proposals.master.lookup(key) is .Some(v) { apply_proposal(mut out, "", c, v) }
+        if address(.Master, key) is .Some((c,inst)) {
+            if proposals.master.lookup(key) is .Some(v) { apply_proposal(mut out, "", c, v, inst) }
         }
     }
     for lane in proposals.lanes.keys_view() {
         if proposals.lanes.get_view(lane) is .Some(strip) {
             for key in strip.keys_view() {
-                if find_control(.Lane, key) is .Some(c) {
-                    if strip.lookup(key) is .Some(v) { apply_proposal(mut out, lane, c, v) }
+                if address(.Lane, key) is .Some((c,inst)) {
+                    if strip.lookup(key) is .Some(v) { apply_proposal(mut out, lane, c, v, inst) }
                 }
             }
         }

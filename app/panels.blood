@@ -89,7 +89,7 @@ pub fn top_bar(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
             v.text_box("song", name, .Hug, .Fixed { pt: 20.0 }, v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(p.text) }))
             let link = v.style(ui.Style {
                 font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(p.muted),
-                hover_bg: .Some(p.track), radius: 4.0, pad: ui.Insets.zero(),
+                bg: .Some(ui.Color.clear()), hover_bg: .Some(p.fill), radius: 4.0, pad: ui.Insets.zero(),
                 text_align: .Some(ui.TextAlign.Left), focus_for: v.scope_id().child("folder"),
             })
             v.button_box("folder", "${path}  ↗", .Hug, .Fixed { pt: 22.0 }, link, Msg.OpenSongFolder)
@@ -122,8 +122,7 @@ pub fn lower(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
     let pad = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 0.0 } })
     v.col("lower", ui.Box { w: .Fill, h: .Fixed { pt: lay.lower_h } }) { mut v =>
         if s.midi_learn { midi_learn_banner(mut v, s, p) }
-        if s.fx_page == 0 { channel(mut v, s, p, lay) }
-        else { fx_strip(mut v, s, p, lay) }
+        channel(mut v, s, p, lay)
         let (held, suggested, note) = hidden(s, 0, true)
         v.row("head", ui.Box { h: .Fixed { pt: 40.0 }, gap: 16.0, align: .Center, style: pad }) { mut v =>
             let lufs = if s.lufs > -100.0 { "${number1(s.lufs)} LUFS" } else { "-" }
@@ -131,29 +130,19 @@ pub fn lower(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
             if std.os.target() is .MacOs && s.cur is .Some(view) && selected_audio(s, view) is .Some(index) {
                 text_button(mut v, "edit_audio", "Edit Clip…", 82.0, p.text, p, Msg.AudioClip { lane: .None, note: .Some(index) })
             }
-            if s.fx_page != 0 {
-                fx_tabs(mut v, s, p)
-            } else {
-                if strip_lane(s) is .Some(lane) {
-                    let (la, lh, ls, ln) = hidden_lane_fx(s, lane)
-                    opener(mut v, "lane_fx", "${lane_name(s, lane)} FX", if la { "On" } else { "" }, ln, 128.0, lh, ls, p, Msg.FxPage { master: false, page: 1 })
-                }
-                if s.armed is .Some(al) {
-                    let snd = chosen_sound(s, al)
-                    if !snd.is_empty() {
-                        let prep_txt = if s.prep_status is .Some(ps) && ps.sound == snd && ps.total > 0 && ps.ready < ps.total {
-                            " (${ps.ready}/${ps.total})"
-                        } else {
-                            ""
-                        }
-                        let lbl = "${lane_name(s, al)}: ${snd}${prep_txt} ▾"
-                        text_button(mut v, "armed_snd", lbl.clone(), std.f32.min(lbl.len().to_f32() * 7.2 + 16.0, 220.0), if s.sound_menu { p.text } else { p.muted }, p, Msg.SoundMenu)
+            if s.armed is .Some(al) {
+                let snd = chosen_sound(s, al)
+                if !snd.is_empty() {
+                    let prep_txt = if s.prep_status is .Some(ps) && ps.sound == snd && ps.total > 0 && ps.ready < ps.total {
+                        " (${ps.ready}/${ps.total})"
+                    } else {
+                        ""
                     }
+                    let lbl = "${lane_name(s, al)}: ${snd}${prep_txt} ▾"
+                    text_button(mut v, "armed_snd", lbl.clone(), std.f32.min(lbl.len().to_f32() * 7.2 + 16.0, 220.0), if s.sound_menu { p.text } else { p.muted }, p, Msg.SoundMenu)
                 }
-                let (ma, mh, ms, mn) = hidden_master_fx(s)
-                opener(mut v, "master_fx", "Master FX", if ma { "On" } else { "" }, mn, 112.0, mh, ms, p, Msg.FxPage { master: true, page: 1 })
             }
-            if s.fx_page == 0 && s.select is .Some(sel) && sel.lane is .Some(l) && s.cur is .Some(t) {
+            if s.select is .Some(sel) && sel.lane is .Some(l) && s.cur is .Some(t) {
                 let bar = std.f32.floor(std.num.max(sel.start, 0.0) / t.bar_s()).to_u64() + 1
                 let source = if s.source.is_empty() { "" } else { s.source[0].at.clone() }
                 v.text("x", "${lane_name(s, l)}, bar ${bar}", text_st(mut v, 13.0, p.text))
@@ -164,7 +153,7 @@ pub fn lower(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
             v.spacer("midi_sp", .Fill, .Fixed { pt: 1.0 })
             midi_learn_pill(mut v, s, p)
         }
-        if s.master_open && s.fx_page == 0 {
+        if s.master_open {
             let cell = std.f32.min(160.0, std.f32.floor((strip_width(lay, s.drawer) - 32.0 - 80.0) / 6.0))
             v.row("mstrip", ui.Box { h: .Fixed { pt: 56.0 }, gap: 16.0, style: pad }) { mut v =>
                 for k in 0..6u64 {
@@ -519,11 +508,12 @@ pub fn transport(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
         } else {
             v.spacer("space", .Fill, .Fixed { pt: 1.0 })
         }
-        v.row("zoom", ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
+        segment(mut v,"mixer","Mixer",62.0,s.console,p,Msg.Mixer)
+        if !s.console { v.row("zoom", ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
             text_button(mut v, "out", "-", 24.0, p.text, p, Msg.ZoomStep { dir: -1 })
             text_button(mut v, "fit", "Fit", 32.0, p.muted, p, Msg.ZoomFit)
             text_button(mut v, "in", "+", 24.0, p.text, p, Msg.ZoomStep { dir: 1 })
-        }
+        } }
     }
     if s.scope_menu is .Some(_) { outside_press(mut v) }
 }
@@ -536,8 +526,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         top_bar(mut v, s, p, lay)
         v.stack("body", ui.Box { w: .Fill, h: .Fixed { pt: lay.body_h } }) { mut v =>
             if s.scope_menu is .Some(_) { scope_backdrop(mut v) }
-            if s.fx_master && s.fx_page != 0 {
-                master_rack(mut v, s)
+            if s.console {
+                console_view(mut v,s,p)
             } else {
                 v.row("row", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                     v.col("main", ui.Box { w: .Fixed { pt: lay.main_w }, h: .Fill }) { mut v =>
@@ -577,6 +567,7 @@ priv fn global_keys(mut v: ui.View<Msg>) {
     let shift = ui.Mods { shift: true }
     let cmd = ui.Mods { cmd: true }
     let ctrl = ui.Mods { ctrl: true }
+    v.key(ui.KeyIn.F { n: 3 },none,Msg.Mixer)
     v.key(ui.KeyIn.Space, none, Msg.TogglePlay)
     // Not a real key: `apply_focus` uses it to reach `on`.
     v.key(ui.KeyIn.F { n: 19 }, none, Msg.Nothing)

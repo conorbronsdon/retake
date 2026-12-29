@@ -23,7 +23,7 @@ test "the song folder opens from the title on both desktop layouts" {
     assert menu_msg(4) is .Some(.MakeCurrent) && menu_msg(5) is .Some(.ReturnTake)
     assert menu_msg(6) is .Some(.TrackMenu) && menu_msg(7) is .Some(.DeleteActiveTrack)
     assert menu_msg(8) is .Some(.MidiLearn) && menu_msg(9) is .Some(.MidiMapMenu)
-    assert menu_msg(0) is .None && menu_msg(10) is .None && menu_msg(1000) is .None
+    assert menu_msg(0) is .None && menu_msg(10) is .Some(.Mixer) && menu_msg(11) is .None && menu_msg(1000) is .None
     assert menu_msg(1012) is .Some(.OpenTake { n }) && n == 12
 }
 

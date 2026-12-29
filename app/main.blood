@@ -8,7 +8,7 @@
 ///   --size WxH        window size
 ///   --dark / --light  do not follow the system
 ///   --probe-pinch     post one real pinch event to this app each second
-///   --master-fx       open on the stereo rack
+///   --mixer           open on the mixer
 ///   --trace           print each mark, mixer and transport action
 namespace retake.app
 
@@ -18,7 +18,7 @@ pub struct Options {
     pub width: f32 = 1440.0
     pub height: f32 = 900.0
     pub dark: Option<bool> = .None
-    pub master_fx: bool = false
+    pub mixer: bool = false
     pub trace: bool = false
     pub pinch: bool = false
     /// The lane the probe opens.
@@ -94,8 +94,8 @@ pub fn parse_options(args: Vec<str>) -> Option<Options> {
             o.pinch = true
         } else if a == "--few-triangles" {
             o.few = true
-        } else if a == "--master-fx" {
-            o.master_fx = true
+        } else if a == "--mixer" {
+            o.mixer = true
         } else if a == "--trace" {
             o.trace = true
         } else if o.dir.is_empty() {
@@ -113,8 +113,18 @@ pub fn say(line: str) needs { std.sys.Stdio } {
 
 // 33 live boxes: the playhead, 16 meters, and two for each of 8 marks in work.
 
+/// Puts the live values on the frame. The library takes all of them or none, and a box without
+/// a value shows its full base look: a full meter. So a refused set becomes empty boxes.
+pub fn show_live(mut fb: ui.engine.FrameBuffers, mut values: [ui.LiveBox]) -> bool {
+    if fb.apply_live(values) { return true }
+    for i in 0..values.len() { values[i].rect = .Some(ui.Rect.new(0.0, 0.0, 0.0, 0.0)) }
+    let _ = fb.apply_live(values)
+    false
+}
+
 /// Live box 0 is the playhead, 1.. are the lane meters.
 pub fn live_values(s: State, p: Palette, controls: retake.mixer.Controls, mut out: [ui.LiveBox]) -> u64 {
+    if s.console { return console_live(s,p,controls,mut out) }
     let lay = layout_of(s)
     let span = shown_span(s)
     let x = span.x(s.pos, lay.time_w)
@@ -209,7 +219,7 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
     s.devices = snapshot_devices(out)
     let cc_filter_cache = CcFilterCache {}
     s.join = join_of(o)
-    let show_rack = o.master_fx
+    let show_mixer = o.mixer
     s.win_w = o.width
     s.win_h = o.height
     s.dark = o.dark ?? system_dark()
@@ -225,8 +235,7 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
     let heard_slot: u32 = 0
     let mix_due = false
     let second: u64 = 0
-    let last_meter = 0u64
-    let metering = false
+    let editors: Vec<Editor> = []
     let last_lufs: u64 = 0
     let last_hold: u64 = 0
     s.still = Gestures.less_motion() == 1
@@ -289,9 +298,10 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
                     }
                 }
             }
-            if !sh.route_event_with(e, mut w, mut s, draw, on) { return 0u8 }
+            if !sh.route_event_with(e, mut w, mut s, draw, on) { close_editors(mut editors); return 0u8 }
         }
         let now = std.perf.now_ns()
+        if poll_editors(mut editors,mut s,controls,now,background) { w.invalidate() }
 
         // Poll hardware MIDI timestamps for recording & UI (audio thread already plays them directly).
         let mn = MidiInput.poll_ui(mut midi_buf.items.slice_mut(0, 64), mut midi_times.items.slice_mut(0, 64))
@@ -337,9 +347,9 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
                 if s.cur is .Some(v) { say("retake: showing take ${v.take} in the existing window") }
             }
             menu_due = s.native_menu
-            if show_rack && s.cur.is_some() {
-                show_rack = false
-                update(mut s, Msg.FxPage { master: true, page: 1 })
+            if show_mixer && s.cur.is_some() {
+                show_mixer = false
+                update(mut s, Msg.Mixer)
             }
             w.invalidate()
         }
@@ -387,7 +397,7 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
 
         if !o.probe_ui.is_empty() && now >= script.due && last_present != 0 {
             if now - start > 90000000000 { say("UI timeout at step ${script.stage}: ${s.notice}"); return 1u8 }
-            match script.step(mut w, mut s, seen_reconfig) {
+            match script.step(mut w, mut s, seen_reconfig,mut editors) {
                 .Wait => {},
                 .Failed { why } => { say("UI step ${script.stage} failed: ${why}"); return 1u8 },
                 .Done => { say("UI completed: ${s.notice}"); return 0u8 },
@@ -409,7 +419,7 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
                 probe_started = now
                 w.input_with(mut s, ui.Input.Key { key: .Space }, draw, on)
                 if !s.playing { say("probe: Space did not start playback"); return 1u8 }
-                if !o.master_fx { update(mut s, Msg.OpenLane { lane: o.open }) }
+                if !o.mixer { update(mut s, Msg.OpenLane { lane: o.open }) }
                 probe_at = now + 1000000000
                 w.invalidate()
             }
@@ -552,28 +562,11 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
             second = sec
             w.invalidate()
         }
-        let active = s.playing && s.fx_master && s.fx_page != 0
-        if active != metering {
-            metering = active
-            controls.monitor_rack(active)
-            s.meters = retake.mixer.RackMeters {}
-            s.comp_history = [0.0;90]
-            s.limit_history = [0.0;90]
-            last_meter = 0
-        }
-        if active && now-last_meter >= 33000000 {
-            last_meter = now
-            controls.read_rack(mut s.meters)
-            let i = s.history_pos
-            s.comp_history[i] = if controls.get(0,.MasterCompOn) > 0.5 { s.meters.comp } else { 0.0 }
-            s.limit_history[i] = s.meters.limiter
-            s.history_pos = (i+1)%90
-            s.rack_levels = [controls.momentary_lufs(),controls.integrated_lufs(),
-                retake.mixer.gain_to_db(controls.master_peak()),s.meters.limiter]
-            w.invalidate()
-        }
         if s.playing && now - last_lufs > 250000000 {
             last_lufs = now
+            s.rack_levels = [controls.momentary_lufs(),controls.integrated_lufs(),
+                retake.mixer.gain_to_db(controls.master_peak()),retake.mixer.gain_to_db(controls.limiter_gain())]
+            if s.console { w.invalidate() }
             let value = controls.short_term_lufs()
             if (value - s.lufs).abs() >= 0.1 {
                 s.lufs = value
@@ -590,6 +583,7 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
         }
 
         // ---- draw ----
+        if !s.mix_notice.is_empty() && s.clock >= s.mix_until { s.mix_notice = ""; w.invalidate() }
         if ticked { last_tick = now } else if now - last_tick < 50000000 && last_present != 0 { continue }
         let t_step = std.perf.now_ns()
         let kind = w.step_host_with(s, mut sh, draw)
@@ -602,7 +596,7 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
         if s.reveal.take() is .Some(id) { let _ = show_card(mut w, s, id) }
         s.clock = ((now - start) / 1000000).to_f32() / 1000.0
         let count = live_values(s, palette(s.dark), controls, mut values)
-        if s.cur is .Some(_) { let _ = sh.core.fb.apply_live(values[0..count]) }
+        if s.cur is .Some(_) { let _ = show_live(mut sh.core.fb, mut values[0..count]) }
         let t_mid = std.perf.now_ns()
         let _ = sh.present(mut w, kind, true)
         // Only on a change: a text field sets its own shape. A hand or a cross goes on top of
@@ -626,6 +620,7 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
         }
         last_present = t_end
     }
+    close_editors(mut editors)
     if o.probe > 0 {
         let st = o_stats(out)
         say(summary("frame interval", figures.interval.clone()))

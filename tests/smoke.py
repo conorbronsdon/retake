@@ -125,11 +125,13 @@ def pictures(out, song, env):
     for name in ("default", "zoom", "zoom-lane", "zoom-code", "zoom-range", "zoom-range-field",
                  "light", "lane", "takes", "scope-dark", "scope-menu-dark", "marks-dark",
                  "drag-pitch-dark", "clip-move-dark", "locked-selected-dark",
-                 "fx-1", "fx-2", "fx-3", "fx-4", "fx-5"):
+                 "mixer", "mixer-light", "mixer-small", "mixer-drag", "mixer-menu", "plugin-eq", "plugin-ott",
+                 "plugin-comp", "plugin-finish", "plugin-limiter", "plugin-reverb"):
         image = Path(shots, name + ".png")
         check("shot true " + str(image).replace(os.sep, "/") in text.replace(chr(92), "/")
               and image.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), "rendered " + name)
-    for a, b in [("default", "light"), ("default", "zoom"), ("zoom", "zoom-lane"),
+    for a, b in [("mixer", "mixer-light"), ("mixer", "mixer-small"),
+                 ("mixer-small", "mixer-drag"), ("mixer-small", "mixer-menu"), ("default", "light"), ("default", "zoom"), ("zoom", "zoom-lane"),
                  ("zoom-range", "zoom-range-field"), ("scope-dark", "scope-menu-dark")]:
         check(Path(shots, a + ".png").read_bytes() != Path(shots, b + ".png").read_bytes(),
               f"{a} and {b} show different UI states")
@@ -229,6 +231,11 @@ def interact(out, song, env):
     print(text)
     Path(out, "interactions.log").write_text(text, encoding="utf-8")
     check(code == 0 and "UI completed: Exported " in text, "the running window completed the interaction script")
+    check("UI step 18 passed" in text, "two native COMP windows, cross-strip drag, Space, Escape and removal")
+    saved = json.loads(Path(song, "mixer.json").read_bytes())
+    check(saved["master_chain"] == ["comp"] and saved["master"]["comp_on"]["held"]
+          and saved["lane_chains"]["bass"] == [] and saved["lanes"]["bass"]["comp_on@2"]["value"] == 0,
+          "saved plugin move and held powers")
     settings = json.loads((home / "settings.json").read_bytes())
     check(not settings.get("audio_device") and not settings.get("midi_device"),
           "disconnected devices replaced by system output and all MIDI inputs")

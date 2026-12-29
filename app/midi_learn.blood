@@ -1,4 +1,4 @@
-/// Friendly MIDI Learn for all Retake mixer, lane FX, and Master FX parameters:
+/// Friendly MIDI Learn for all Retake mixer and plugin parameters:
 /// Ableton-style learn mode (click any slider, knob, or switch -> move a MIDI CC),
 /// per-track or follow-active-track ("*") bindings, live CC activity indicator,
 /// and a floating glass MIDI Mappings manager sheet.
@@ -9,6 +9,7 @@ namespace retake.app
 pub struct LearnTarget {
     pub lane: u64
     pub control: retake.mixer.Control
+    pub inst: u64 = 0
 }
 
 /// Most recently observed hardware MIDI CC (shown live in the Learn bar & Mappings sheet).
@@ -27,38 +28,46 @@ pub fn active_midi_lane(s: State) -> u64 {
     0u64
 }
 
-/// Human-readable label for a `(lane, control)` target, e.g. `"Bass · Tone"` or `"Master · Plate"`.
-pub fn learn_target_label(s: State, lane: u64, control: retake.mixer.Control) -> str {
-    let spec = control.spec()
-    if spec.scope == .Master {
-        return "Master · ${spec.title}"
+fn mapping_label(control: retake.mixer.Control, inst: u64) -> str {
+    let title = control.spec().title
+    if inst > 0 && retake.mixer.plugin_of(control) is .Some(kind) {
+        let slot = retake.mixer.Slot { kind,inst }
+        return "${slot.title()} · ${title}"
     }
-    "${lane_name(s, lane)} · ${spec.title}"
+    title
+}
+
+/// Human-readable label for a `(lane, control)` target, e.g. `"Bass · Tone"` or `"Master · Plate"`.
+pub fn learn_target_label(s: State, lane: u64, control: retake.mixer.Control, inst: u64 = 0) -> str {
+    let spec = control.spec()
+    let title = mapping_label(control,inst)
+    let name = if spec.scope == .Master { "Master" } else { lane_name(s,lane) }
+    "${name} · ${title}"
 }
 
 /// Canonical stored lane key for a `(lane, control)` target: `""` for Master, else lane id.
-priv fn target_lane_key(s: State, lane: u64, control: retake.mixer.Control) -> str {
+priv fn target_lane_key(s: State, lane: u64, control: retake.mixer.Control, inst: u64 = 0) -> str {
     if control.spec().scope == .Master { "" } else { lane_id(s, lane) }
 }
 
 /// True if `(lane, control)` is currently waiting for a MIDI CC in MIDI Learn mode.
-pub fn is_learning_target(s: State, lane: u64, control: retake.mixer.Control) -> bool {
+pub fn is_learning_target(s: State, lane: u64, control: retake.mixer.Control, inst: u64 = 0) -> bool {
     if !s.midi_learn { return false }
     let .Some(t) = s.learn_target else { return false }
-    if t.control != control { return false }
+    if t.control != control || t.inst != inst { return false }
     control.spec().scope == .Master || t.lane == lane
 }
 
 /// Finds the mapping index (if any) controlling `(lane, control)`.
 /// Prefers an exact lane match over a `"*"` active-track binding.
-pub fn mapping_for_control(s: State, lane: u64, control: retake.mixer.Control) -> Option<u64> {
+pub fn mapping_for_control(s: State, lane: u64, control: retake.mixer.Control, inst: u64 = 0) -> Option<u64> {
     let spec = control.spec()
     let want_lane = if spec.scope == .Master { "" } else { lane_id(s, lane) }
     let wild: Option<u64> = .None
     let active = active_midi_lane(s)
     for i in 0..s.settings.midi_mappings.len() {
         let m = s.settings.midi_mappings[i]
-        if m.control != spec.key { continue }
+        if m.control != retake.mixer.instance_key(spec.key,inst) { continue }
         if spec.scope == .Master {
             if m.lane.is_empty() { return .Some(i) }
         } else {
@@ -69,11 +78,16 @@ pub fn mapping_for_control(s: State, lane: u64, control: retake.mixer.Control) -
     wild
 }
 
+fn learn_state(s: State, lane: u64, c: retake.mixer.Control) -> u8 {
+    if !s.midi_learn { 0u8 } else if is_learning_target(s,lane,c) { 3u8 }
+    else if mapping_for_control(s,lane,c).is_some() { 2u8 } else { 1u8 }
+}
+
 /// Short badge text shown on a control during MIDI Learn mode:
 /// `"Move CC…"` when listening, `"CC 74"` (or `"CC 74*"` for follow-active-track) when mapped, else `""`.
-pub fn midi_learn_badge(s: State, lane: u64, control: retake.mixer.Control) -> str {
-    if is_learning_target(s, lane, control) { return "Move CC…" }
-    if mapping_for_control(s, lane, control) is .Some(i) {
+pub fn midi_learn_badge(s: State, lane: u64, control: retake.mixer.Control, inst: u64 = 0) -> str {
+    if is_learning_target(s, lane, control,inst) { return "Move CC…" }
+    if mapping_for_control(s, lane, control,inst) is .Some(i) {
         let m = s.settings.midi_mappings[i]
         return if m.lane == "*" { "CC ${m.cc}*" } else { "CC ${m.cc}" }
     }
@@ -121,8 +135,8 @@ pub fn toggle_midi_learn(mut s: State) {
     s.track_menu = false
     if s.midi_learn {
         s.midi_map_open = false
-        // If no lane strip is open yet and not in Master FX, open the armed/first lane so controls are right in view.
-        if !s.fx_master && s.fx_page == 0 && strip_lane(s) is .None && !s.master_open && lane_count(s) > 0 {
+        // If no lane strip is open yet and outside the mixer, open the armed/first lane so controls are right in view.
+        if !s.console && strip_lane(s) is .None && !s.master_open && lane_count(s) > 0 {
             let pick = if s.armed is .Some(l) && l < lane_count(s) { l } else { 0u64 }
             if pick < s.open.len() { s.open[pick] = true }
         }
@@ -130,7 +144,7 @@ pub fn toggle_midi_learn(mut s: State) {
 }
 
 /// Arms `(lane, control)` to learn the next incoming MIDI CC.
-pub fn midi_learn_pick(mut s: State, lane: u64, control: retake.mixer.Control) {
+pub fn midi_learn_pick(mut s: State, lane: u64, control: retake.mixer.Control, inst: u64 = 0) {
     let use_lane = if control.spec().scope == .Master { 0u64 } else { lane }
     if !s.midi_learn {
         s.midi_learn = true
@@ -138,13 +152,13 @@ pub fn midi_learn_pick(mut s: State, lane: u64, control: retake.mixer.Control) {
     }
     s.grip = .None
     s.typing = .None
-    s.learn_target = .Some(LearnTarget { lane: use_lane, control })
-    s.notice = "Move a knob or fader for ${learn_target_label(s, use_lane, control)}"
+    s.learn_target = .Some(LearnTarget { lane: use_lane, control, inst })
+    s.notice = "Move a knob or fader for ${learn_target_label(s, use_lane, control,inst)}"
 }
 
 /// Removes the mapping on `(lane, control)` (if any) and persists settings.
-pub fn midi_unmap_target(mut s: State, lane: u64, control: retake.mixer.Control) {
-    let .Some(idx) = mapping_for_control(s, lane, control) else { return }
+pub fn midi_unmap_target(mut s: State, lane: u64, control: retake.mixer.Control, inst: u64 = 0) {
+    let .Some(idx) = mapping_for_control(s, lane, control,inst) else { return }
     midi_unmap_index(mut s, idx)
 }
 
@@ -192,19 +206,19 @@ pub fn midi_clear_all(mut s: State) {
 }
 
 /// Resolves a stored `MidiMapping` into a concrete `(lane_index, Control)` in the current song.
-priv fn resolve_mapping(s: State, m: MidiMapping) -> Option<(u64, retake.mixer.Control)> {
+priv fn resolve_mapping(s: State, m: MidiMapping) -> Option<(u64, retake.mixer.Control,u64)> {
     if m.lane.is_empty() {
-        let .Some(c) = retake.mixer.find_control(.Master, m.control) else { return .None }
-        return .Some((0u64, c))
+        let .Some((c,inst)) = retake.mixer.address(.Master, m.control) else { return .None }
+        return .Some((0u64, c,inst))
     }
-    let .Some(c) = retake.mixer.find_control(.Lane, m.control) else { return .None }
+    let .Some((c,inst)) = retake.mixer.address(.Lane, m.control) else { return .None }
     if lane_count(s) == 0 { return .None }
     if m.lane == "*" {
-        return .Some((active_midi_lane(s), c))
+        return .Some((active_midi_lane(s), c,inst))
     }
     let .Some(t) = s.cur else { return .None }
     for i in 0..t.lane_ids.len() {
-        if t.lane_ids[i] == m.lane { return .Some((i, c)) }
+        if t.lane_ids[i] == m.lane { return .Some((i, c,inst)) }
     }
     .None
 }
@@ -222,9 +236,9 @@ pub fn active_cc_filter(s: State) -> CcFilter {
     for m in s.settings.midi_mappings {
         if m.cc >= 120 { continue }
         let valid = if m.lane.is_empty() {
-            retake.mixer.find_control(.Master, m.control).is_some()
+            retake.mixer.address(.Master, m.control).is_some()
         } else {
-            has_lanes && (m.lane == "*" || lane_set.contains(m.lane)) && retake.mixer.find_control(.Lane, m.control).is_some()
+            has_lanes && (m.lane == "*" || lane_set.contains(m.lane)) && retake.mixer.address(.Lane, m.control).is_some()
         }
         if !valid { continue }
         let bit: u64 = if m.cc < 64 { 1u64 << m.cc } else { 1u64 << (m.cc - 64) }
@@ -258,7 +272,7 @@ pub fn handle_midi_learn_cc(mut s: State, msg: MidiMsg) -> bool {
             s.notice = "That track is no longer available."
             return true
         }
-        let ctrl_key = tgt.control.spec().key
+        let ctrl_key = retake.mixer.instance_key(tgt.control.spec().key,tgt.inst)
         // 1-to-1 clean rebind: drop any prior mapping on this exact CC/channel or on this same target.
         let kept: Vec<MidiMapping> = []
         for m in s.settings.midi_mappings {
@@ -271,7 +285,7 @@ pub fn handle_midi_learn_cc(mut s: State, msg: MidiMsg) -> bool {
         s.learn_target = .None
         mark_cc_filter_dirty(mut s)
         s.out.push(.SaveSettings { settings: settings_copy(s.settings) })
-        s.notice = "Mapped CC ${cc} (Ch ${ch}) → ${learn_target_label(s, tgt.lane, tgt.control)}"
+        s.notice = "Mapped CC ${cc} (Ch ${ch}) → ${learn_target_label(s, tgt.lane, tgt.control,tgt.inst)}"
         return true
     }
 
@@ -281,7 +295,7 @@ pub fn handle_midi_learn_cc(mut s: State, msg: MidiMsg) -> bool {
     for m in maps {
         if m.cc != cc { continue }
         if m.channel != 0 && m.channel != ch { continue }
-        let .Some((lane, control)) = resolve_mapping(s, m) else { continue }
+        let .Some((lane, control,inst)) = resolve_mapping(s, m) else { continue }
         matched = true
         let raw_pos = norm7(msg.d2).to_f32()
         let pos = if m.invert { 1.0 - raw_pos } else { raw_pos }
@@ -292,11 +306,8 @@ pub fn handle_midi_learn_cc(mut s: State, msg: MidiMsg) -> bool {
             spec.from_position(pos)
         }
         let id = lane_id(s, lane)
-        if next != s.mix.value(id, control) {
-            s.mix.set_by_hand(id, control, next)
-            let entry = s.mix.entry(id, control)
-            s.out.push(.Io { cmd: .Claim { lane: id, control, entry } })
-            s.out.push(.Mix { proposals_done: false })
+        if next != s.mix.value(id, control,inst) {
+            by_hand(mut s,lane,control,next,inst)
         }
     }
     matched
@@ -304,7 +315,7 @@ pub fn handle_midi_learn_cc(mut s: State, msg: MidiMsg) -> bool {
 
 // ---- Friendly MIDI Learn UI: pill button, inline Learn banner, and Mappings sheet ----
 
-/// Quiet "MIDI" / "MIDI · N" / "MIDI Learn" pill shown in the lower bar and Master FX header.
+/// Quiet "MIDI" / "MIDI · N" / "MIDI Learn" pill shown in the lower bar and mixer header.
 pub fn midi_learn_pill(mut v: ui.View<Msg>, s: State, p: Palette) {
     let n = s.settings.midi_mappings.len()
     let lbl = if s.midi_learn {
@@ -318,10 +329,10 @@ pub fn midi_learn_pill(mut v: ui.View<Msg>, s: State, p: Palette) {
     let st = v.style(ui.Style {
         font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
         color: .Some(if s.midi_learn { p.bg } else if n > 0 { p.text } else { p.muted })
-        bg: .Some(if s.midi_learn { p.accent } else { ui.Color.clear() })
-        border: .Some(if s.midi_learn { p.accent } else if n > 0 { ui.Color.scale_alpha(p.accent, 0.55) } else { ui.Color.scale_alpha(p.muted, 0.35) })
+        bg: .Some(if s.midi_learn { p.text } else { ui.Color.clear() })
+        border: .Some(if s.midi_learn { p.text } else if n > 0 { ui.Color.scale_alpha(p.text, 0.55) } else { ui.Color.scale_alpha(p.muted, 0.35) })
         border_w: 1.0
-        hover_bg: .Some(if s.midi_learn { p.accent } else { p.track })
+        hover_bg: .Some(if s.midi_learn { p.text } else { p.fill })
         text_align: .Some(ui.TextAlign.Center)
         radius: 7.0
         pad: ui.Insets.zero()
@@ -333,24 +344,24 @@ pub fn midi_learn_pill(mut v: ui.View<Msg>, s: State, p: Palette) {
 /// Compact 36 pt banner shown while MIDI Learn mode is active, guiding every step.
 pub fn midi_learn_banner(mut v: ui.View<Msg>, s: State, p: Palette) {
     let bg = v.style(ui.Style {
-        bg: .Some(ui.Color.mix_srgb(p.panel, p.accent, if p.dark { 0.14 } else { 0.10 }))
+        bg: .Some(ui.Color.mix_srgb(p.panel, p.text, if p.dark { 0.14 } else { 0.10 }))
         pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 0.0 }
     })
     v.col("learn_bar", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 } }) { mut v =>
         v.row("inner", ui.Box { w: .Fill, h: .Fixed { pt: 35.0 }, gap: 10.0, align: .Center, style: bg }) { mut v =>
-            v.rect("dot", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: v.style(ui.Style { bg: .Some(p.accent), corners: .Circle }) })
+            v.rect("dot", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 }, style: v.style(ui.Style { bg: .Some(p.text), corners: .Circle }) })
             if s.learn_target is .Some(tgt) {
-                let name = learn_target_label(s, tgt.lane, tgt.control)
-                v.text("msg", "Listening → ${name}  ·  Turn any knob or fader on your MIDI controller", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(p.text) }))
-                if mapping_for_control(s, tgt.lane, tgt.control) is .Some(_) {
-                    text_button(mut v, "unmap", "Unmap", 56.0, p.red, p, Msg.MidiUnmapTarget { lane: tgt.lane, control: tgt.control })
+                let name = learn_target_label(s, tgt.lane, tgt.control,tgt.inst)
+                v.text("msg", if s.win_w < 1100.0 { "Move a MIDI control for ${name}" } else { "Listening → ${name}  ·  Turn any knob or fader on your MIDI controller" }, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(p.text) }))
+                if mapping_for_control(s, tgt.lane, tgt.control,tgt.inst) is .Some(_) {
+                    text_button(mut v, "unmap", "Unmap", 56.0, p.red, p, Msg.MidiUnmapTarget { lane: tgt.lane, control: tgt.control,inst: tgt.inst })
                 }
                 text_button(mut v, "cancel", "Cancel", 56.0, p.muted, p, Msg.MidiLearnCancel)
             } else {
-                v.text("msg", "MIDI Learn  ·  Click any slider, knob, or switch, then move a MIDI knob", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(p.text) }))
+                v.text("msg", if s.win_w < 1100.0 { "MIDI Learn  ·  Pick a control, then move a MIDI knob" } else { "MIDI Learn  ·  Click any slider, knob, or switch, then move a MIDI knob" }, v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(p.text) }))
             }
             v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-            if s.last_midi_cc is .Some(last) {
+            if s.win_w >= 1100.0 && s.last_midi_cc is .Some(last) {
                 v.text("last", "Last: CC ${last.cc} (Ch ${last.channel})", text_st(mut v, 11.0, p.muted))
             }
             let n = s.settings.midi_mappings.len()
@@ -359,8 +370,8 @@ pub fn midi_learn_banner(mut v: ui.View<Msg>, s: State, p: Palette) {
             let done_st = v.style(ui.Style {
                 font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
                 color: .Some(p.bg)
-                bg: .Some(p.accent)
-                hover_bg: .Some(p.accent)
+                bg: .Some(p.text)
+                hover_bg: .Some(p.text)
                 text_align: .Some(ui.TextAlign.Center)
                 radius: 6.0
                 pad: ui.Insets.zero()
@@ -374,8 +385,8 @@ pub fn midi_learn_banner(mut v: ui.View<Msg>, s: State, p: Palette) {
 
 priv fn mapping_target_display(s: State, m: MidiMapping) -> (str, str) {
     let scope: retake.mixer.Scope = if m.lane.is_empty() { .Master } else { .Lane }
-    let ctrl_title = match retake.mixer.find_control(scope, m.control) {
-        .Some(c) => c.spec().title,
+    let ctrl_title = match retake.mixer.address(scope, m.control) {
+        .Some((c,inst)) => mapping_label(c,inst),
         .None => m.control.clone(),
     }
     let where = if m.lane.is_empty() {
@@ -392,7 +403,7 @@ priv fn mapping_target_display(s: State, m: MidiMapping) -> (str, str) {
         found
     }
     let live_val = match resolve_mapping(s, m) {
-        .Some((lane, c)) => slider_spec(s, c).format(s.mix.value(lane_id(s, lane), c)),
+        .Some((lane, c,inst)) => slider_spec(s, c).format(s.mix.value(lane_id(s, lane), c,inst)),
         .None => "—",
     }
     ("${where} · ${ctrl_title}", live_val)

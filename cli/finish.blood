@@ -158,7 +158,7 @@ fn propose_command(song: str, lane: str, control: str, value: str) needs { std.s
         let loaded = try { retake.song.load_song(song)? } catch { e => { fail stop(one_line(e)) } }
         if loaded.song.lane_index(lane).is_none() { fail stop("there is no lane \"${line(lane)}\"; use a lane id or master") }
     }
-    let .Some(found) = retake.mixer.find_control(scope, control) else {
+    let .Some((found,inst)) = retake.mixer.address(scope, control) else {
         let keys: Vec<str> = [s.key.clone() for s in retake.mixer.controls() if s.scope == scope]
         fail stop("there is no control \"${line(control)}\"; use one of: ${std.text.join(keys, ", ")}")
     }
@@ -183,7 +183,7 @@ fn propose_command(song: str, lane: str, control: str, value: str) needs { std.s
         all.lanes.insert(lane.clone(), strip)
     }
     try { retake.song.atomic_write_text(path, std.json.encode(all))? } catch { e => { fail stop(one_line(e)) } }
-    let held = mixer_now(song)?.entry(lane, found).held
+    let held = mixer_now(song)?.entry(lane, found,inst).held
     let how = if held { "A person holds this control, so it only shows as a suggestion." } else { "Retake applies it when it is open." }
     say("Proposed ${lane} ${control} ${spec.format(number)}. ${how}")
 }

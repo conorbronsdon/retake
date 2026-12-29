@@ -183,7 +183,8 @@ test "fast find_control matches every Spec key/scope with zero heap allocations"
     assert lookup_zero_alloc(.Master, "drive") is .None
     assert lookup_zero_alloc(.Lane, "ceiling") is .None
     assert lookup_zero_alloc(.Lane, "plate") is .None
-    assert lookup_zero_alloc(.Lane, "mastering") is .None
+    assert lookup_zero_alloc(.Lane, "mastering") == Option.Some(Control.LaneFinish)
+    assert lookup_zero_alloc(.Master, "mastering") == Option.Some(Control.FinishOn)
     assert lookup_zero_alloc(.Lane, "") is .None
     assert lookup_zero_alloc(.Master, "unknown_key") is .None
     // Keys shared by both scopes resolve to the right scope's control.

@@ -39,7 +39,7 @@ priv fn snap(mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>, controls: re
         }
         s.clock = 0.7
         let count = live_values(s, palette(s.dark), controls, mut values)
-        if s.cur is .Some(_) { let _ = sh.core.fb.apply_live(values[0..count]) }
+        if s.cur is .Some(_) { if !show_live(mut sh.core.fb, mut values[0..count]) { say("shot false: live values refused") } }
         let _ = sh.present(mut w, kind, false)
     }
     say("triangles ${sh.core.fb.tris.len()}")
@@ -265,6 +265,12 @@ pub fn shots(o: Options, dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.
         if s.cur is .Some(t) { s.pos = t.seconds() * 0.42 }
         s.lufs = -14.2
         snap(mut s, mut sh, mut w, controls, "${dir}/default.png")
+        if s.cur is .Some(view) && lane_count(s) > 2 {
+            while sets.try_recv() is .Ok(msg) {
+                let SetMsg { slot,gen: _,set } = move msg
+                if slot == view.slot { mixer_shots(s,move set,dir); break }
+            }
+        }
         // Four bars, from the second section: glides, wobble and vibrato must be visible.
         if s.cur is .Some(t) && t.sections.len() > 1 {
             let whole = s.span
@@ -315,10 +321,6 @@ pub fn shots(o: Options, dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.
             s.focus = .None
             settle(mut s, events, cmds, 600)
             snap(mut s, mut sh, mut w, controls, "${dir}/lane.png")
-            for page in 1..6u64 {
-                update(mut s, Msg.FxPage { master: page == 5, page })
-                snap(mut s, mut sh, mut w, controls, "${dir}/fx-${page}.png")
-            }
             update(mut s, Msg.Close)
             s.focus = .None
             // A drag inside one lane.
@@ -378,4 +380,113 @@ pub fn shots(o: Options, dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.
     std.sync.Channel.close_drain(move retired) { move item => let _ = item }
     sh.close()
     0u8
+}
+
+/// Populate only the picture's copy. Meter values and traces come from three
+/// seconds of the loaded take through the real graph, with no audio device.
+fn mixer_shots(song: State, move set: retake.mixer.LaneSet, dir: str)
+    needs { ui.WindowHost, std.sys.Stdio }
+{
+    let .Some(t) = song.cur else { return }
+    let s = new_state(song.dir)
+    s.cur = song.cur.clone()
+    s.mix = song.mix.clone()
+    s.win_w = song.win_w
+    s.win_h = song.win_h
+    s.native_menu = song.native_menu
+    s.open = song.open.clone()
+    s.dark = true
+    s.join = song.join
+    s.console = true
+    s.playing = true
+    // End the three-second meter history on a beat with an active bass.
+    s.pos = 40.1
+    let bass = lane_id(s,2)
+    s.mix.store_chain(bass,.Some(["eq","comp","comp@2"]))
+    s.mix.set_by_hand(bass,.EqOn,1.0)
+    s.mix.set_by_hand(bass,.Band1Gain,3.0)
+    s.mix.set_by_hand(bass,.Band2Gain,-4.0)
+    s.mix.set_by_hand(bass,.Band2Hz,420.0)
+    s.mix.set_by_hand(bass,.Band4Gain,2.0)
+    s.mix.set_by_hand(bass,.CompOn,1.0)
+    s.mix.set_by_hand(bass,.CompOn,1.0,1)
+    s.mix.set_by_hand(bass,.Threshold,-30.0,1)
+    if lane_count(s) > 4 { s.mix.set_by_hand(bass,.Key,5.0,1) }
+    s.mix.set_by_hand(lane_id(s,0),.EqOn,1.0)
+    s.mix.set_by_hand(lane_id(s,0),.CompOn,1.0)
+    s.mix.set_by_hand(lane_id(s,1),.OttOn,1.0)
+    s.mix.set_by_hand(lane_id(s,1),.LaneFinish,1.0)
+    s.mix.set_by_hand("",.MasterOttOn,1.0)
+    s.mix.set_by_hand("",.FinishOn,1.0)
+    s.mix.set_by_hand("",.Width,112.0)
+    s.mix.set_by_hand("",.Push,3.0)
+    s.mix.set_by_hand("",.SoftClip,65.0)
+    s.mix.set_by_hand("",.Plate,60.0)
+    let c = retake.mixer.Controls.new()
+    c.apply(s.mix,t.lane_ids.view_of())
+    c.set_tempo(t.tempo)
+    c.monitor_plugin(2,0,true,true)
+    c.monitor_plugin(2,1,true,false)
+    c.monitor_plugin(MASTER,0,true,false)
+    let m = retake.mixer.Mixer.new(move set)
+    c.play()
+    m.start_at(c,(s.pos*48000.0).to_u64())
+    let out = Vec.filled<f32>(3200,0.0)
+    for i in 0..90u64 {
+        retake.mixer.process(mut m,c,mut out.items.slice_mut(0,3200))
+        c.read_plugin(mut s.panel.meters,2,retake.mixer.Slot { kind: .Comp,inst: 1 })
+        s.panel.comp_history[i] = s.panel.meters.comp
+        c.read_plugin(mut s.panel.meters,MASTER,retake.mixer.Slot { kind: .Limiter })
+        s.panel.limit_history[i] = s.panel.meters.limiter
+    }
+    s.pos += 3.0
+    s.rack_levels = [c.momentary_lufs(),c.integrated_lufs(),retake.mixer.gain_to_db(c.master_peak()),s.panel.meters.limiter]
+    let sh = ui.Window.open(s.win_w,s.win_h,"Mixer",.Dark,.Headless {})
+    let w = ui.Scene.new<Msg>(s.win_w,s.win_h)
+    w.prefer(.Instant)
+    snap(mut s,mut sh,mut w,c,"${dir}/mixer.png")
+    s.dark = false
+    snap(mut s,mut sh,mut w,c,"${dir}/mixer-light.png")
+    sh.close()
+    s.dark = true
+    s.win_w = 860.0
+    s.win_h = 600.0
+    let small = ui.Window.open(s.win_w,s.win_h,"Mixer",.Dark,.Headless {})
+    let compact = ui.Scene.new<Msg>(s.win_w,s.win_h)
+    compact.prefer(.Instant)
+    snap(mut s,mut small,mut compact,c,"${dir}/mixer-small.png")
+    let g = console_geometry(s)
+    let origin = Origin { kind: .Comp,inst: 1,source: .Some((2,2)) }
+    insert_action(mut s,.Press { origin,x: g.x(2)+50.0,y: g.line(2)+12.0,copy: true })
+    insert_action(mut s,.Move { x: g.master_x+28.0,y: g.line(1)+2.0,copy: true })
+    snap(mut s,mut small,mut compact,c,"${dir}/mixer-drag.png")
+    insert_action(mut s,.Cancel)
+    insert_action(mut s,.Menu { menu: .Actions { origin } })
+    snap(mut s,mut small,mut compact,c,"${dir}/mixer-menu.png")
+    insert_action(mut s,.Cancel)
+    small.close()
+    s.panel.active = true
+    s.panel.band = 1
+    for i in 0..6u64 {
+        let kind = retake.mixer.plugin_at(i)
+        let lane = if i == 0 || i == 2 { 2u64 } else { MASTER }
+        let slot = retake.mixer.Slot { kind,inst: if i == 2 { 1 } else { 0 } }
+        s.panel.slot = slot
+        s.panel.lane = lane
+        c.read_plugin(mut s.panel.meters,lane,slot)
+        let title = Target { id: lane_id(s,lane),slot }.title(s)
+        let h = panel_height(kind)
+        let host = ui.Window.open(s.panel.width,h,title,.Dark,.Headless {})
+        let scene = ui.Scene.new<Msg>(s.panel.width,h)
+        scene.prefer(.Instant)
+        for _ in 0..3u64 {
+            scene.invalidate()
+            let frame = scene.step_host_with(s,mut host,draw_plugin)
+            let _ = host.present(mut scene,frame,false)
+        }
+        let path = "${dir}/plugin-${std.text.ascii_lower_str(kind.label())}.png"
+        say("triangles ${host.core.fb.tris.len()}")
+        say("shot ${host.screenshot(path)} ${path}")
+        host.close()
+    }
 }
