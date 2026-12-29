@@ -16,6 +16,7 @@ pub struct NoteEdit {
 /// One ordered hand edit operation inside a `HandFile`.
 @derive(std.Json)
 pub enum HandOp {
+    Automation { edit: AutomationEdit }
     Shuffle { percent: u64 }
     Edit { edit: NoteEdit }
     Clip { edit: ClipEdit }
@@ -517,6 +518,7 @@ pub fn note_edit_copy(e: NoteEdit) -> NoteEdit {
 
 pub fn hand_op_copy(op: HandOp) -> HandOp {
     match op {
+        .Automation { edit } => .Automation { edit: edit.clone() },
         .Shuffle { percent } => .Shuffle { percent },
         .Edit { edit } => .Edit { edit: note_edit_copy(edit) },
         .Clip { edit } => .Clip {
@@ -566,6 +568,7 @@ pub fn apply_shuffle(text: str, percent: u64) -> Applied fails { SongError } {
 /// Applies one ordered `HandOp` to song.json text.
 pub fn apply_hand_op(text: str, op: HandOp) -> Applied fails { SongError } {
     match op {
+        .Automation { edit } => apply_automation(text, edit)?,
         .Shuffle { percent } => apply_shuffle(text, percent)?,
         .Edit { edit } => apply_edit(text, edit)?,
         .Clip { edit } => apply_clips(text, edit)?,
@@ -593,6 +596,7 @@ pub fn merge_hand_ops(working: str, initial_text: str, rendered_text: str, ops: 
     let replay_text = initial_text.clone()
     for i in 0..ops.len() {
         match ops[i] {
+            .Automation { edit } => merged = apply_automation(merged, edit)?.text,
             .Shuffle { percent } => merged = apply_shuffle(merged, percent)?.text,
             .Edit { edit } => {
                 let ok = true
@@ -656,4 +660,65 @@ pub fn renders_to_drop(takes: Vec<TakeInfo>, rendered: Vec<u64>, keep: Vec<u64>,
         if out.len() < extra && !keep.contains(n) { out.push(n) }
     }
     out
+}
+
+/// Replace only the named curve, allowing independent note and controller edits to merge.
+pub fn apply_automation(text: str, edit: AutomationEdit) -> Applied fails { SongError } {
+    let song = parsed(text)?
+    let field = edit.pattern
+    let .Some(idx) = song.pattern_index(field) else { fail problem("song.json",field,"Pattern no longer exists.") }
+    let p = song.patterns[idx]
+    if p.lane != edit.lane || p.bars * song.beats_per_bar != edit.beats {
+        fail problem("song.json",field,"Pattern changed. Reopen automation.")
+    }
+    let known = false
+    for target in automation_targets() { if target.cc == edit.cc { known = true } }
+    if !known { fail problem("song.json",field,"Unknown automation target.") }
+    let saved: Option<Pattern> = if edit.restore is .Some(raw) {
+        .Some(decode_json<Pattern>("automation undo",raw)?)
+    } else { .None }
+    let curves: Vec<Controller> = []
+    let found = false
+    for c in p.controllers {
+        if !matches_target(c,edit.cc) { curves.push(controller_copy(c)); continue }
+        if found || !(edit.before is .Some(old) && same_controller(c,old)) {
+            fail problem("song.json",field,"Automation changed or is ambiguous. Reopen the pattern.")
+        }
+        found = true
+        if edit.after is .Some(next) { curves.push(controller_copy(next)) }
+    }
+    if !found && edit.before.is_some() { fail problem("song.json",field,"Automation was removed.") }
+    if edit.after is .Some(next) {
+        if !matches_target(next,edit.cc) || next.points.is_empty() { fail problem("song.json",field,"Invalid controller.") }
+        if !found {
+            // A cleared controller goes back in its original slot on undo.
+            let at = curves.len()
+            if saved is .Some(prev) {
+                for i in 0..prev.controllers.len() {
+                    if same_controller(prev.controllers[i],next) { at = std.num.min(i,curves.len()); break }
+                }
+            }
+            curves.push(controller_copy(next))
+            let i = curves.len()-1
+            while i > at { curves.swap(i,i-1); i -= 1 }
+        }
+    }
+    let b: [u8] = text
+    let .Some(open) = member(text,skip_blank(b,0),"patterns") else { fail problem("song.json",field,"Missing patterns.") }
+    let start = items(b,open)[idx]
+    let end = value_end(b,start)
+    let old = text[start..end].clone()
+    // Use the exact snapshot only if the previous operation accounts for the
+    // entire difference. Concurrent note or controller edits stay in place.
+    if saved is .Some(prev) && edit.restore is .Some(raw) {
+        let expected = pattern_copy(p)
+        expected.controllers = curves.clone()
+        let current: Option<str> = if p.controllers.is_empty() { .None } else { .Some(std.json.encode(p.controllers)) }
+        if same_pattern(expected,prev) && put_field(raw,"controllers",current) == old {
+            return Applied { text: splice(text,(start,end),raw),old }
+        }
+    }
+    let value: Option<str> = if curves.is_empty() { .None } else { .Some(std.json.encode(curves)) }
+    let next = put_field(old,"controllers",value)
+    Applied { text: splice(text,(start,end),next),old }
 }

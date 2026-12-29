@@ -510,7 +510,12 @@ pub fn transport(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
         if s.energy.take != 0 {
             display(mut v, s, p)
             v.spacer("gap",.Fill,.Hug)
-            v.text("energy","Send the curve to your agent to hear a new take.",text_st(mut v,13.0,p.muted))
+            let hint = if s.energy.curve.is_some() {
+                if s.energy.reset { "Apply to replace the saved curve." } else { "Apply to hear your changes in a new take." }
+            } else { "Send the curve to your agent to hear a new take." }
+            if s.energy.curve.is_some() && !s.notice.is_empty() {
+                text_button(mut v,"notice",s.notice,420.0,p.text,p,Msg.DismissNotice)
+            } else { v.text("energy",hint,text_st(mut v,13.0,p.muted)) }
             return
         }
         record_button(mut v, s.recording.is_some(), p)
@@ -685,6 +690,7 @@ priv fn global_keys(mut v: ui.View<Msg>) {
     v.key(ch('d'), ctrl, Msg.DuplicateClips)
     v.key(ch('t'), cmd, Msg.SplitClips)
     v.key(ch('t'), ctrl, Msg.SplitClips)
+    v.key(ch('a'), none, Msg.Energy { action: .Automate })
     v.key(ch('a'), cmd, Msg.SelectAll)
     v.key(ch('a'), ctrl, Msg.SelectAll)
     v.key(ch(','), cmd, Msg.Settings)

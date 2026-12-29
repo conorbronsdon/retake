@@ -264,6 +264,13 @@ pub fn set_mark_state(dir: str, id: u64, to: MarkState) -> Mark needs { std.sys.
 /// Makes the offered take of a mark the current one. The app then plays it at once. The
 /// take comes first and the mark last, so it is safe to run again after a crash.
 pub fn go_live(dir: str, id: u64) needs { std.sys.Fs } fails { SongError } {
+    let fd = lock_publication(dir)?
+    defer std.sys.Fs.close_quiet(move fd)
+    go_live_locked(dir,id)?
+}
+
+/// Caller holds the publication lock through mark validation and promotion.
+pub fn go_live_locked(dir: str, id: u64) needs { std.sys.Fs } fails { SongError } {
     let mark = load_mark(dir, id)?
     let .Some(take) = mark.offered_take else { fail problem(mark_path(dir, id), "offered_take", "it has no take") }
     if !may_change(mark.state, .Kept) {

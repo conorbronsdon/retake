@@ -1,0 +1,37 @@
+namespace retake.song
+
+@derive(std.Json)
+pub struct AutomationTarget {
+    pub cc: u64
+    pub name: str
+    pub title: str
+    pub neutral: f64
+    pub min: f64 = 0.0
+    pub max: f64 = 1.0
+    pub smoothing_ms: u64 = 5
+    pub physical_update_max_frames: u64 = 64
+}
+
+pub fn automation_targets() -> Vec<AutomationTarget> {
+    let out: Vec<AutomationTarget> = []
+    for (cc, title, neutral) in [(7u64,"Volume",1.0f64),(11,"Expression",1.0),(10,"Pan",0.5),(74,"Cutoff",1.0),(71,"Resonance",0.0)] {
+        out.push(AutomationTarget { cc, name: controller_name(cc), title: title.clone(), neutral })
+    }
+    move out
+}
+
+pub fn matches_target(c: Controller, cc: u64) -> bool {
+    c.cc == .Some(cc) || c.name == controller_name(cc)
+}
+
+@derive(std.Json)
+pub struct AutomationEdit {
+    pub pattern: str
+    pub lane: str
+    pub beats: u64
+    pub cc: u64
+    pub before: Option<Controller>
+    pub after: Option<Controller>
+    @std.Json(omit_empty)
+    pub restore: Option<str> = .None
+}

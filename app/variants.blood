@@ -36,7 +36,7 @@ fn variant_action(mut s: State, action: VariantAction) {
             if !retake.song.awaiting_choice(s.marks[i]) { return }
             if take != 0 {
                 if s.recording.is_some() || !s.pending.is_empty() || !s.clip_pending.is_empty() ||
-                    !s.shuffle_pending.is_empty() || !s.track_pending.is_empty() || !s.rec_patterns.is_empty() {
+                    !s.automation_pending.is_empty() || !s.shuffle_pending.is_empty() || !s.track_pending.is_empty() || !s.rec_patterns.is_empty() {
                     s.notice = "Finish your current edit before choosing a take."
                     return
                 }

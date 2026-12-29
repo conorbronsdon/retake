@@ -128,6 +128,7 @@ pub fn show_live(mut fb: ui.engine.FrameBuffers, mut values: [ui.LiveBox]) -> bo
 /// Live box 0 is the playhead, 1.. are the lane meters.
 pub fn live_values(s: State, p: Palette, controls: retake.mixer.Controls, mut out: [ui.LiveBox]) -> u64 {
     if replay_expanded(s) { return 0 }
+    if s.energy.curve.is_some() { return 0 }
     if s.energy.take != 0 {
         let w = s.win_w - 201.0
         let x = std.f32.clamp(s.pos * w / s.energy.seconds, 0.0, w - 1.0)

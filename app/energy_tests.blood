@@ -77,3 +77,182 @@ test "the native energy canvas receives a stroke at both window sizes" {
         assert s.energy.take == 0 && s.out.len() == 1 && s.out[0] is .Io { cmd: .SendEnergy { levels, .. } } && levels == [0u64,100u64]
     }
 }
+
+test "automation opens from a clip, interpolates endpoints, queues a reversible take" {
+    provide { std.sys.Host } {
+        let dir = temp()
+        defer drop_dir(dir)
+        song_fixture(dir)
+        let mix = retake.mixer.default_state(lane_names_fixture().view_of())
+        let loaded = load_take(dir,1,mix)?
+        let s = new_state(dir)
+        s.cur = .Some(loaded.view)
+        s.select = .Some(Select { start: 0.0,end: 2.0,lane: .Some(0) })
+        update(mut s,Msg.Energy { action: .Automate })
+        update(mut s,Msg.Energy { action: .Target { cc: 10 } })
+        assert s.energy.levels.len() == 17 && s.energy.levels[0] == 50
+        update(mut s,Msg.Energy { action: .Start { x: 0.0,amount: 0.0 } })
+        update(mut s,Msg.Energy { action: .Paint { x: 1.0,amount: 1.0 } })
+        update(mut s,Msg.Energy { action: .End })
+        update(mut s,Msg.Energy { action: .Reset })
+        update(mut s,Msg.Undo)
+        assert s.energy.levels[8] == 50 && s.energy.levels[16] == 100
+        update(mut s,Msg.Energy { action: .Send })
+        assert s.energy.save_seq != 0 && s.automation_pending.len() == 1
+        assert s.out[s.out.len()-1] is .Io { cmd: .Automation { edit, .. } } && edit.after is .Some(c) && c.points[16].beat == 4.0
+        let first = s.seq
+        update(mut s,Msg.Energy { action: .Send })
+        update(mut s,Msg.Close)
+        assert s.energy.save_seq != 0 && s.seq == first
+        hand_done(mut s,first,"conflict")
+        assert s.energy.save_seq == 0 && s.energy.levels[16] == 100 && s.undo.is_empty()
+        update(mut s,Msg.Energy { action: .Send })
+        let retry = s.seq
+        hand_done(mut s,retry,"")
+        assert s.energy.take == 0 && s.automation_pending.is_empty()
+        undo(mut s)
+        assert s.out[s.out.len()-1] is .Io { cmd: .Automation { edit, restores, .. } } && edit.after.is_none() && edit.before.is_some() && restores == .Some(retry)
+        let reverse = s.seq
+        undo(mut s)
+        assert s.seq == reverse
+        hand_done(mut s,reverse,"conflict")
+        assert s.undo.len() == 1
+        undo(mut s)
+        assert s.out[s.out.len()-1] is .Io { cmd: .Automation { edit, restores, .. } } && edit.after.is_none() && edit.before.is_some() && restores == .Some(retry)
+        let last = s.seq
+        assert last > reverse
+        hand_done(mut s,last,"")
+        assert s.undo.is_empty() && s.undoing_curve.is_none()
+    }
+}
+
+test "automation selects the clip, draws and applies at both window sizes" {
+    for (width,height) in [(1440.0f32,900.0f32),(860.0f32,600.0f32)] {
+        let w = ui.Scene.open<Msg>(64,width,height)
+        w.prefer(ui.MotionPref.Instant)
+        let sh = ui.FakeShell {}
+        let s = loaded()
+        let .Some(view) = std.mem.take(mut s.cur) else { assert false; return }
+        view.patterns = [PatternInfo { name: "p",lane: "bass",bars: 1 }]
+        view.clips = [[ClipView { start: 0.0,end: 2.0,pattern: "p",bar: 1,bars: 1,skip: 0,loop_bars: 1 }],[]]
+        s.cur = .Some(move view)
+        s.select = .Some(Select { start: 0.0,end: 2.0,lane: .Some(0) })
+        s.win_w = width
+        s.win_h = height
+        step(mut w,mut sh,s)
+        w.input_with(mut s, ui.Input.Down { x: 136.0, y: 82.0 }, draw, on)
+        w.input_with(mut s, ui.Input.Up { x: 136.0, y: 82.0 }, draw, on)
+        assert s.energy.take == 1
+        step(mut w,mut sh,s)
+        let editor = ui.key("root").child("body").child("automation")
+        let chart = editor.child("editor").child("chart").child("paint")
+        let .Some(box) = w.rect_of(chart) else { assert false; return }
+        assert box.w > 600.0 && box.h > 140.0
+        w.input_with(mut s, ui.Input.Down { x: box.x+8.0, y: box.y+box.h-6.0 }, draw, on)
+        w.input_with(mut s, ui.Input.Move { x: box.x+box.w-8.0, y: box.y+6.0 }, draw, on)
+        w.input_with(mut s, ui.Input.Up { x: box.x+box.w-8.0, y: box.y+6.0 }, draw, on)
+        assert s.energy.levels[0] == 0 && s.energy.levels[16] == 100 && !s.energy.drawing
+        step(mut w,mut sh,s)
+        let .Some(send) = w.rect_of(editor.child("bottom").child("apply")) else { assert false; return }
+        w.input_with(mut s, ui.Input.Down { x: send.x+10.0, y: send.y+10.0 }, draw, on)
+        w.input_with(mut s, ui.Input.Up { x: send.x+10.0, y: send.y+10.0 }, draw, on)
+        assert s.energy.save_seq != 0 && s.out.len() == 1 && s.out[0] is .Io { cmd: .Automation { edit, .. } } && edit.pattern == "p"
+    }
+}
+
+test "automation undo uses a committed snapshot through the hand queue" {
+    provide { std.sys.Host } {
+        let dir = temp()
+        defer drop_dir(dir)
+        song_fixture(dir)
+        let raw = retake.song.read_file_text(retake.song.song_path(dir))?
+        let pan = retake.song.Controller { name: "pan",cc: .Some(10),points: [retake.song.ControlPoint { beat: 0.0,value: 0.3 }] }
+        let vol = retake.song.Controller { name: "volume",cc: .Some(7),points: [retake.song.ControlPoint { beat: 0.0,value: 0.7 }] }
+        let add = retake.song.AutomationEdit { pattern: "p",lane: "bass",beats: 4,cc: 10,before: .None,after: .Some(pan.clone()) }
+        let other = retake.song.AutomationEdit { pattern: "p",lane: "bass",beats: 4,cc: 7,before: .None,after: .Some(vol) }
+        let source = retake.song.apply_automation(retake.song.apply_automation(raw,add)?.text,other)?.text
+        let remove = retake.song.AutomationEdit { pattern: "p",lane: "bass",beats: 4,cc: 10,before: .Some(pan),after: .None }
+        let texts: Map<u64,str> = Map.new()
+        let (file,saved) = prepare_hand_ops(source,[.Automation { seq: 5, restores: .None,edit: remove }],[],texts)
+        assert saved.len() == 1
+        for pair in move saved { texts.insert(pair.0,pair.1) }
+        let cleared = retake.song.apply_hand_ops(source,file.ops)?
+        let (reverse,_) = prepare_hand_ops(cleared,[.Automation { seq: 6,restores: .Some(5),edit: add }],[],texts)
+        let decoded = retake.song.decode_json<retake.song.HandFile>("hand.json",std.json.encode(reverse))?
+        assert retake.song.apply_hand_ops(cleared,decoded.ops)? == source
+    }
+}
+
+test "only completion of the draft's own save can unlock or close it" {
+    let s = loaded()
+    s.energy = Energy { take: 1, levels: [20,80], save_seq: 9 }
+    s.automation_pending = [7,9]
+    hand_done(mut s,7,"")
+    assert s.energy.save_seq == 9 && s.energy.levels.len() == 2
+    hand_done(mut s,8,"earlier edit failed")
+    assert s.energy.save_seq == 9
+    hand_done(mut s,9,"save failed")
+    assert s.energy.save_seq == 0 && s.energy.levels == [20u64,80u64]
+}
+
+test "failed save after a take switch parks the draft until its controller matches again" {
+    provide { std.sys.Host } {
+        let dir = temp()
+        defer drop_dir(dir)
+        song_fixture(dir)
+        let mix = retake.mixer.default_state(lane_names_fixture().view_of())
+        let loaded = load_take(dir,1,mix)?
+        let s = new_state(dir)
+        s.cur = .Some(loaded.view)
+        begin_curve(mut s,"p",10)
+        update(mut s,Msg.Energy { action: .Adjust { up: true } })
+        update(mut s,Msg.Energy { action: .Send })
+        let .Some(next) = s.cur.take() else { assert false; return }
+        next.take = 2
+        next.patterns[0].controllers.push(retake.song.Controller { name: "pan",cc: .Some(10),points: [retake.song.ControlPoint { beat: 0.0,value: 0.0 }] })
+        apply_event(mut s,.Takes { cur: .Some(next), offer: .None, viewing: 0 })
+        let seq = s.seq
+        hand_done(mut s,seq,"conflict")
+        assert s.energy.take == 0 && s.curve_drafts.len() == 1
+        s.select = .Some(Select { start: 0.0,end: 2.0,lane: .Some(0) })
+        open_automation(mut s)
+        assert s.curve_drafts.len() == 1 && s.energy.curve is .Some(e) && e.cc == 7
+        update(mut s,Msg.Close)
+        let .Some(compatible) = s.cur.take() else { assert false; return }
+        compatible.patterns[0].controllers = []
+        s.cur = .Some(compatible)
+        s.settings_open = true
+        open_automation(mut s)
+        assert !s.settings_open
+        assert s.energy.take == 2 && s.energy.levels[0] == 55 && s.curve_drafts.is_empty()
+        assert s.energy.curve is .Some(e) && e.cc == 10 && s.energy.save_seq == 0
+    }
+}
+
+test "opening automation dismisses settings and a compatible take keeps the stroke live" {
+    provide { std.sys.Host } {
+        let dir = temp()
+        defer drop_dir(dir)
+        song_fixture(dir)
+        let mix = retake.mixer.default_state(lane_names_fixture().view_of())
+        let loaded = load_take(dir,1,mix)?
+        let s = new_state(dir)
+        s.cur = .Some(loaded.view)
+        s.select = .Some(Select { start: 0.0,end: 2.0,lane: .Some(0) })
+        update(mut s,Msg.Settings)
+        assert s.settings_open
+        update(mut s,Msg.Energy { action: .Automate })
+        assert !s.settings_open && s.energy.take == 1
+        update(mut s,Msg.Energy { action: .Start { x: 0.0,amount: 0.0 } })
+        let .Some(next) = s.cur.take() else { assert false; return }
+        next.take = 2
+        next.tempo = 60.0
+        apply_event(mut s,.Takes { cur: .Some(next), offer: .None, viewing: 0 })
+        assert s.energy.take == 2 && s.energy.drawing && s.energy.seconds == 4.0
+        assert s.curve_drafts.is_empty()
+        update(mut s,Msg.Energy { action: .Paint { x: 1.0,amount: 1.0 } })
+        assert s.energy.levels[8] == 50 && s.energy.undo.len() == 1
+        update(mut s,Msg.Close)
+        assert !s.settings_open && s.energy.take == 0
+    }
+}

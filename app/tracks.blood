@@ -73,6 +73,68 @@ pub fn builtin_templates() -> Vec<TrackTemplate> {
                 "rt_sampler_wl_bubble", "rt_sampler_wl_outro",
             ],
         },
+        TrackTemplate {
+            label: "Trap & Breaks", subtitle: "Short kick, rim, break snare, tick, open hat",
+            id: "drums_trap", name: "Trap & Breaks",
+            sounds: ["rt_kick_knock", "rt_rim", "rt_snare_break", "rt_hat_tick", "rt_hat_open"],
+        },
+        TrackTemplate {
+            label: "Club & Pop", subtitle: "Club and crush kicks, stacked snare, pop clap, hats",
+            id: "drums_club", name: "Club & Pop",
+            sounds: ["rt_kick_club", "rt_snare_stack", "rt_clap_pop", "rt_hat_tick", "rt_hat_open", "rt_kick_crush"],
+        },
+        TrackTemplate {
+            label: "Lo-Fi Kit", subtitle: "Felt kick, dusty snare, silk hat, rim",
+            id: "drums_lofi", name: "Lo-Fi Kit",
+            sounds: ["rt_kick_felt", "rt_snare_dust", "rt_hat_silk", "rt_rim"],
+        },
+        TrackTemplate {
+            label: "808 Bass", subtitle: "Tuned mono sub with glide and drive",
+            id: "bass_808", name: "808 Bass",
+            sounds: ["rt_bass_808"],
+        },
+        TrackTemplate {
+            label: "Tape Keys", subtitle: "Soft FM tines with slow pitch drift",
+            id: "keys_tape", name: "Tape Keys",
+            sounds: ["rt_keys_tape"],
+        },
+        TrackTemplate {
+            label: "Modern Synth", subtitle: "Future chords, hyper saw, glass, donk, neuro",
+            id: "modern", name: "Modern Synth",
+            sounds: ["rt_wt_future", "rt_wt_hyper", "rt_wt_glass", "rt_wt_donk", "rt_wt_neuro"],
+        },
+        TrackTemplate {
+            label: "UK Garage Organ", subtitle: "Short bass stabs · play C2–C3",
+            id: "wt_garage_organ", name: "UK Garage Organ", sounds: ["rt_wt_garage_organ"],
+        },
+        TrackTemplate {
+            label: "DnB Roller", subtitle: "Moving bass · hold E2–B2",
+            id: "wt_dnb_roller", name: "DnB Roller", sounds: ["rt_wt_dnb_roller"],
+        },
+        TrackTemplate {
+            label: "Nu Disco Pluck", subtitle: "Offbeat chords · C4–C5",
+            id: "wt_disco_pluck", name: "Nu Disco Pluck", sounds: ["rt_wt_disco_pluck"],
+        },
+        TrackTemplate {
+            label: "Tropical Mallet", subtitle: "Tropical house · short C4–C6 hooks",
+            id: "wt_tropical_mallet", name: "Tropical Mallet", sounds: ["rt_wt_tropical_mallet"],
+        },
+        TrackTemplate {
+            label: "Lo-Fi Tines", subtitle: "Drifting keys · soft C3–C5 chords",
+            id: "wt_lofi_tines", name: "Lo-Fi Tines", sounds: ["rt_wt_lofi_tines"],
+        },
+        TrackTemplate {
+            label: "Hyperpop Chip", subtitle: "Pulse lead · fast C4–C6 runs",
+            id: "wt_chip_lead", name: "Hyperpop Chip", sounds: ["rt_wt_chip_lead"],
+        },
+        TrackTemplate {
+            label: "Trance Pad", subtitle: "Wide strings · hold C4–C5 chords",
+            id: "wt_trance_pad", name: "Trance Pad", sounds: ["rt_wt_trance_pad"],
+        },
+        TrackTemplate {
+            label: "Future Bass Saw", subtitle: "Bright stack · chop C4–C5 chords",
+            id: "wt_festival_saw", name: "Future Bass Saw", sounds: ["rt_wt_festival_saw"],
+        },
         physical_track("grand_piano", "Concert Grand Piano"),
         physical_track("violin", "Solo Violin"),
         physical_track("cello", "Solo Cello"),

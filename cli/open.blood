@@ -8,8 +8,12 @@ priv fn adopt_edits(root: str, song: str) needs { std.sys.Fs, std.sys.Process, s
     try {
         let take = retake.song.current_take(song)?
         if retake.song.take_of_working_files(song)?.is_some() || take == 0 { return }
+        let source = song_print(song)?
         let built = build_song(root, song)?
         run_render(built, song, pending_dir(song))?
+        let publication = retake.song.lock_publication(song)?
+        defer std.sys.Fs.close_quiet(move publication)
+        if retake.song.current_take(song)? != take || song_print(song)? != source { return }
         let info = retake.song.snapshot_take(song, "edited outside Retake", .None)?
         let cache = retake.song.cache_dir(song, info.number)
         try {

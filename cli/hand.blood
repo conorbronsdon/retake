@@ -25,6 +25,7 @@ priv fn pattern_lane_either(before: retake.song.Song, after: retake.song.Song, p
 priv fn take_note_ops(before: retake.song.Song, after: retake.song.Song, ops: Vec<retake.song.HandOp>) -> str {
     let rest = ops.len() - 1
     let head = match ops[rest] {
+        .Automation { edit } => "By hand: ${retake.song.controller_name(edit.cc)} on ${edit.pattern}",
         .Shuffle { percent } => "By hand: shuffle ${percent}%",
         .Track { edit } => "By hand: ${retake.song.track_words(edit)}",
         .Record { edit } => "By hand: ${retake.song.record_words(edit)}",
@@ -34,20 +35,27 @@ priv fn take_note_ops(before: retake.song.Song, after: retake.song.Song, ops: Ve
     if rest == 0 { head } else { "${head}, and ${rest} more" }
 }
 
-/// Renders into cache/hand, makes the take and moves the render to it.
-fn new_hand_take(root: str, song: str, files: Vec<(str, str)>, note: str, restore_base: u64 = 0, prior_take: u64 = 0) -> u64
+/// A staged render has no take number until merge validation succeeds.
+struct HandRender { out: str, start: u64, compiled: u64, rendered: u64 }
+
+fn render_hand(root: str, song: str, files: Vec<(str, str)>, stage: str, prior_take: u64) -> HandRender
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop, retake.song.SongError }
 {
     let start = std.perf.now_ns()
-    let stage = if restore_base == 0 { "hand" } else { "restore-track" }
     let copy = hand_copy(root, song, files, stage)?
     let built = build_song(root, copy)?
     let compiled = std.perf.now_ns()
     let out = std.path.join(song, "cache/${stage}")
     let previous = if prior_take == 0 { "" } else { retake.song.cache_dir(song, prior_take) }
     run_render(built, copy, out, song, previous)?
-    let rendered = std.perf.now_ns()
-    if restore_base != 0 { check_restore_base(song, restore_base)? }
+    HandRender { out, start, compiled, rendered: std.perf.now_ns() }
+}
+
+/// Only publish a staged render once the caller has checked its base and merge.
+fn publish_hand(song: str, files: Vec<(str, str)>, note: str, move render: HandRender) -> u64
+    needs { std.sys.Fs, std.sys.Stdio } fails { Stop, retake.song.SongError }
+{
+    let HandRender { out, start, compiled, rendered } = move render
     let info = retake.song.hand_take(song, files, note)?
     let cache = retake.song.cache_dir(song, info.number)
     try {
@@ -83,6 +91,41 @@ fn clear_old_renders(song: str, current: u64, asked: Vec<u64>) needs { std.sys.F
     }
 }
 
+/// The edit lock protects cache/hand through this cleanup. Once published
+/// the directory has already moved to its numbered destination.
+priv fn discard_hand_stage(song: str) needs { std.sys.Fs } {
+    try { std.sys.Fs.remove_tree(std.path.join(song,"cache/hand"))? } catch { _ => {} }
+}
+
+priv fn discard_pending_text(path: str) needs { std.sys.Fs } {
+    try { std.sys.Fs.remove(path)? } catch { _ => {} }
+}
+
+/// The agent may write song.json independently of the publication lock.
+/// Rebase on its latest contents after the slow snapshot and cache writes.
+/// Check again after merging so changes during parsing are never ignored.
+fn commit_hand_text(song: str, base: u64, initial: str, rendered: str, ops: Vec<retake.song.HandOp>)
+    needs { std.sys.Fs } fails { Stop, retake.song.SongError }
+{
+    let path = retake.song.song_path(song)
+    let pending = std.path.join(retake.song.takes_dir(song),".hand-next")
+    defer discard_pending_text(pending)
+    for _ in 0..3u64 {
+        let working = retake.song.read_file_text(path)?
+        let merged = retake.song.merge_hand_ops(working, initial, rendered, ops)?
+        // Stage the full write and flush before the last comparison. Only
+        // a same-filesystem rename remains after that comparison.
+        if merged != working { retake.song.atomic_write_text(pending,merged)? }
+        if retake.song.current_take(song)? != base { fail stop("Take changed during render. Try the edit again.") }
+        if retake.song.read_file_text(path)? != working { continue }
+        if merged != working {
+            try { std.sys.Fs.rename(pending,path)? } catch { e => { fail stop("Cannot commit the edit (${e.kind}).") } }
+        }
+        return
+    }
+    fail stop("The working song keeps changing. Try the edit again.")
+}
+
 priv fn apply_hand(root: str, song: str, file: retake.song.HandFile)
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop, retake.song.SongError }
 {
@@ -98,17 +141,38 @@ priv fn apply_hand(root: str, song: str, file: retake.song.HandFile)
     let text = retake.song.apply_hand_ops(initial_text, ops)?
     let after = retake.song.parse_song("song.json", text)?.song
     let files = retake.song.take_with(song, take, text)?
+    defer discard_hand_stage(song)
+    let staged: Option<HandRender> = .None
     let made: u64 = 0
     if retake.song.take_of_files(song, files)? is .Some(n) {
         made = n
         ensure_cache(root, song, n)?
     } else {
-        made = new_hand_take(root, song, files, take_note_ops(before, after, ops), 0, take)?
+        staged = .Some(render_hand(root, song, files, "hand", take)?)
     }
-    // Read the working file only now: an agent may have saved it while the render ran.
-    let working = retake.song.read_file_text(retake.song.song_path(song))?
-    let merged = retake.song.merge_hand_ops(working, initial_text, text, ops)?
-    if merged != working { retake.song.atomic_write_text(retake.song.song_path(song), merged)? }
+    let publication = retake.song.lock_publication(song)?
+    defer std.sys.Fs.close_quiet(move publication)
+    if retake.song.current_take(song)? != take { fail stop("Take changed during render. Try the edit again.") }
+    let fresh = staged.is_some()
+    if (move staged) is .Some(render) {
+        // Reject existing conflicts before allocating a take number.
+        let working = retake.song.read_file_text(retake.song.song_path(song))?
+        let _ = retake.song.merge_hand_ops(working, initial_text, text, ops)?
+        made = publish_hand(song, files, take_note_ops(before, after, ops), move render)?
+    }
+    try { commit_hand_text(song,take,initial_text,text,ops)? } catch {
+        e => {
+            // Only our unpublished snapshot is disposable. A reused take
+            // belongs to history and must survive an unsuccessful undo.
+            if fresh && retake.song.current_take(song)? == take {
+                try {
+                    std.sys.Fs.remove_tree(retake.song.take_dir(song,made))?
+                    std.sys.Fs.remove_tree(retake.song.cache_dir(song,made))?
+                } catch { _ => { fail stop("Cannot discard the uncommitted take ${made}.") } }
+            }
+            fail e
+        }
+    }
     // An agent in work now compares with the take that holds the person's edit.
     if load_claim(song)? is .Some(claim) {
         let mark = retake.song.load_mark(song, claim.mark)?

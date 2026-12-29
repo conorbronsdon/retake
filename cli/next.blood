@@ -297,6 +297,8 @@ fn next_command(song: str, seconds: u64) -> u8 needs { std.sys.Fs, std.sys.Proce
         if waiting_mark(song) is .Some(m) {
             if m.try_three is .Some(v) && v.restoring.is_some() {
                 require_trust(song)?
+                let publication = try { retake.song.lock_publication(song)? } catch { e => { fail stop(one_line(e)) } }
+                defer std.sys.Fs.close_quiet(move publication)
                 if resume_variant(song, m)? { continue }
             }
             hand_out(song, m.id)?

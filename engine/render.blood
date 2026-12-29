@@ -39,7 +39,7 @@ priv fn ring(sound: Sound, n: u64) -> f64 {
     last.to_f64() / 48000.0
 }
 
-/// Applies recorded expression/volume/pan/cutoff MIDI controllers smoothly to a rendered note.
+/// Applies recorded expression/volume/pan/cutoff/resonance MIDI controllers smoothly to a rendered note.
 /// Leaves notes untouched when none of those controllers are present.
 priv fn apply_controls(mut sound: Sound, controls: Vec<ControlLane>, n: u64) {
     if controls.is_empty() || n == 0 { return }
@@ -56,7 +56,7 @@ priv fn apply_controls(mut sound: Sound, controls: Vec<ControlLane>, n: u64) {
         else if c.cc == .Some(74) || c.name == "cutoff" { cut_i = .Some(i) }
         else if c.cc == .Some(71) || c.name == "resonance" { res_i = .Some(i) }
     }
-    if vol_i is .None && exp_i is .None && pan_i is .None && cut_i is .None { return }
+    if vol_i is .None && exp_i is .None && pan_i is .None && cut_i is .None && res_i is .None { return }
 
     let vol_cursor = if vol_i is .Some(k) { ControlCursor.new(controls[k]) } else { ControlCursor {} }
     let exp_cursor = if exp_i is .Some(k) { ControlCursor.new(controls[k]) } else { ControlCursor {} }
@@ -75,7 +75,7 @@ priv fn apply_controls(mut sound: Sound, controls: Vec<ControlLane>, n: u64) {
 
     let last_cut = cut_cur
     let last_res = res_cur
-    let svf_coeff = if cut_i is .Some(_) {
+    let svf_coeff = if cut_i.is_some() || res_i.is_some() {
         let hz0 = 80.0 * std.f64.pow(225.0, cut_cur)
         let q0 = 0.707 + res_cur * 5.0
         SvfCoeff.new(hz0, q0)
@@ -100,9 +100,11 @@ priv fn apply_controls(mut sound: Sound, controls: Vec<ControlLane>, n: u64) {
         let l = sound.samples[i * 2].to_f64()
         let r = sound.samples[i * 2 + 1].to_f64()
 
-        if cut_i is .Some(k) {
-            let ct = std.f64.clamp(cut_cursor.sample(controls[k], t_s), 0.0, 1.0)
-            cut_cur += alpha * (ct - cut_cur)
+        if cut_i.is_some() || res_i.is_some() {
+            if cut_i is .Some(k) {
+                let ct = std.f64.clamp(cut_cursor.sample(controls[k], t_s), 0.0, 1.0)
+                cut_cur += alpha * (ct - cut_cur)
+            }
             if res_i is .Some(rk) {
                 let rt = std.f64.clamp(res_cursor.sample(controls[rk], t_s), 0.0, 1.0)
                 res_cur += alpha * (rt - res_cur)

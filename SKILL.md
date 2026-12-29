@@ -46,6 +46,8 @@ Run `build/retake new "Night Train"` for a separate song. Edit the new folder’
 
 A new song stays separate from a mark on the old one. Use `--song SONG` to address that mark explicitly. Repeating `build/retake open SONG` returns the existing window to the current take and shows the full song. Continue using `offer` for edits to a mark.
 
+Before choosing or replacing a sound, consult the [preset guide](references/preset-guide.md). For synth parts, use [WT-1 by style](references/preset-guide.md#wt-1-by-style) for playable ranges, octave shifts and note lengths. Pick the bass and kick together, compare options in the busiest section at matched loudness and keep existing sounds outside the requested change.
+
 ## The loop
 
 The person expects you to start the moment they leave a mark, and to hear the change without a click.
@@ -110,6 +112,12 @@ A pattern can repeat. If you edit a note in a pattern, all repeats change. To ch
 3. Change `arrangement` so that the copy plays at that one place.
 
 The notes that you did not edit then sound exactly as before.
+
+### Pattern automation
+
+Run `build/retake parameters` for JSON describing available targets. Use `pattern_controllers` to shape a pattern over time. The `static_mixer` list describes mixer settings for proposals, with separate lane and master keys. For controls with `choices`, use one of the listed numeric values. For example, the master echo time uses fractions of a whole note. Continuous controls expose `step` and `fine_step`.
+
+In the pattern's `controllers` array, match the target by name or CC. Edit its existing entry or add one with the listed `name`, `cc` and a nonempty `points` array. Each point has a zero-based pattern-local `beat` and a normalized `value` from 0 to 1. Keep beats in ascending order through the pattern length. Values interpolate linearly. Pan centers at 0.5. Volume and expression multiply. Physical instruments sample controller targets at intervals of up to 64 frames and smooth these five controls per sample over a 5 ms time constant. Preserve unrelated controllers. Isolate a single repeat as above if the requested scope requires it. Run the usual check and offer workflow.
 
 ### The reach check
 

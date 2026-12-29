@@ -1,6 +1,8 @@
 /// The order read by the audio thread is one acquire load. During a transition
-/// both outgoing and incoming processors can be present (16 distinct ids).
+/// both outgoing and incoming processors can be present (20 distinct ids).
 namespace retake.mixer
+
+const MAX_PLUGIN_IDS: u64 = INSERT_PLUGINS * INSTANCES
 
 fn has_instance(word: u64, inst: u64) -> bool {
     for k in 0..SLOTS {
@@ -12,7 +14,7 @@ fn has_instance(word: u64, inst: u64) -> bool {
 
 @derive(Copy)
 struct Order {
-    ids: [u8;16] = [0u8;16]
+    ids: [u8;20] = [0u8;20]
     len: u64 = 0
 }
 
@@ -33,7 +35,7 @@ fn Order.insert(mut o: Order, at: u64, id: u64) {
 
 struct ChainDsp {
     banks: Vec<Inserts>
-    wet: [Ramp;16] = [Ramp.at(0.0);16]
+    wet: [Ramp;20] = [Ramp.at(0.0);20]
     order: Order = Order {}
     next: Order = Order {}
     gain: Ramp = Ramp.at(1.0)
@@ -53,6 +55,7 @@ fn Inserts.wake(mut b: Inserts, kind: Plugin) {
         .Comp => b.comp = Compressor {},
         .Ott => b.ott = Ott {},
         .Finish => b.finish = Finishing {},
+        .Sat => b.sat = Saturator {},
         _ => {},
     }
 }
@@ -69,14 +72,14 @@ fn ChainDsp.tune(mut d: ChainDsp, c: Controls, lane: u64, first: bool, count: u6
     let active = 0u64
     for i in 0..SLOTS {
         let code = (word >> (i*8)) & 255
-        if code == 0 || code > 16 { continue }
+        if code == 0 || code > MAX_PLUGIN_IDS { continue }
         let id = code-1
         if wanted.index(id) < wanted.len { continue }
         let inst = id%INSTANCES
         let kind = plugin_at(id/INSTANCES)
         let on = c.get(lane,kind.power(lane == MAX_LANES),inst) > 0.5
         // Bypassed windows still meter their dry signal.
-        if on || (kind == .Eq && d.banks[inst].fft) || ((kind == .Finish || kind == .Comp) && d.banks[inst].monitor) {
+        if on || (kind == .Eq && d.banks[inst].fft) || ((kind == .Finish || kind == .Comp || kind == .Sat) && d.banks[inst].monitor) {
             wanted.insert(wanted.len,id)
         }
         if !on { continue }
@@ -84,6 +87,7 @@ fn ChainDsp.tune(mut d: ChainDsp, c: Controls, lane: u64, first: bool, count: u6
         let wake = d.wet[id].cur == 0.0 && d.wet[id].target == 0.0
         if wake { d.banks[inst].wake(kind) }
         if kind == .Finish { d.banks[inst].finish.tune(c,first || wake,lane,inst) }
+        else if kind == .Sat { d.banks[inst].sat.tune(c,first || wake,lane,inst) }
         else { d.banks[inst].tune(c,lane,first || wake,count,inst,kind) }
         let old = d.order.index(id)
         if old < d.order.len && d.wet[id].cur > 0.0 {
@@ -138,7 +142,8 @@ fn Inserts.run(mut b: Inserts, kind: u64, l: f32, r: f32, keys: [f32], i: u64) -
             let old = (b.comp.old_key*MAX_BLOCK_FRAMES+i)*2
             b.comp.step(l,r,keys[k],keys[k+1],keys[old],keys[old+1])
         },
-        _ => b.finish.step(l,r),
+        3 => b.finish.step(l,r),
+        _ => b.sat.step(l,r),
     }
 }
 

@@ -101,7 +101,7 @@ Retake includes nine synth and drum engines with more than 80 presets, 17 CHIMER
 
 Hear all 29 instruments in [the listening room](https://nodetool.ai/retake/instruments.html), or choose a solo clip below. Retake rendered every performance. The previews add a little room reverb and use matched playback levels.
 
-Choose **+ Track** to play an instrument. Click its name below to read the source, or see the [instrument guide](references/instrument-guide.md) for presets and sound IDs.
+Choose **+ Track** to play an instrument. The [preset guide](references/preset-guide.md) pairs kicks, backbeats, hats, bass and synths for 12 genres. Eight [WT-1 sounds](references/preset-guide.md#wt-1-by-style) have individual tracks with suggested playing ranges. Click an instrument name below to read the source, or see the [instrument guide](references/instrument-guide.md) for presets and sound IDs.
 
 ### Synths, organ, voices and drums
 
@@ -211,6 +211,14 @@ Select a passage and click **Love**. In **Rules → More like this**, drag that 
 
 Use **Remember** on a kept mark to save a named before-and-after example. Subsequent marks send those preferences to your coding agent. Undoing the change pauses the example. **Rules → Musical memory → Forget** removes it. References and examples stay in the song’s `.retake/memory.json`.
 
+### Draw pattern automation
+
+Select a clip by its name. Press **A** or click **Automation** beside Bars. Choose Volume, Expression, Pan, Cutoff or Resonance. Drag across the graph, or select a point with Left and Right and adjust it with Up and Down. Pan is centered at 50%. **Space** plays the saved take. Use **Reset** to clear a curve and **Cmd+Z** or **Ctrl+Z** to undo a stroke.
+
+**Apply to pattern** saves one controller on every repeat of that pattern. The app renders a take for playback and export. Undo from the arrangement restores the previous curve. The drawing grid has four steps per beat, up to 256 intervals per pattern. The editor displays normalized percentages.
+
+If saving fails, the curve stays open for retry. If a new take keeps the same pattern and controller, you can keep drawing through the change. If the curve no longer matches, Retake keeps the draft in memory until you close the app. Select the matching clip and press **A** to recover it. The draft reopens only when the pattern name, track, length and original controller still match. Review the curve before applying it.
+
 ### Draw energy
 
 Choose **Draw energy** beside Marks. Drag across the bars to show where the arrangement should feel sparse or full. Each bar starts at 50%. Left and Right select a bar, Up and Down adjust its intensity, and `Cmd+Z` or `Ctrl+Z` undoes a stroke. `Space` plays the current take. **Send · Whole song** gives your coding agent the curve as a whole-song mark to interpret through instrumentation, density and dynamics. **Cancel** or `Esc` discards it.
@@ -287,6 +295,8 @@ A track that is less than 44 points high has no name bar. You can trim its clips
 ## Export a WAV
 
 On macOS, choose **File → Export Song…** (`Shift+Cmd+E`). On Windows and Linux, click **Export…** in the top bar. Choose a destination folder or cancel to leave everything untouched. Linux uses Zenity or KDialog for the folder picker.
+
+WAV exports keep at least one second after the rendered tracks. Echo and Space sends can extend that tail up to 30 seconds. Retake trims quiet endings 100 ms after the last sample above −96 dBFS and fades the final 10 ms if the tail reaches the render limit.
 
 Retake exports in the background using the mixer settings from when you confirmed the export. It writes the current take directly into that folder as a 48 kHz, 32-bit float stereo WAV. The filename includes the song folder and take number, for example `night-train-take-2.wav`. If that file exists, Retake keeps it and writes `night-train-take-2 (2).wav`.
 

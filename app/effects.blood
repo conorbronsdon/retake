@@ -19,7 +19,7 @@ pub fn Target.lane(t: Target, s: State) -> Option<u64> {
 
 pub fn Target.exists(t: Target, s: State) -> bool {
     if t.slot.kind == .Unavailable || t.lane(s).is_none() { return false }
-    if t.slot.kind.index() >= 4 { return t.id.is_empty() }
+    if t.slot.kind.index() >= retake.mixer.INSERT_PLUGINS { return t.id.is_empty() }
     s.mix.chain(t.id).contains(t.slot.name())
 }
 
@@ -79,7 +79,7 @@ pub struct Panel {
 }
 
 pub fn panel_height(kind: retake.mixer.Plugin) -> f32 {
-    match kind { .Eq => 358.0, .Ott => 392.0, .Comp => 404.0, .Finish => 324.0, .Limiter => 324.0, _ => 240.0 }
+    match kind { .Eq => 358.0, .Ott => 392.0, .Comp => 404.0, .Finish => 324.0, .Sat => 404.0, .Limiter => 324.0, _ => 240.0 }
 }
 
 struct Editor {

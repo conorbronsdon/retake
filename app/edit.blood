@@ -21,6 +21,7 @@ pub struct Pending { pub seq: u64, pub note: u64, pub after: retake.song.Note }
 
 /// One change that Cmd+Z can take back, oldest first.
 pub enum Change {
+    Automation { seq: u64, edit: retake.song.AutomationEdit }
     Shuffle { seq: u64, before: u64 }
     Chain { patches: Vec<retake.mixer.StripPatch>, follow: Option<Relocate> }
     Band { lane_id: str, inst: u64 = 0, band: u64, hz: retake.mixer.Entry, db: retake.mixer.Entry }
@@ -893,11 +894,27 @@ pub fn take_back(mut s: State, edits: Vec<HandEdit>) {
 
 /// The io task is done with the edits up to `upto`.
 pub fn hand_done(mut s: State, upto: u64, error: str) {
+    if s.undoing_curve is .Some(pending) && pending.1 <= upto {
+        if error.is_empty() {
+            for i in 0..s.undo.len() {
+                if s.undo[i] is .Automation { seq, .. } && seq == pending.0 {
+                    let _ = try s.undo.remove(i)
+                    break
+                }
+            }
+        }
+        s.undoing_curve = .None
+    }
+    if s.energy.save_seq != 0 && s.energy.save_seq <= upto {
+        if error.is_empty() { s.energy = Energy {} }
+        else { s.energy.save_seq = 0; s.energy.drawing = false }
+    }
     if error.is_empty() {
         s.shuffle_pending = [p for p in s.shuffle_pending if p.0 > upto]
         let left: Vec<Pending> = [Pending { seq: p.seq, note: p.note, after: retake.song.note_copy(p.after) } for p in s.pending if p.seq > upto]
         s.pending = left
         s.clip_pending = [ClipPending { seq: p.seq, edit: clip_edit_copy(p.edit) } for p in s.clip_pending if p.seq > upto]
+        s.automation_pending = [seq for seq in s.automation_pending if seq > upto]
         s.track_pending = [seq for seq in s.track_pending if seq > upto]
         if s.clip_pending.is_empty() { s.rec_patterns = [] }
         return
@@ -908,11 +925,13 @@ pub fn hand_done(mut s: State, upto: u64, error: str) {
     s.shuffle_pending = [p for p in s.shuffle_pending if p.0 > upto]
     for p in s.pending { if p.seq <= upto { let _ = failed.insert(p.seq) } }
     for p in s.clip_pending { if p.seq <= upto { let _ = failed.insert(p.seq) } }
+    for seq in s.automation_pending { if seq <= upto { let _ = failed.insert(seq) } }
     for seq in s.track_pending { if seq <= upto { let _ = failed.insert(seq) } }
     let failed_rec_names: Set<str> = Set.new()
     let k: u64 = 0
     while k < s.undo.len() {
         let gone = match s.undo[k] {
+            .Automation { seq, edit: _ } => failed.contains(seq),
             .Shuffle { seq, before: _ } => failed.contains(seq),
             .Notes { edits } => {
                 let hit = false
@@ -937,6 +956,7 @@ pub fn hand_done(mut s: State, upto: u64, error: str) {
     }
     s.pending = [Pending { seq: p.seq, note: p.note, after: retake.song.note_copy(p.after) } for p in s.pending if p.seq > upto]
     s.clip_pending = [ClipPending { seq: p.seq, edit: clip_edit_copy(p.edit) } for p in s.clip_pending if p.seq > upto]
+    s.automation_pending = [seq for seq in s.automation_pending if seq > upto]
     s.track_pending = [seq for seq in s.track_pending if seq > upto]
     if s.clip_pending.is_empty() {
         s.rec_patterns = []
@@ -946,6 +966,9 @@ pub fn hand_done(mut s: State, upto: u64, error: str) {
     s.picked = .None
     s.select = .None
     s.notice = "The edit did not work. ${error}"
+    if s.energy.curve.is_some() && s.energy.save_seq == 0 && heard(s) != .Some(s.energy.take) {
+        park_curve(mut s)
+    }
 }
 
 /// The take changed: the selection follows its note, and a drag on the old take ends.

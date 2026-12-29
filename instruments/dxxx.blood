@@ -573,3 +573,29 @@ pub fn play(t: retake.engine.Trigger, p: Patch) -> retake.engine.Sound {
     }
     out
 }
+
+/// Softer tine attack and a slow, shallow pitch wobble through the 12-bit DAC.
+pub fn tape_keys() -> Patch {
+    let p = epiano1()
+    p.ops[1].level = 41
+    p.ops[3].level = 80
+    p.ops[5].level = 71
+    p.lfo_speed = 15
+    p.lfo_delay = 0
+    p.lfo_pmd = 8
+    p.lfo_pms = 2
+    p
+}
+
+/// Block the converter's DC offset before adding chords together in a mix.
+pub fn play_tape(t: retake.engine.Trigger) -> retake.engine.Sound {
+    let out = play(t, tape_keys())
+    let left = retake.instruments.DcBlocker.new(24.0)
+    let right = retake.instruments.DcBlocker.new(24.0)
+    for i in 0..out.frames() {
+        let l = left.process(out.samples[i * 2].to_f64())
+        let r = right.process(out.samples[i * 2 + 1].to_f64())
+        out.set(i, l, r)
+    }
+    out
+}

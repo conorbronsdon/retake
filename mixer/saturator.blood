@@ -1,0 +1,284 @@
+/// 8x oversampled stereo saturator insert on a track or master.
+/// Three modes: Tape (warm soft-knee), Tube (asymmetric even harmonics), Clip (hard-edge punch).
+namespace retake.mixer
+
+/// Second order Butterworth low-pass (topology-preserving, safe to modulate).
+@derive(Copy)
+struct LowPass { a1: f32, a2: f32, a3: f32, l1: f32, l2: f32, r1: f32, r2: f32, last_hz: f32 }
+
+fn LowPass.new() -> LowPass {
+    let f = LowPass { a1: 0.0, a2: 0.0, a3: 0.0, l1: 0.0, l2: 0.0, r1: 0.0, r2: 0.0, last_hz: -1.0 }
+    f.tune(20000.0)
+    f
+}
+
+fn LowPass.tune(mut f: LowPass, hz: f32) {
+    if hz == f.last_hz { return }
+    f.last_hz = hz
+    let clamped = std.f32.clamp(hz, 20.0, 20000.0)
+    let g = std.f32.tan(std.f32.PI * clamped / 48000.0)
+    f.a1 = 1.0 / (1.0 + g * (g + K))
+    f.a2 = g * f.a1
+    f.a3 = g * f.a2
+}
+
+@inline
+fn LowPass.left(mut f: LowPass, x: f32) -> f32 {
+    let v3 = x - f.l2
+    let v1 = f.a1 * f.l1 + f.a2 * v3
+    let v2 = f.l2 + f.a2 * f.l1 + f.a3 * v3
+    f.l1 = flush(2.0 * v1 - f.l1)
+    f.l2 = flush(2.0 * v2 - f.l2)
+    v2
+}
+
+@inline
+fn LowPass.right(mut f: LowPass, x: f32) -> f32 {
+    let v3 = x - f.r2
+    let v1 = f.a1 * f.r1 + f.a2 * v3
+    let v2 = f.r2 + f.a2 * f.r1 + f.a3 * v3
+    f.r1 = flush(2.0 * v1 - f.r1)
+    f.r2 = flush(2.0 * v2 - f.r2)
+    v2
+}
+
+/// First-order DC blocker (~10 Hz at 48 kHz) to keep asymmetric tube saturation centered.
+@derive(Copy)
+struct DcBlock { lx: f64 = 0.0, ly: f64 = 0.0, rx: f64 = 0.0, ry: f64 = 0.0 }
+
+@inline
+fn DcBlock.step(mut d: DcBlock, l: f64, r: f64) -> (f64, f64) {
+    let yl = flush64(l - d.lx + 0.9987 * d.ly)
+    let yr = flush64(r - d.rx + 0.9987 * d.ry)
+    d.lx = l
+    d.ly = yl
+    d.rx = r
+    d.ry = yr
+    (yl, yr)
+}
+
+@inline
+fn clip_hard(a: f64) -> f64 {
+    let t = a.abs()
+    if t <= 0.65 { return a }
+    let d = t - 0.65
+    let y = 0.65 + 0.35 * (d / 0.35).tanh()
+    if a < 0.0 { -y } else { y }
+}
+
+@inline
+fn clip_hard_f1(a: f64) -> f64 {
+    let t = a.abs()
+    if t <= 0.65 { return 0.5 * t * t }
+    let d = t - 0.65
+    0.21125 + 0.65 * d + 0.1225 * adaa_tanh_f1(d / 0.35)
+}
+
+@inline
+fn sat_shape64(x: f64, drive_g: f64, w_tape: f64, w_tube: f64, w_clip: f64) -> f64 {
+    let u = x * drive_g
+    // Keeps a -6 dBFS signal within ~1.6 dB of unity across 0..24 dB drive without pumping.
+    let comp = 0.50 + 0.50 / drive_g
+    let out = 0.0f64
+    if w_tape > 0.0 {
+        out += w_tape * u.tanh() * comp
+    }
+    if w_tube > 0.0 {
+        // Asymmetric triode curve adds strong even (2nd) harmonic so 808s cut through small speakers.
+        let bias = 0.42 * std.f64.min(1.0, 0.35 + 0.5 * (drive_g - 1.0))
+        let tb = bias.tanh()
+        let y = ((u + bias).tanh() - tb) / (1.0 + tb)
+        out += w_tube * y * comp * 1.18
+    }
+    if w_clip > 0.0 {
+        let a = u * 1.25
+        out += w_clip * clip_hard(a) * comp
+    }
+    out
+}
+
+/// First antiderivative of `sat_shape64` wrt `x`, for 8x HIIR + ADAA1 antialiasing.
+@inline
+fn sat_f1(x: f64, drive_g: f64, w_tape: f64, w_tube: f64, w_clip: f64) -> f64 {
+    let u = x * drive_g
+    let comp = (0.50 + 0.50 / drive_g) / drive_g
+    let out = 0.0f64
+    if w_tape > 0.0 {
+        out += w_tape * adaa_tanh_f1(u) * comp
+    }
+    if w_tube > 0.0 {
+        let bias = 0.42 * std.f64.min(1.0, 0.35 + 0.5 * (drive_g - 1.0))
+        let tb = bias.tanh()
+        let f1 = (adaa_tanh_f1(u + bias) - tb * u) / (1.0 + tb)
+        out += w_tube * f1 * comp * 1.18
+    }
+    if w_clip > 0.0 {
+        out += w_clip * (clip_hard_f1(u * 1.25) / 1.25) * comp
+    }
+    out
+}
+
+@inline
+fn adaa_sat_sample(a: f64, xp: f64, fp: f64, drive_g: f64, wt: f64, wu: f64, wc: f64, tiny: f64) -> (f64, f64) {
+    let fa = sat_f1(a, drive_g, wt, wu, wc)
+    let dx = a - xp
+    let y = if dx.abs() <= tiny {
+        sat_shape64(0.5 * (a + xp), drive_g, wt, wu, wc)
+    } else {
+        (fa - fp) / dx
+    }
+    (y, fa)
+}
+
+/// Static waveshaper transfer curve for UI visualization (`x` in -1..1).
+pub fn sat_curve(x: f32, drive_db: f32, mode: f32, mix: f32) -> f32 {
+    let g = db_to_gain(drive_db).to_f64()
+    let m = std.f32.round(mode).to_u64()
+    let wt = if m == 0 { 1.0 } else { 0.0 }
+    let wu = if m == 1 { 1.0 } else { 0.0 }
+    let wc = if m == 2 { 1.0 } else { 0.0 }
+    let xd = x.to_f64()
+    let shaped = sat_shape64(xd, g, wt, wu, wc)
+    let blended = xd + mix.to_f64() * (shaped - xd)
+    std.f32.clamp(blended.to_f32(), -1.0, 1.0)
+}
+
+@derive(Copy)
+struct Sat8x {
+    lu1: HalfbandUp = HalfbandUp {}, lu2: HalfbandUp = HalfbandUp {}, lu3: HalfbandUp = HalfbandUp {},
+    ru1: HalfbandUp = HalfbandUp {}, ru2: HalfbandUp = HalfbandUp {}, ru3: HalfbandUp = HalfbandUp {},
+    ld3: HalfbandDown = HalfbandDown {}, ld2: HalfbandDown = HalfbandDown {}, ld1: HalfbandDown = HalfbandDown {},
+    rd3: HalfbandDown = HalfbandDown {}, rd2: HalfbandDown = HalfbandDown {}, rd1: HalfbandDown = HalfbandDown {},
+    lxp: f64 = 0.0, rxp: f64 = 0.0,
+    primed: bool = false,
+}
+
+fn Sat8x.step(
+    mut s: Sat8x, xl_in: f32, xr_in: f32, drive_g: f64, w_tape: f64, w_tube: f64, w_clip: f64,
+) -> (f64, f64) {
+    let xl = xl_in.to_f64()
+    let xr = xr_in.to_f64()
+
+    let (lu0, lu1) = s.lu1.step(xl)
+    let (lv0, lv1) = s.lu2.step(lu0)
+    let (lv2, lv3) = s.lu2.step(lu1)
+    let (la0, la1) = s.lu3.step(lv0)
+    let (la2, la3) = s.lu3.step(lv1)
+    let (la4, la5) = s.lu3.step(lv2)
+    let (la6, la7) = s.lu3.step(lv3)
+
+    let (ru0, ru1) = s.ru1.step(xr)
+    let (rv0, rv1) = s.ru2.step(ru0)
+    let (rv2, rv3) = s.ru2.step(ru1)
+    let (ra0, ra1) = s.ru3.step(rv0)
+    let (ra2, ra3) = s.ru3.step(rv1)
+    let (ra4, ra5) = s.ru3.step(rv2)
+    let (ra6, ra7) = s.ru3.step(rv3)
+
+    let tiny = 1.0e-5 / drive_g
+    let lxp0 = if s.primed { s.lxp } else { la0 }
+    let rxp0 = if s.primed { s.rxp } else { ra0 }
+    s.primed = true
+
+    let lfp0 = sat_f1(lxp0, drive_g, w_tape, w_tube, w_clip)
+    let (sl0, lf0) = adaa_sat_sample(la0, lxp0, lfp0, drive_g, w_tape, w_tube, w_clip, tiny)
+    let (sl1, lf1) = adaa_sat_sample(la1, la0, lf0, drive_g, w_tape, w_tube, w_clip, tiny)
+    let (sl2, lf2) = adaa_sat_sample(la2, la1, lf1, drive_g, w_tape, w_tube, w_clip, tiny)
+    let (sl3, lf3) = adaa_sat_sample(la3, la2, lf2, drive_g, w_tape, w_tube, w_clip, tiny)
+    let (sl4, lf4) = adaa_sat_sample(la4, la3, lf3, drive_g, w_tape, w_tube, w_clip, tiny)
+    let (sl5, lf5) = adaa_sat_sample(la5, la4, lf4, drive_g, w_tape, w_tube, w_clip, tiny)
+    let (sl6, lf6) = adaa_sat_sample(la6, la5, lf5, drive_g, w_tape, w_tube, w_clip, tiny)
+    let (sl7, _) = adaa_sat_sample(la7, la6, lf6, drive_g, w_tape, w_tube, w_clip, tiny)
+    s.lxp = la7
+
+    let rfp0 = sat_f1(rxp0, drive_g, w_tape, w_tube, w_clip)
+    let (sr0, rf0) = adaa_sat_sample(ra0, rxp0, rfp0, drive_g, w_tape, w_tube, w_clip, tiny)
+    let (sr1, rf1) = adaa_sat_sample(ra1, ra0, rf0, drive_g, w_tape, w_tube, w_clip, tiny)
+    let (sr2, rf2) = adaa_sat_sample(ra2, ra1, rf1, drive_g, w_tape, w_tube, w_clip, tiny)
+    let (sr3, rf3) = adaa_sat_sample(ra3, ra2, rf2, drive_g, w_tape, w_tube, w_clip, tiny)
+    let (sr4, rf4) = adaa_sat_sample(ra4, ra3, rf3, drive_g, w_tape, w_tube, w_clip, tiny)
+    let (sr5, rf5) = adaa_sat_sample(ra5, ra4, rf4, drive_g, w_tape, w_tube, w_clip, tiny)
+    let (sr6, rf6) = adaa_sat_sample(ra6, ra5, rf5, drive_g, w_tape, w_tube, w_clip, tiny)
+    let (sr7, _) = adaa_sat_sample(ra7, ra6, rf6, drive_g, w_tape, w_tube, w_clip, tiny)
+    s.rxp = ra7
+
+    let ld0 = s.ld3.step(sl0, sl1)
+    let ld1 = s.ld3.step(sl2, sl3)
+    let ld2 = s.ld3.step(sl4, sl5)
+    let ld3 = s.ld3.step(sl6, sl7)
+    let le0 = s.ld2.step(ld0, ld1)
+    let le1 = s.ld2.step(ld2, ld3)
+    let yl = s.ld1.step(le0, le1)
+
+    let rd0 = s.rd3.step(sr0, sr1)
+    let rd1 = s.rd3.step(sr2, sr3)
+    let rd2 = s.rd3.step(sr4, sr5)
+    let rd3 = s.rd3.step(sr6, sr7)
+    let re0 = s.rd2.step(rd0, rd1)
+    let re1 = s.rd2.step(rd2, rd3)
+    let yr = s.rd1.step(re0, re1)
+
+    (yl, yr)
+}
+
+struct Saturator {
+    wet: Ramp = Ramp.at(0.0)
+    drive: Ramp = Ramp.at(1.9952623)
+    w_tape: Ramp = Ramp.at(1.0)
+    w_tube: Ramp = Ramp.at(0.0)
+    w_clip: Ramp = Ramp.at(0.0)
+    tone: Ramp = Ramp.at(0.0)
+    hi_cut: Ramp = Ramp.at(20000.0)
+    hi_mix: Ramp = Ramp.at(0.0)
+    mix: Ramp = Ramp.at(1.0)
+    out_gain: Ramp = Ramp.at(1.0)
+    os: Sat8x = Sat8x {}
+    dc: DcBlock = DcBlock {}
+    tilt: Tilt = Tilt.new()
+    lp: LowPass = LowPass.new()
+    tick: u64 = 0
+}
+
+fn Saturator.tune(mut s: Saturator, c: Controls, first: bool, lane: u64 = MAX_LANES, inst: u64 = 0) {
+    let mode = std.f32.round(setting(c, lane, .SatMode, inst)).to_u64()
+    let cut = setting(c, lane, .SatHiCut, inst)
+    s.wet.finish_target(setting(c, lane, .SatOn, inst), first)
+    s.drive.finish_target(db_to_gain(setting(c, lane, .SatDrive, inst)), first)
+    s.w_tape.finish_target(if mode == 0 { 1.0 } else { 0.0 }, first)
+    s.w_tube.finish_target(if mode == 1 { 1.0 } else { 0.0 }, first)
+    s.w_clip.finish_target(if mode == 2 { 1.0 } else { 0.0 }, first)
+    s.tone.finish_target(setting(c, lane, .SatTone, inst), first)
+    s.hi_cut.finish_target(cut, first)
+    s.hi_mix.finish_target(if cut < 19950.0 { 1.0 } else { 0.0 }, first)
+    s.mix.finish_target(setting(c, lane, .SatMix, inst) * 0.01, first)
+    s.out_gain.finish_target(db_to_gain(setting(c, lane, .SatOut, inst)), first)
+}
+
+fn Saturator.step(mut s: Saturator, l: f32, r: f32) -> (f32, f32) {
+    let wet = s.wet.next()
+    let drive_g = s.drive.next().to_f64()
+    let wt = s.w_tape.next().to_f64()
+    let wu = s.w_tube.next().to_f64()
+    let wc = s.w_clip.next().to_f64()
+    let tone = s.tone.next()
+    let cut = s.hi_cut.next()
+    let hi_mix = s.hi_mix.next()
+    let mix = s.mix.next()
+    let out_g = s.out_gain.next()
+    if s.tick == 0 {
+        s.tilt.tune(tone)
+        s.lp.tune(cut)
+    }
+    s.tick = (s.tick + 1) % 8
+    if wet == 0.0 { return (l, r) }
+    let (sl, sr) = s.os.step(l, r, drive_g, wt, wu, wc)
+    let (dl, dr) = s.dc.step(sl, sr)
+    let tl = s.tilt.left(dl.to_f32())
+    let tr = s.tilt.right(dr.to_f32())
+    let fl = if hi_mix > 0.0 { tl + hi_mix * (s.lp.left(tl) - tl) } else { tl }
+    let fr = if hi_mix > 0.0 { tr + hi_mix * (s.lp.right(tr) - tr) } else { tr }
+    let bl = (l + mix * (fl - l)) * out_g
+    let br = (r + mix * (fr - r)) * out_g
+    if wet == 1.0 { return (bl, br) }
+    (l + wet * (bl - l), r + wet * (br - r))
+}

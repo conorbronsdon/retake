@@ -9,11 +9,12 @@ pub fn rack_band(band: u64, offset: u64, master: bool = true) -> retake.mixer.Co
 pub fn rack_field_id(c: retake.mixer.Control) -> ui.Id {
     let panel = match retake.mixer.plugin_of(c) {
         .Some(kind) => kind.index(),
-        .None => if c == .Ceiling { 4u64 } else { 5u64 },
+        .None => if c == .Ceiling { retake.mixer.Plugin.Limiter.index() } else { retake.mixer.Plugin.Reverb.index() },
     }
     let row: u64 = match c {
         .MasterKey | .MasterKeyHP | .Push | .SoftClip | .Trim |
-        .Key | .KeyHP | .LanePush | .LaneClip | .LaneTrim => 1,
+        .Key | .KeyHP | .LanePush | .LaneClip | .LaneTrim |
+        .SatHiCut | .SatMix | .SatOut | .MasterSatHiCut | .MasterSatMix | .MasterSatOut => 1,
         _ => 0,
     }
     ui.key("plugin").index(panel).index(row).index(c.index()).child("field")
@@ -223,7 +224,7 @@ priv fn shape_control(mut v: ui.View<Msg>, s: State, p: Palette, control: retake
     let ink = value_ink(e, on, p)
     let lane = s.panel.lane
     let inst = s.panel.slot.inst
-    let short_names: [str; 3] = ["Low", "Bell", "High"]
+    let short_names: [str; 3] = if control.spec().kind == .SatMode { ["Tape", "Tube", "Clip"] } else { ["Low", "Bell", "High"] }
     let pill_w = std.f32.max(24.0, std.f32.floor((w - 8.0) / 3.0))
     v.col_ix(control.index(), ui.Box { w: .Fixed { pt: w }, align: .Center }) { mut v =>
         v.row("shape_box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 42.0 }, align: .Center, justify: .Center }) { mut v =>
@@ -320,7 +321,7 @@ priv fn sidechain_control(mut v: ui.View<Msg>, s: State, p: Palette, control: re
 
 priv fn rack_control(mut v: ui.View<Msg>, s: State, p: Palette, control: retake.mixer.Control, label: str, w: f32, on: bool) {
     let kind = control.spec().kind
-    if kind == .Shape { shape_control(mut v, s, p, control, label, w, on) }
+    if kind == .Shape || kind == .SatMode { shape_control(mut v, s, p, control, label, w, on) }
     else if kind == .Source { sidechain_control(mut v, s, p, control, label, w, on) }
     else { dial(mut v, s, p, control, label, w, on) }
 }
@@ -362,6 +363,9 @@ priv fn rack_plot(mut v: ui.View<Msg>, s: State, p: Palette, panel: u64, w: f32,
     let depth = panel_value(s, .Depth) * 0.01
     let up = panel_value(s, .Up) * 0.01
     let down = panel_value(s, .Down) * 0.01
+    let sat_drive = panel_value(s, .SatDrive)
+    let sat_mode = panel_value(s, .SatMode)
+    let sat_mix = panel_value(s, .SatMix) * 0.01
     let ceiling = panel_value(s, .Ceiling)
     let steps = if s.join > 4.0 { 48u64 } else if s.join > 1.0 { 96u64 } else { 240u64 }
     for i in 0..steps + 1 {
@@ -379,6 +383,12 @@ priv fn rack_plot(mut v: ui.View<Msg>, s: State, p: Palette, panel: u64, w: f32,
         } else if panel == 2 {
             let over = std.f32.max(0.0, db - threshold)
             y -= (1.0 - 1.0 / ratio) * (if over < 9.0 { over * over / 18.0 } else { over - 4.5 })
+        } else if panel == 4 {
+            let xin = 2.0 * a - 1.0
+            let yout = retake.mixer.sat_curve(xin, sat_drive, sat_mode, sat_mix)
+            xs.push(12.0 + span * a)
+            ys.push(std.f32.clamp(64.0 - yout * 52.0, 4.0, 124.0))
+            continue
         } else { y = std.f32.min(db, ceiling) }
         xs.push(12.0 + span * a)
         ys.push(std.f32.clamp(12.0 - y * 104.0 / 60.0, 4.0, 124.0))
@@ -413,12 +423,12 @@ priv fn rack_group(mut v: ui.View<Msg>, s: State, p: Palette, panel: u64, width:
     let inst = s.panel.slot.inst
     let name = s.panel.slot.title()
     let control = s.panel.slot.kind.power(lane == MASTER)
-    let on = panel >= 4 || s.mix.value(lane_id(s,lane),control,inst) > 0.5
+    let on = panel >= retake.mixer.INSERT_PLUGINS || s.mix.value(lane_id(s,lane),control,inst) > 0.5
     let box = v.style(ui.Style { bg: .Some(p.panel), pad: ui.Insets.all(12.0) })
     let w = width - 24.0
     v.col_ix(panel, ui.Box { w: .Fixed { pt: width }, h: .Fill, style: box, gap: 4.0 }) { mut v =>
         v.row("title", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center, gap: 8.0 }) { mut v =>
-            if panel < 4 {
+            if panel < retake.mixer.INSERT_PLUGINS {
                 let p_listen = is_learning_target(s, lane, control,inst)
                 let p_mapped = s.midi_learn && mapping_for_control(s, lane, control,inst).is_some()
                 v.stack("power_box", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 } }) { mut v =>
@@ -434,23 +444,29 @@ priv fn rack_group(mut v: ui.View<Msg>, s: State, p: Palette, panel: u64, width:
             }
             v.text("name", name, text_st(mut v, 12.0, if on { p.text } else { p.muted }))
             v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
-            let captions: [str; 6] = ["4 BAND", "3 BAND", "SOFT KNEE", "STEREO", "SAFETY CEILING", "SHARED SEND"]
+            let captions: [str; 7] = ["4 BAND", "3 BAND", "SOFT KNEE", "STEREO", "8X OVERSAMPLED", "SAFETY CEILING", "SHARED SEND"]
             let caption = if on { captions[panel] } else { "BYPASS" }
             let color = p.muted
             if s.playing && panel == 0 {
                 caption = if on { "LIVE OUT" } else { "BYPASS  ·  LIVE OUT" }
                 color = signal_ink(p)
             }
-            if s.playing && on && (panel == 2 || panel == 4) {
+            if s.playing && on && (panel == 2 || panel == 5) {
                 let gr = if panel == 2 { s.panel.meters.comp } else { s.panel.meters.limiter }
                 caption = "GR  ${number1(gr)} dB"
                 color = if gr < -0.1 { signal_ink(p) } else { p.text }
             }
+            if s.playing && panel == 4 && s.panel.meters.before > -110.0 {
+                caption = if on { "IN ${number1(s.panel.meters.before)}  →  OUT ${number1(s.panel.meters.after)} dB" } else { "BYPASS  ·  IN ${number1(s.panel.meters.before)} dB" }
+                color = signal_ink(p)
+            }
             v.text("caption", caption, text_st(mut v, 10.0, color))
         }
-        if panel < 3 || panel == 4 {
+        if panel < 3 || panel == 4 || panel == 5 {
             rack_plot(mut v, s, p, panel, w, on)
-            let marks: [str; 6] = if panel == 0 { ["20 Hz", "80", "320", "1.3k", "5k", "20k"] } else { ["−60", "−48", "−36", "−24", "−12", "0 dB"] }
+            let marks: [str; 6] = if panel == 0 { ["20 Hz", "80", "320", "1.3k", "5k", "20k"] }
+                else if panel == 4 { ["−1.0", "−0.6", "−0.2", "+0.2", "+0.6", "+1.0"] }
+                else { ["−60", "−48", "−36", "−24", "−12", "0 dB"] }
             v.row("axis", ui.Box { w: .Fill, h: .Fixed { pt: 14.0 } }) { mut v =>
                 for j in 0..6u64 {
                     if j != 0 { v.spacer("gap${j}", .Fill, .Fixed { pt: 1.0 }) }
@@ -466,14 +482,15 @@ priv fn rack_group(mut v: ui.View<Msg>, s: State, p: Palette, panel: u64, width:
                 }
             }
         }
-        let rows: u64 = if panel == 2 || panel == 3 { 2 } else { 1 }
+        let rows: u64 = if panel == 2 || panel == 3 || panel == 4 { 2 } else { 1 }
         for r in 0..rows {
             let knobs: Vec<(retake.mixer.Control, str)> = match panel {
                 0 => [(rack_band(s.panel.band, 1,false), "FREQ"), (rack_band(s.panel.band, 0,false), "GAIN"), (rack_band(s.panel.band, 2,false), "Q"), (rack_band(s.panel.band, 3,false), "SHAPE")],
                 1 => [(.Depth, "DEPTH"), (.OttTime, "TIME"), (.Up, "UP"), (.Down, "DOWN")],
                 2 => if r == 0 { [(.Threshold, "THRESH"), (.Ratio, "RATIO"), (.Attack, "ATTACK"), (.Release, "RELEASE")] } else { [(.Key, "SIDECHAIN"), (.KeyHP, "KEY HP")] },
                 3 => if r == 0 { [(.LaneRumble, "LOW CUT"), (.LaneMono, "MONO"), (.LaneWidth, "WIDTH"), (.LaneTilt, "TILT")] } else { [(.LanePush, "PUSH"), (.LaneClip, "CLIP"), (.LaneTrim, "TRIM")] },
-                4 => [(.Ceiling, "CEILING")],
+                4 => if r == 0 { [(.SatDrive, "DRIVE"), (.SatMode, "MODE"), (.SatTone, "TONE")] } else { [(.SatHiCut, "HIGH CUT"), (.SatMix, "MIX"), (.SatOut, "OUTPUT")] },
+                5 => [(.Ceiling, "CEILING")],
                 _ => [(.Plate, "PLATE"), (.Reverb, "DECAY"), (.Damp, "DAMP")],
             }
             v.row_ix(r, ui.Box { w: .Fill, h: .Fixed { pt: 76.0 }, justify: .Center }) { mut v =>
@@ -483,7 +500,8 @@ priv fn rack_group(mut v: ui.View<Msg>, s: State, p: Palette, panel: u64, width:
         if panel == 0 { v.text("note", "Drag a band to set frequency and gain", text_st(mut v, 11.0, p.muted)) }
         if panel == 1 { v.text("note", "120 Hz   /   2.5 kHz    ·    UP + DOWN", text_st(mut v, 10.0, p.muted)) }
         if panel == 2 { v.text("note", if s.playing && on { if panel_value(s, .Key) > 0.0 { "KEY    ·    3 s REDUCTION HISTORY" } else { "INPUT    ·    3 s REDUCTION HISTORY" } } else if panel_value(s, .Key) > 0.0 { "EXTERNAL KEY    ·    NO AUTO GAIN" } else { "SELF    ·    AUTO GAIN" }, text_st(mut v, 10.0, p.muted)) }
-        if panel == 4 { v.text("note", if s.playing { "INPUT    ·    3 s REDUCTION HISTORY" } else { "TRUE PEAK    ·    2 ms LOOKAHEAD" }, text_st(mut v, 10.0, p.muted)) }
+        if panel == 4 { v.text("note", "8X OVERSAMPLED   ·   TAPE / TUBE / CLIP", text_st(mut v, 10.0, p.muted)) }
+        if panel == 5 { v.text("note", if s.playing { "INPUT    ·    3 s REDUCTION HISTORY" } else { "TRUE PEAK    ·    2 ms LOOKAHEAD" }, text_st(mut v, 10.0, p.muted)) }
         if panel == 1 {
             let names: [str; 3] = ["LOW", "MID", "HIGH"]
             for i in 0..3u64 { rack_bar(mut v, p, 10 + i, names[i], s.panel.meters.bands[i], on && s.playing, true, w) }
@@ -493,7 +511,7 @@ priv fn rack_group(mut v: ui.View<Msg>, s: State, p: Palette, panel: u64, width:
             rack_bar(mut v, p, 11, "CLIP GR", s.panel.meters.clip, on && s.playing, true, w)
             rack_bar(mut v, p, 12, "OUT", s.panel.meters.after, s.playing, false, w)
         }
-        if panel == 5 {
+        if panel == 6 {
             rack_bar(mut v, p, 10, "SEND", s.panel.meters.send, s.playing, false, w)
             rack_bar(mut v, p, 11, "RETURN", s.panel.meters.wet, s.playing, false, w)
             v.text("note", "Send from each lane with Space", text_st(mut v, 11.0, p.muted))

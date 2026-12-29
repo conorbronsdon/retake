@@ -1,0 +1,131 @@
+/// Electronic one-shots have a fixed tuning even during live keyboard probing.
+/// The 808 is a separate pitched, gated instrument.
+namespace retake.instruments.modern
+
+priv fn decay(seconds: f64) -> f64 {
+    (-retake.instruments.INV_RATE / seconds).exp()
+}
+
+// Velocity shapes the strike up to unity. Positive note levels still add
+// gain after the shaper, with headroom for the rest of the kit.
+priv fn output(x: f64, gain: f64) -> f64 {
+    retake.instruments.soft_knee_limit(x * gain, 0.50, 0.64)
+}
+
+pub struct Kick {
+    pub hz: f64,
+    pub tail: f64,
+    pub sweep: f64,
+    pub bite: f64,
+    pub drive: f64,
+}
+
+pub fn kick(t: retake.engine.Trigger, p: Kick) -> retake.engine.Sound {
+    let out = retake.engine.Sound.new_capped(8.0 * p.tail, t.max_frames)
+    let rng = retake.engine.Rng.new(t.seed)
+    let tick = retake.instruments.Biquad {}
+    tick.set_bandpass(2400.0 + p.bite * 2200.0, 0.85)
+    let vel = std.f64.clamp(t.gain, 0.0, 1.0)
+    let body: f64 = 1.0
+    let bend: f64 = 1.0
+    let attack: f64 = 1.0
+    let phase: f64 = 0.0
+    let fall = decay(p.tail)
+    let sweep = decay(0.014)
+    let strike = decay(0.0038)
+    for i in 0..out.frames() {
+        // A fast beater chirp hands over to a slower pitch drop. Keep the
+        // oscillator phase stable across hits and vary just the beater.
+        let hz = p.hz + p.sweep * (bend + 3.8 * attack * vel)
+        phase += std.f64.TAU * hz * retake.instruments.INV_RATE
+        let hit = tick.process(rng.noise()) * p.bite * attack * vel
+        let warm = phase.sin() + 0.135 * (2.0 * phase).sin() * body
+        let amp = body * (1.0 - 0.78 * bend)
+        let knock = 0.96 * attack * vel * (std.f64.TAU * 380.0 * i.to_f64() * retake.instruments.INV_RATE).sin()
+        let x = retake.instruments.fast_tanh(p.drive * warm * amp + hit + knock)
+        let y = output(0.50 * x, t.gain)
+        out.set(i, y, y)
+        out.trace("pitch", "Hz", i, hz)
+        out.trace("level", "", i, amp * vel)
+        body *= fall
+        bend *= sweep
+        attack *= strike
+    }
+    out
+}
+
+pub struct Backbeat {
+    pub hz: f64,
+    pub tail: f64,
+    pub wire: f64,
+    pub width: f64,
+    pub tone: f64,
+    pub flam: bool = false,
+}
+
+pub fn backbeat(t: retake.engine.Trigger, p: Backbeat) -> retake.engine.Sound {
+    let out = retake.engine.Sound.new_capped(8.0 * p.tail + 0.04, t.max_frames)
+    let rng = retake.engine.Rng.new(t.seed)
+    let vel = std.f64.clamp(t.gain, 0.0, 1.0)
+    let cut = p.tone * (0.62 + 0.38 * vel)
+    let mid = retake.instruments.Biquad {}
+    let side = retake.instruments.Biquad {}
+    mid.set_bandpass(cut, 0.65)
+    side.set_bandpass(cut * 1.17, 0.75)
+    let pitch = p.hz * (1.0 + rng.noise() * 0.012)
+    let phase: f64 = 0.0
+    let env: f64 = 1.0
+    let snap: f64 = 1.0
+    let burst: f64 = 1.0
+    let release = decay(p.tail)
+    let crack = decay(0.009)
+    let slap = decay(0.003)
+    for i in 0..out.frames() {
+        // Three staggered palms over a centered shell. Only the air spreads.
+        if p.flam && (i == 432 || i == 1008) { burst = 0.84 }
+        let hz = pitch * (1.0 + 0.48 * snap)
+        phase += std.f64.TAU * hz * retake.instruments.INV_RATE
+        let shell = (phase.sin() + 0.43 * (phase * 1.71).sin() + 0.6 * snap * (phase * 4.12).sin()) * env * env
+        let air = p.wire * (env + burst + 0.38 * snap) * (0.65 + 0.35 * vel)
+        let center = shell * (1.0 - 0.76 * p.wire) + mid.process(rng.noise()) * air
+        let stereo = side.process(rng.noise()) * air * p.width
+        let l = retake.instruments.fast_tanh(1.5 * (center + stereo))
+        let r = retake.instruments.fast_tanh(1.5 * (center - stereo))
+        out.set(i, output(l * 0.41, t.gain), output(r * 0.41, t.gain))
+        out.trace("pitch", "Hz", i, hz)
+        out.trace("level", "", i, env * vel)
+        env *= release
+        snap *= crack
+        burst *= slap
+    }
+    out
+}
+
+pub fn bass808(t: retake.engine.Trigger) -> retake.engine.Sound {
+    let out = retake.engine.Sound.new_capped(t.gate + 0.14, t.max_frames)
+    let target = std.f64.clamp(if t.hz.is_empty() { 55.0 } else { t.hz[0] }, 16.0, 8000.0)
+    let hz = if t.from_hz > 0.0 { std.f64.clamp(t.from_hz, 16.0, 8000.0) } else { target }
+    let glide = decay(0.035)
+    let bend = if t.from_hz > 0.0 { 0.0 } else { 0.56 }
+    let drop = decay(0.012)
+    let env: f64 = 1.0
+    let fall = decay(0.92)
+    let release = decay(0.018)
+    let phase: f64 = 0.0
+    let vel = std.f64.clamp(t.gain, 0.0, 1.0)
+    for i in 0..out.frames() {
+        let sec = i.to_f64() * retake.instruments.INV_RATE
+        let freq = hz * (1.0 + bend)
+        phase += std.f64.TAU * freq * retake.instruments.INV_RATE
+        let amp = std.f64.min(1.0, sec * 650.0) * env
+        let tone = phase.sin() + 0.17 * env * (2.0 * phase).sin()
+        let x = output(0.39 * retake.instruments.fast_tanh((1.1 + vel) * tone * amp), t.gain)
+        out.set(i, x, x)
+        out.trace("pitch", "Hz", i, freq)
+        out.trace("level", "", i, amp * vel)
+        env *= if sec < t.gate { fall } else { release }
+        bend *= drop
+        hz = target + (hz - target) * glide
+    }
+    out
+}

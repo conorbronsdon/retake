@@ -9,6 +9,7 @@ pub enum MarkRef { Ticket { n: u64 }, Id { id: u64 } }
 pub enum IoCmd {
     EditMemory { edit: retake.song.MemoryEdit }
     ReferenceDraft { ticket: u64, new: retake.song.NewMark }
+    Automation { seq: u64, restores: Option<u64>, edit: retake.song.AutomationEdit }
     Shuffle { seq: u64, percent: u64 }
     SaveMix { mix: retake.mixer.MixerState, proposals_done: bool }
     SendEnergy { take: u64, levels: Vec<u64> }
@@ -105,6 +106,10 @@ pub fn looks_like_drum_lane(lane: retake.song.Lane) -> bool {
         let s = std.text.ascii_lower_str(raw.clone())
         let is_drum = s == "rt_kick" || s == "rt_snare" || s == "rt_clap" || s == "rt_hat"
             || s == "rt_hat_open" || s == "rt_tom" || s == "rt_crash"
+            || s == "rt_kick_knock" || s == "rt_kick_club" || s == "rt_kick_felt"
+            || s == "rt_kick_crush" || s == "rt_snare_break" || s == "rt_snare_stack"
+            || s == "rt_snare_dust" || s == "rt_rim" || s == "rt_clap_pop"
+            || s == "rt_hat_tick" || s == "rt_hat_silk"
             || s == "kick" || s == "snare" || s == "clap" || s == "hat" || s == "hihat"
             || s == "tom" || s == "crash" || s == "rim" || s == "ride" || s == "shaker"
         if !is_drum { return false }
@@ -193,7 +198,7 @@ priv fn load_take_rev(dir: str, take: u64, mix: retake.mixer.MixerState, move kn
         let song = loaded.song
         let first: Vec<u64> = []
         for pattern in song.patterns {
-            patterns.push(PatternInfo { name: pattern.name.clone(), lane: pattern.lane.clone(), bars: std.num.max(pattern.bars, 1) })
+            patterns.push(PatternInfo { controllers: pattern.controllers.clone(), name: pattern.name.clone(), lane: pattern.lane.clone(), bars: std.num.max(pattern.bars, 1) })
             first.push(notes.len())
             let lane = song.lane_index(pattern.lane) ?? 0
             for note in pattern.notes {
@@ -919,11 +924,11 @@ fn export_samples(dir: str, take: u64, at: i64, mix: retake.mixer.MixerState, sl
 {
     for slot in slots {
         if at != 0 && slot.valid && slot.take == take && slot.stamp == at && slot.set.trim_db == 0.0 {
-            return retake.mixer.render_mix(slot.set, mix, slot.ids.view_of(), slot.tempo, 48000)
+            return render_export(slot.set, mix, slot.ids.view_of(), slot.tempo)
         }
     }
     let loaded = load_take_with(dir, take, mix, .Some(([], 0.0)))?
-    retake.mixer.render_mix(loaded.set, mix, loaded.view.lane_ids.view_of(), loaded.view.tempo, 48000)
+    render_export(loaded.set, mix, loaded.view.lane_ids.view_of(), loaded.view.tempo)
 }
 
 /// "file:line" to the text of that line.
@@ -945,6 +950,7 @@ pub fn source_lines(dir: str, refs: Vec<str>) -> Vec<SourceLine> needs { std.sys
 // ---- note edits ----
 
 priv enum HandJob {
+    Automation { seq: u64, restores: Option<u64>, edit: retake.song.AutomationEdit, keep: u64 }
     Shuffle { seq: u64, percent: u64, keep: u64 }
     Edit { edits: Vec<HandEdit>, keep: u64 }
     Clip { hand: ClipHand, keep: u64 }
@@ -979,6 +985,7 @@ priv fn run_hand(dir: str, file: retake.song.HandFile) -> str needs { std.sys.Fs
 
 /// One queued hand-edit operation for ordered heterogeneous batching.
 pub enum HandItem {
+    Automation { seq: u64, restores: Option<u64>, edit: retake.song.AutomationEdit }
     Shuffle { seq: u64, percent: u64 }
     Edit { hand: HandEdit }
     Clip { hand: ClipHand }
@@ -1008,6 +1015,18 @@ pub fn prepare_hand_ops(
     let staged: Map<u64, str> = Map.new()
     for item in move items {
         match move item {
+            .Automation { seq, restores, edit } => {
+                if restores is .Some(k) { edit.restore = lookup_snapshot(staged, texts, k) }
+                try {
+                    let applied = retake.song.apply_automation(now, edit)?
+                    if restores.is_none() {
+                        saved.push((seq, applied.old.clone()))
+                        staged.insert(seq, applied.old.clone())
+                    }
+                    now = applied.text
+                } catch { _ => {} }
+                file.ops.push(.Automation { edit })
+            },
             .Shuffle { seq: _, percent } => {
                 try { now = retake.song.apply_shuffle(now, percent)?.text } catch { _ => {} }
                 file.ops.push(.Shuffle { percent })
@@ -1135,6 +1154,7 @@ priv fn flush_hand_ops(
     let upto: u64 = 0
     for item in items {
         let seq: u64 = match item {
+            .Automation { seq, .. } => seq,
             .Shuffle { seq, percent: _ } => seq,
             .Edit { hand } => hand.seq,
             .Clip { hand } => hand.seq,
@@ -1172,6 +1192,10 @@ priv fn hand_runner(dir: str, jobs: std.sync.Channel<HandJob>, done: std.sync.Ch
         let warm = false
         for job in move batch {
             match move job {
+                .Automation { seq, restores, edit, keep: k } => {
+                    items.push(.Automation { seq, restores, edit })
+                    if k != 0 { keep.push(k) }
+                },
                 .Shuffle { seq, percent, keep: k } => {
                     items.push(.Shuffle { seq, percent })
                     if k != 0 { keep.push(k) }
@@ -1305,7 +1329,7 @@ priv fn Io.run_cmd(mut io: Io, move cmd: IoCmd, sets: std.sync.Channel<SetMsg>, 
             let _ = events.try_send(IoEvent.Source { lines: source_lines(io.dir, refs) })
         },
         // The io loop hands these to the runner.
-        .Shuffle { .. } | .Hand { edits: _ } | .Clips { hand: _ } | .Record { hand: _ } | .Track { hand: _ } => {},
+        .Automation { .. } | .Shuffle { .. } | .Hand { edits: _ } | .Clips { hand: _ } | .Record { hand: _ } | .Track { hand: _ } => {},
         .Quit => {},
     }
 }
@@ -1402,6 +1426,11 @@ pub fn io_task(dir: str, cmds: std.sync.Channel<IoCmd>, events: std.sync.Channel
                 if cmd is .Ping { pings += 1 }
                 if cmd is .ViewTake { .. } || cmd is .Listening { .. } { switching = true }
                 match move cmd {
+                    .Automation { seq, restores, edit } => {
+                        io.quick = true
+                        sent = seq
+                        let _ = jobs.try_send(.Automation { seq, restores, edit, keep: io.viewing })
+                    },
                     .Shuffle { seq, percent } => {
                         io.quick = true
                         sent = seq

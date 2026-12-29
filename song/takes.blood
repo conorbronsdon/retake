@@ -193,3 +193,17 @@ pub fn restore_take(dir: str, n: u64) needs { std.sys.Fs } fails { SongError } {
     }
     set_current_take(dir, n)?
 }
+
+/// Shared by the app and CLI. Hold only while committing a take, never while
+/// rendering. The lock file is outside the numbered snapshots.
+pub fn lock_publication(dir: str) -> std.os.Fd needs { std.sys.Fs } fails { SongError } {
+    let path = std.path.join(takes_dir(dir),".publish.lock")
+    try {
+        std.sys.Fs.make_dir_all(takes_dir(dir))?
+        let fd = std.sys.Fs.open(path,.ReadWriteCreateNoFollow)?
+        try { std.sys.Fs.lock(fd,.Exclusive)? } catch {
+            e => { std.sys.Fs.close_quiet(move fd); fail e }
+        }
+        move fd
+    } catch { e => { fail problem(path,"","Cannot lock take publication (${e.kind}).") } }
+}

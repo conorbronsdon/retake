@@ -22,7 +22,18 @@ pub fn rack_signal(mut t: Vec<ui.engine.TriInst>, s: State, p: Palette, panel: u
             ys.push(y)
         }
         stroke(mut t,xs,ys,0.9,ink)
-    } else if panel == 2 || panel == 4 {
+    } else if panel == 4 {
+        // Active input swing [-peak, +peak] on the waveshaper transfer curve.
+        let peak = std.f32.clamp(retake.mixer.db_to_gain(s.panel.meters.before), 0.0, 1.0)
+        if peak > 0.002 {
+            let cx = 12.0 + span * 0.5
+            let half = span * 0.5 * peak
+            quad(mut t, cx - half, 12.0, 116.0, cx + half, 12.0, 116.0, ui.Color.scale_alpha(ink, 0.14))
+            quad(mut t, cx - half, 111.0, 116.0, cx + half, 111.0, 116.0, ui.Color.scale_alpha(ink, 0.75))
+            quad(mut t, cx + half - 0.7, 12.0, 116.0, cx + half + 0.7, 12.0, 116.0, ink)
+            quad(mut t, cx - half - 0.7, 12.0, 116.0, cx - half + 0.7, 12.0, 116.0, ink)
+        }
+    } else if panel == 2 || panel == 5 {
         // Operating point on the static transfer plot. The trace across the
         // top shows recent reduction independently of the input axis.
         let db = if panel == 2 { if on { s.panel.meters.detector } else { s.panel.meters.before } } else { s.panel.meters.after }

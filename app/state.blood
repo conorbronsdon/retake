@@ -243,6 +243,7 @@ pub struct State {
     pub naming: Option<Naming> = .None
     pub moment_drag: Option<MomentDrag> = .None
     pub energy: Energy = Energy {}
+    pub curve_drafts: Vec<Energy> = []
     pub replay: Replay = Replay {}
     pub replay_seq: u64 = 0
     pub takes: Vec<TakeItem> = []
@@ -281,6 +282,10 @@ pub struct State {
     pub clip_drag: Option<ClipDrag> = .None
     pub clip_pending: Vec<ClipPending> = []
     pub shuffle_drag: Option<(f32, u64, u64)> = .None
+    /// Original undo sequence and in-flight reverse edit. The original stays
+    /// in history until the worker confirms its replacement is on disk.
+    pub undoing_curve: Option<(u64,u64)> = .None
+    pub automation_pending: Vec<u64> = []
     pub shuffle_pending: Vec<(u64, u64)> = []
     pub track_pending: Vec<u64> = []
     /// Clips copied with Cmd+C / Cmd+X, ready for Cmd+V.
@@ -639,6 +644,7 @@ pub fn undo(mut s: State) {
     if s.note_drag is .Some(_) || s.clip_drag is .Some(_) || s.recording is .Some(_) { return }
     while !s.undo.is_empty() {
         let last = s.undo.len() - 1
+        if s.undoing_curve is .Some(pending) && s.undo[last] is .Automation { seq, .. } && seq == pending.0 { return }
         let change = try { s.undo.remove(last)? } catch { _ => return }
         match move change {
             .Chain { patches, follow } => {
@@ -667,6 +673,14 @@ pub fn undo(mut s: State) {
             },
             .Record { seq, edit } => {
                 record_back(mut s, seq, edit)
+                return
+            },
+            .Automation { seq, edit } => {
+                let reverse = retake.song.AutomationEdit { pattern: edit.pattern.clone(), lane: edit.lane.clone(), beats: edit.beats,
+                    cc: edit.cc, before: edit.after.clone(), after: edit.before.clone() }
+                s.undo.push(.Automation { seq, edit })
+                queue_curve(mut s,move reverse,.Some(seq))
+                s.undoing_curve = .Some((seq,s.seq))
                 return
             },
             .Shuffle { seq: _, before } => {
@@ -725,6 +739,11 @@ pub fn parse_value(control: retake.mixer.Control, text: str) -> Option<f32> {
         if t == "low" || t == "low shelf" { return .Some(0.0) }
         if t == "bell" { return .Some(1.0) }
         if t == "high" || t == "high shelf" { return .Some(2.0) }
+    }
+    if spec.kind == .SatMode {
+        if t == "tape" { return .Some(0.0) }
+        if t == "tube" { return .Some(1.0) }
+        if t == "clip" { return .Some(2.0) }
     }
     if t == "off" { return spec.off }
     if spec.kind == .Pan {
@@ -1983,9 +2002,17 @@ pub fn apply_event(mut s: State, move ev: IoEvent) {
                     s.notice = "The song changed. Choose the track again."
                 }
             }
-            if s.energy.take != 0 && heard(s) != .Some(s.energy.take) {
-                s.energy = Energy {}
-                s.notice = "The take changed. Reopen Energy to draw on the new arrangement."
+            if s.energy.take != 0 && s.energy.save_seq == 0 && heard(s) != .Some(s.energy.take) {
+                if viewing == 0 && !s.b_on && s.cur is .Some(t) && s.energy.curve is .Some(edit) && compatible_curve(t,edit) {
+                    // A note-only render can finish in the middle of a pointer stroke.
+                    s.energy.take = t.take
+                    s.energy.seconds = t.beat_s()*edit.beats.to_f32()
+                } else if s.energy.curve.is_some() && (s.energy.reset || s.energy.original != s.energy.levels) {
+                    park_curve(mut s)
+                } else {
+                    s.energy = Energy {}
+                    s.notice = "The take changed. Reopen the editor to draw on the new take."
+                }
             }
             // A late B response cannot override Back, a newer selection or a recording.
             let requested = s.history.opening == viewing || s.viewing == viewing ||

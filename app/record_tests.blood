@@ -1327,3 +1327,11 @@ test "delete picker refuses a stale row or a second track edit" {
     update(mut s,.DeleteMenu)
     assert !s.track_menu && s.undo.len() == 1 && s.out.len() == 1
 }
+
+test "modern drum kits remain unpitched on renamed lanes and the 808 takes pitches" {
+    for tpl in builtin_templates() {
+        let lane = retake.song.Lane { id: "custom", name: "Custom", sounds: tpl.sounds.clone() }
+        if tpl.id.starts_with("drums_") { assert looks_like_drum_lane(lane) }
+        if tpl.id == "bass_808" || tpl.id == "modern" { assert !looks_like_drum_lane(lane) }
+    }
+}

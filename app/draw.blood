@@ -309,14 +309,15 @@ priv fn mixer(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, gaps: Vec<
         for (name, h) in [("Sections", 24.0f32), ("Bars", 24.0), ("Marks", 28.0)] {
             v.row(name, ui.Box { h: .Fixed { pt: h }, align: .Center, style: side }) { mut v =>
                 v.text("n", name, st)
-                if name == "Marks" && s.cur is .Some(_) {
+                if (name == "Marks" || name == "Bars") && s.cur is .Some(_) {
                     v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
                     let bt = v.style(ui.Style {
                         font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(p.text), bg: .Some(p.fill)
                         hover_bg: .Some(p.track), radius: 6.0, pad: ui.Insets.zero()
                         text_align: .Some(ui.TextAlign.Center), focus_for: v.scope_id().child("energy")
                     })
-                    v.button_box("energy", "Draw energy", .Fixed { pt: 104.0 }, .Fixed { pt: 21.0 }, bt, Msg.Energy { action: .Open })
+                    let auto = name == "Bars"
+                    v.button_box("energy", if auto { "Automation  A" } else { "Draw energy" }, .Fixed { pt: 104.0 }, .Fixed { pt: 21.0 }, bt, Msg.Energy { action: if auto { .Automate } else { .Open } })
                 }
                 if name == "Sections" && s.cur is .Some(_) {
                     v.spacer("gap", .Fill, .Fixed { pt: 1.0 })

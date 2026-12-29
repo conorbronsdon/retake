@@ -4,23 +4,24 @@ namespace retake.mixer
 
 pub const SLOTS: u64 = 8
 pub const INSTANCES: u64 = 4
+pub const INSERT_PLUGINS: u64 = 5
 
 @derive(Copy, Eq, Show)
-pub enum Plugin { Eq, Ott, Comp, Finish, Limiter, Reverb, Unavailable }
+pub enum Plugin { Eq, Ott, Comp, Finish, Sat, Limiter, Reverb, Unavailable }
 
 @derive(Copy, Eq, Show)
 pub struct Slot { pub kind: Plugin, pub inst: u64 = 0 }
 
 pub fn Plugin.index(p: Plugin) -> u64 {
-    match p { .Eq => 0, .Ott => 1, .Comp => 2, .Finish => 3, .Limiter => 4, .Reverb => 5, .Unavailable => 6 }
+    match p { .Eq => 0, .Ott => 1, .Comp => 2, .Finish => 3, .Sat => 4, .Limiter => 5, .Reverb => 6, .Unavailable => 7 }
 }
 
 pub fn plugin_at(i: u64) -> Plugin {
-    match i { 0 => .Eq, 1 => .Ott, 2 => .Comp, 3 => .Finish, 4 => .Limiter, 5 => .Reverb, _ => .Unavailable }
+    match i { 0 => .Eq, 1 => .Ott, 2 => .Comp, 3 => .Finish, 4 => .Sat, 5 => .Limiter, 6 => .Reverb, _ => .Unavailable }
 }
 
 pub fn Plugin.label(p: Plugin) -> str {
-    match p { .Eq => "EQ", .Ott => "OTT", .Comp => "COMP", .Finish => "FINISH",
+    match p { .Eq => "EQ", .Ott => "OTT", .Comp => "COMP", .Finish => "FINISH", .Sat => "SAT",
         .Limiter => "LIMITER", .Reverb => "REVERB", .Unavailable => "Unavailable" }
 }
 
@@ -44,21 +45,22 @@ pub fn slot_named(key: str) -> Slot {
     let inst = suffix(key)
     let name = key[0..if inst == 0 { key.len() } else { key.len()-2 }]
     let kind: Plugin = if name == "eq" { .Eq } else if name == "ott" { .Ott }
-        else if name == "comp" { .Comp } else if name == "finish" { .Finish } else { .Unavailable }
+        else if name == "comp" { .Comp } else if name == "finish" { .Finish }
+        else if name == "sat" { .Sat } else { .Unavailable }
     Slot { kind, inst: if kind == .Unavailable { 0 } else { inst } }
 }
 
 pub fn Plugin.power(p: Plugin, master: bool) -> Control {
-    insert_control(master, match p { .Eq => .EqOn, .Ott => .OttOn, .Comp => .CompOn, _ => .LaneFinish })
+    insert_control(master, match p { .Eq => .EqOn, .Ott => .OttOn, .Comp => .CompOn, .Sat => .SatOn, _ => .LaneFinish })
 }
 
 pub fn Plugin.size(p: Plugin) -> u64 {
-    match p { .Eq => 17, .Ott => 5, .Comp => 7, .Finish => 8, _ => 0 }
+    match p { .Eq => 17, .Ott => 5, .Comp => 7, .Finish => 8, .Sat => 7, _ => 0 }
 }
 
 pub fn plugin_of(control: Control) -> Option<Plugin> {
     let n = control.index()
-    for i in 0..4u64 {
+    for i in 0..INSERT_PLUGINS {
         let p = plugin_at(i)
         let base = p.power(n >= LANE_CONTROL_COUNT).index()
         if n >= base && n < base+p.size() { return .Some(p) }
@@ -104,21 +106,21 @@ pub fn MixerState.chain(s: MixerState, lane: str) -> Vec<str> {
         }
         return list
     }
-    for i in 0..4u64 {
+    for i in 0..INSERT_PLUGINS {
         let slot = Slot { kind: plugin_at(i) }
         if s.visible(lane,slot) { list.push(slot.name()) }
     }
     list
 }
 
-/// Four groups of four codes, one byte per slot. Zero is an empty or
+/// Five groups of four codes, one byte per slot. Zero is an empty or
 /// unavailable processor. Keep implicit slots addressable by live controls.
 pub fn Slot.code(slot: Slot) -> u64 {
-    if slot.kind.index() < 4 && slot.inst < INSTANCES { 1+slot.kind.index()*INSTANCES+slot.inst } else { 0 }
+    if slot.kind.index() < INSERT_PLUGINS && slot.inst < INSTANCES { 1+slot.kind.index()*INSTANCES+slot.inst } else { 0 }
 }
 
 pub fn MixerState.packed(s: MixerState, lane: str) -> u64 {
-    let .Some(list) = s.saved_chain(lane) else { return 0x0d090501u64 }
+    let .Some(list) = s.saved_chain(lane) else { return 0x110d090501u64 }
     let word = 0u64
     for i in 0..std.num.min(list.len(),SLOTS) {
         word = word | (slot_named(list[i]).code() << (8*i))
@@ -217,7 +219,7 @@ pub fn MixerState.transfer(s: MixerState, source: Option<(str,u64)>, kind: Plugi
                 patches.push(off.clone())
             }
         }
-    } else if kind.index() >= 4 { return .None }
+    } else if kind.index() >= INSERT_PLUGINS { return .None }
     if names.len() >= SLOTS { return .None }
     let dest = src
     if !reorder && src.kind != .Unavailable {

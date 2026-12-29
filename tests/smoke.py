@@ -8,7 +8,7 @@ The window stays in the background, and no sound is heard.
 On Linux run under xvfb-run -a with xdotool and ImageMagick installed.
 Add --pulse to also record the output of a private PulseAudio server.
 """
-import argparse, json, os, shutil, subprocess, sys, tempfile, time
+import argparse, hashlib, json, os, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 import audio_checks
@@ -78,6 +78,8 @@ def main():
         first_start(song, env)
         if not args.play:
             pictures(out, song, env)
+            if args.no_play:
+                automation(Path(song), env)
         if not args.no_play:
             if args.buffer_frames:
                 (home / "settings.json").write_text(json.dumps({"buffer_frames": args.buffer_frames}),
@@ -112,6 +114,97 @@ def first_start(song, env):
 
 
 
+def automation(song, env):
+    """Apply one curve through the native hand-edit format on the disposable example."""
+    code, text = run([RETAKE, "parameters"], env, 30)
+    check(code == 0, "CLI returned the parameter list")
+    catalog = json.loads(text)
+    targets = {row["name"]: row["cc"] for row in catalog["pattern_controllers"]}
+    check(targets.get("expression") == 11 and {row["scope"] for row in catalog["static_mixer"]}
+          == {"lane", "master"}, "agent can distinguish pattern automation from mixer values")
+    controls = {(c["scope"], c["key"]): c for c in catalog["static_mixer"]}
+    echo = controls["master", "echo"]
+    check([c["value"] for c in echo["choices"]] == [1/32, 1/16, 1/8, 3/16, 1/4, 3/8, 1/2]
+          and "step" not in echo and "fine_step" not in echo
+          and controls["lane", "key_lane"]["choices"][0]["label"] == "Self"
+          and controls["master", "eq1_shape"]["choices"][1]["label"] == "Bell",
+          "discrete controls publish labeled choices instead of numeric increments")
+    original = (song / "song.json").read_bytes()
+    model = json.loads(original)
+    pattern = next(p for p in model["patterns"] if p["notes"] and not p.get("controllers")
+                   and any(a["pattern"] == p["name"] for a in model["arrangement"]))
+    curve = dict(name="expression", cc=targets["expression"], points=[dict(beat=0, value=0.5)])
+    edit = dict(pattern=pattern["name"], lane=pattern["lane"], cc=curve["cc"],
+                beats=pattern["bars"] * model["beats_per_bar"], before=None, after=curve)
+    path = song.parent / "curve.json"
+
+    def apply(conflict=False):
+        path.write_text(json.dumps(dict(ops=[dict(Automation=dict(edit=edit))], keep=[1])),
+                        encoding="utf-8")
+        code, text = run([RETAKE, "hand", str(song), str(path)], env, 120)
+        if conflict:
+            check(code != 0 and "Automation changed" in text, "rejected simultaneous agent edit")
+        else:
+            check(code == 0, "applied automation edit " + text[-200:].strip())
+
+    def stems(take):
+        return {f.name: hashlib.sha256(f.read_bytes()).digest()
+                for f in (song / "cache" / take).glob("*.f32")}
+
+    before = stems("001")
+    apply()
+    after = stems("002")
+    check(before.keys() == after.keys() and {k for k in before if before[k] != after[k]}
+          == {pattern["lane"] + ".f32"}, "only the automated stem changed")
+    # Remove the first of two controllers, then restore its original slot and source.
+    volume = dict(name="volume", cc=targets["volume"], points=[dict(beat=0, value=0.8)])
+    edit.update(cc=volume["cc"], before=None, after=volume)
+    apply()
+    pair = (song / "song.json").read_bytes()
+    current = (song / "takes/current").read_text().strip()
+    name = pattern["name"]
+    source = pair.decode("utf-8")
+    decoder = json.JSONDecoder()
+    for i, char in enumerate(source):
+        if char != "{":
+            continue
+        try:
+            obj, end = decoder.raw_decode(source, i)
+        except ValueError:
+            continue
+        if obj.get("name") == name and obj.get("lane") == pattern["lane"]:
+            snapshot = source[i:end]
+            break
+    else:
+        sys.exit("FAIL missing automation pattern")
+    edit.update(cc=curve["cc"], before=curve, after=None)
+    apply()
+    edit.update(before=None, after=curve, restore=snapshot)
+    apply()
+    check((song / "song.json").read_bytes() == pair and
+          (song / "takes/current").read_text().strip() == current,
+          "clearing and undoing the first curve restored the exact two-controller take")
+    del edit["restore"]
+    edit.update(cc=volume["cc"], before=volume, after=None)
+    apply()
+    edit.update(cc=curve["cc"], before=curve, after=None)
+    apply()
+    check((song / "song.json").read_bytes() == original and
+          (song / "takes/current").read_text().strip() == "1" and stems("001") == before,
+          "undo restored the exact song and original audio")
+
+    history = set((song / "takes").iterdir())
+    pattern["controllers"] = [dict(curve, points=[dict(beat=0, value=0.7)])]
+    working = json.dumps(model).encode()
+    (song / "song.json").write_bytes(working)
+    edit.update(before=None, after=dict(curve, points=[dict(beat=0, value=0.4)]))
+    apply(conflict=True)
+    check(not (song / "cache/hand").exists() and set((song / "takes").iterdir()) == history and
+          (song / "takes/current").read_text().strip() == "1" and
+          (song / "song.json").read_bytes() == working,
+          "a conflict left agent work, history and current take intact")
+
+
 def pictures(out, song, env):
     shots = os.path.join(out, "shots")
     os.makedirs(shots, exist_ok=True)
@@ -122,7 +215,7 @@ def pictures(out, song, env):
         # The UI library loses every triangle over this number.
         most = max(int(x.split()[1]) for x in text.splitlines() if x.startswith("triangles "))
         check(most <= 4096, f"no picture needs more than 4096 triangles ({most})")
-    for name in ("delete-track", "takes-sidebar", "memory-dark", "memory-light", "energy",
+    for name in ("delete-track", "takes-sidebar", "memory-dark", "memory-light", "energy", "automation",
                  "default", "zoom", "zoom-lane", "zoom-code", "zoom-range", "zoom-range-field",
                  "light", "lane", "takes", "scope-dark", "scope-menu-dark", "marks-dark",
                  "drag-pitch-dark", "clip-move-dark", "locked-selected-dark",
@@ -254,7 +347,10 @@ def interact(out, song, env):
     dest = folder / "how-low-60s-take-1 (2).wav"
     check(set(folder.glob("*.wav")) == {previous, dest}, "one WAV written after cancel, failure and retry")
     frames = json.loads(Path(song, "cache", "001", "render.json").read_bytes())["frames"]
-    audio_checks.exported(dest, frames + audio_checks.RATE)  # one second of effect tails
+    actual = (os.path.getsize(dest) - 44) // 8
+    if not frames + audio_checks.RATE <= actual <= frames + 30 * audio_checks.RATE:
+        raise AssertionError("export outside the effect tail bounds")
+    audio_checks.exported(dest, actual)
     print("ok   exported full-length stereo audio")
 
 

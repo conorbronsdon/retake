@@ -1,9 +1,11 @@
-/// The orange line describes the intended arrangement. It never writes automation.
+/// Shared drawing gestures for arrangement sketches and pattern controllers.
 namespace retake.app
 
 @derive(Copy)
 pub enum EnergyAction {
     Open
+    Automate
+    Target { cc: u64 }
     Start { x: f32, amount: f32 }
     Paint { x: f32, amount: f32 }
     End
@@ -13,24 +15,30 @@ pub enum EnergyAction {
 }
 
 pub struct Energy {
+    pub curve: Option<retake.song.AutomationEdit> = .None
+    pub original: Vec<u64> = []
+    pub neutral: u64 = 50
     pub take: u64 = 0
     pub seconds: f32 = 0.0
     pub levels: Vec<u64> = []
-    pub undo: Vec<Vec<u64>> = []
+    pub undo: Vec<(Vec<u64>, bool)> = []
+    pub reset: bool = false
+    pub save_seq: u64 = 0
     pub bar: u64 = 0
     pub drawing: bool = false
 }
 
 fn Energy.checkpoint(mut e: Energy) {
     if e.undo.len() == 64 && (try e.undo.remove(0)).is_err() { return }
-    e.undo.push(e.levels.clone())
+    e.undo.push((e.levels.clone(), e.reset))
 }
 
 /// Pointer events may skip many bars on a fast pass, in either direction.
 fn Energy.paint(mut e: Energy, x: f32, amount: f32) {
     let n = e.levels.len()
     if n == 0 { return }
-    let at = std.num.min(n - 1, (std.f32.clamp(x, 0.0, 1.0) * n.to_f32()).to_u64())
+    let u = std.f32.clamp(x,0.0,1.0)
+    let at = if e.curve.is_some() { std.f32.round(u*(n-1).to_f32()).to_u64() } else { std.num.min(n-1,(u*n.to_f32()).to_u64()) }
     let a = std.f32.clamp(amount, 0.0, 1.0) * 100.0
     if e.drawing && at != e.bar {
         let start = e.levels[e.bar].to_f32()
@@ -45,11 +53,17 @@ fn Energy.paint(mut e: Energy, x: f32, amount: f32) {
 }
 
 fn route_energy(mut s: State, msg: Msg) -> bool {
+    if s.energy.save_seq != 0 {
+        match msg {
+            .Close | .Undo | .Arrow { .. } | .Energy { .. } => return true,
+            _ => {},
+        }
+    }
     match msg {
         .Close => s.energy = Energy {},
         .Undo => {
             s.energy.drawing = false
-            if (try s.energy.undo.pop()) is .Ok(previous) { s.energy.levels = move previous }
+            if (try s.energy.undo.pop()) is .Ok(previous) { s.energy.reset = previous.1; s.energy.levels = move previous.0 }
         },
         .Arrow { dir, bar } => {
             let step = if bar { 4u64 } else { 1u64 }
@@ -60,13 +74,14 @@ fn route_energy(mut s: State, msg: Msg) -> bool {
         .Energy { .. } | .TogglePlay | .Rewind | .DismissNotice | .Continue |
         .Midi { .. } | .MidiAt { .. } | .MidiDevices { .. } | .Devices { .. } | .PrepUpdateStatus { .. } => return false,
         .Nothing => {},
-        _ => s.notice = "Send or cancel the energy curve first.",
+        _ => s.notice = "Apply or cancel the curve first.",
     }
     true
 }
 
 fn energy_action(mut s: State, action: EnergyAction) {
-    if action is .Open {
+    if action is .Automate { open_automation(mut s); return }
+    if action is .Open && s.energy.take == 0 {
         let .Some(t) = s.cur else { return }
         if t.sections.is_empty() || s.recording.is_some() || s.b_on {
             s.notice = "Draw energy on the current take after recording."
@@ -84,7 +99,12 @@ fn energy_action(mut s: State, action: EnergyAction) {
     }
     if s.energy.take == 0 { return }
     match action {
-        .Open => {},
+        .Open | .Automate => {},
+        .Target { cc } => if s.energy.curve is .Some(edit) && cc != edit.cc {
+            if s.energy.reset || s.energy.original != s.energy.levels { s.notice = "Apply or undo the current curve first."; return }
+            let name = edit.pattern.clone()
+            begin_curve(mut s,name,cc)
+        },
         .Start { x, amount } => {
             s.energy.checkpoint()
             s.energy.drawing = false
@@ -101,9 +121,11 @@ fn energy_action(mut s: State, action: EnergyAction) {
         .Reset => {
             s.energy.checkpoint()
             s.energy.drawing = false
-            s.energy.levels = Vec.filled(s.energy.levels.len(), 50)
+            s.energy.reset = s.energy.curve.is_some()
+            s.energy.levels = Vec.filled(s.energy.levels.len(), s.energy.neutral)
         },
         .Send => {
+            if s.energy.curve.is_some() { save_curve(mut s); return }
             let take = s.energy.take
             let levels = std.mem.take(mut s.energy.levels)
             s.out.push(.Io { cmd: .SendEnergy { take, levels } })

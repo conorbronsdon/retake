@@ -30,7 +30,11 @@ fn restore_track_command(song: str, base: u64, source: u64, lane: str)
             fail stop("This song already has ${retake.mixer.MAX_LANES} tracks.")
         }
         let files = retake.song.take_with(song, base, text)?
-        let made = new_hand_take(root, song, files, "Restored ${lane} from take ${source}", base)?
+        let render = render_hand(root, song, files, "restore-track", 0)?
+        let publication = retake.song.lock_publication(song)?
+        defer std.sys.Fs.close_quiet(move publication)
+        check_restore_base(song, base)?
+        let made = publish_hand(song, files, "Restored ${lane} from take ${source}", move render)?
         check_restore_base(song, base)?
         try { std.sys.Fs.remove_tree(check_path(song))? } catch { _ => { fail stop("Cannot clear .retake/check.json") } }
         retake.song.atomic_write_text(retake.song.song_path(song), text)?

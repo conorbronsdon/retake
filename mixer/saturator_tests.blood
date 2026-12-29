@@ -1,0 +1,182 @@
+namespace retake.mixer
+
+fn tone_mag(buf: [f32], hz: f64) -> f64 {
+    let re: f64 = 0.0
+    let im: f64 = 0.0
+    let n = buf.len()
+    let step = 6.283185307179586 * hz / 48000.0
+    for i in 0..n {
+        let ang = step * i.to_f64()
+        let x = buf[i].to_f64()
+        re += x * ang.cos()
+        im -= x * ang.sin()
+    }
+    2.0 * std.f64.sqrt(re * re + im * im) / n.to_f64()
+}
+
+test "saturator bypasses cleanly, blends dry/wet mix, and fades without clicks" {
+    let c = Controls.new()
+    let s = Saturator {}
+    c.set(0, .SatOn, 0.0)
+    s.tune(c, true, 0)
+    let (a, b) = s.step(0.45, -0.3)
+    assert a == 0.45 && b == -0.3
+
+    // Mix 0% at Output 0 dB stays bit-close to dry input.
+    c.set(0, .SatOn, 1.0)
+    c.set(0, .SatDrive, 18.0)
+    c.set(0, .SatMix, 0.0)
+    s.tune(c, true, 0)
+    let (m, n) = s.step(0.45, -0.3)
+    assert (m - 0.45).abs() < 0.00001 && (n + 0.3).abs() < 0.00001
+
+    // Smooth bypass ramp from active saturation back to dry.
+    c.set(0, .SatMix, 100.0)
+    s.tune(c, true, 0)
+    let last_l: f32 = 0.0
+    for _ in 0..64u64 {
+        let (l, _) = s.step(0.45, -0.3)
+        last_l = l
+    }
+    c.set(0, .SatOn, 0.0)
+    s.tune(c, false, 0)
+    let prev = last_l
+    for i in 0..SMOOTH_FRAMES {
+        let (l, r) = s.step(0.45, -0.3)
+        assert (l - prev).abs() < 0.01
+        prev = l
+        if i == SMOOTH_FRAMES - 1 { assert l == 0.45 && r == -0.3 }
+    }
+}
+
+test "saturator tube mode adds strong 2nd harmonic on a 50 Hz 808 with zero DC drift" {
+    let n: u64 = 9600 // exact integer cycles of 50 Hz (10 cycles)
+    let warmup: u64 = 4800
+    let mags_2nd: [f64; 3] = [0.0; 3]
+    let mags_3rd: [f64; 3] = [0.0; 3]
+    for mode in 0..3u64 {
+        let c = Controls.new()
+        c.set(0, .SatOn, 1.0)
+        c.set(0, .SatDrive, 14.0)
+        c.set(0, .SatMode, mode.to_f32())
+        let sat = Saturator {}
+        sat.tune(c, true, 0)
+        let buf: Vec<f32> = Vec.filled(n, 0.0f32)
+        let dc_sum: f64 = 0.0
+        for i in 0..warmup + n {
+            let x = (0.5 * std.f64.sin(6.283185307179586 * 50.0 * i.to_f64() / 48000.0)).to_f32()
+            let (ol, _) = sat.step(x, x)
+            if i >= warmup {
+                buf[i - warmup] = ol
+                dc_sum += ol.to_f64()
+            }
+        }
+        let f1 = tone_mag(buf.view_of(), 50.0)
+        let f2 = tone_mag(buf.view_of(), 100.0)
+        let f3 = tone_mag(buf.view_of(), 150.0)
+        mags_2nd[mode] = f2 / f1
+        mags_3rd[mode] = f3 / f1
+        // DC blocker keeps average offset tiny even in asymmetric Tube mode.
+        assert (dc_sum / n.to_f64()).abs() < 0.004
+        assert f1 > 0.25 && f1 < 0.85
+    }
+    // Tube generates prominent 2nd harmonic (>10% of fundamental); Tape & Clip are symmetric.
+    assert mags_2nd[1] > 0.10
+    assert mags_2nd[0] < 0.002 && mags_2nd[2] < 0.002
+    // All three generate audible 3rd harmonic; Clip drives harder than Tape.
+    assert mags_3rd[0] > 0.08 && mags_3rd[2] > mags_3rd[0]
+}
+
+test "saturator high cut, tone, output trim, and mode switches stay smooth" {
+    let c = Controls.new()
+    c.set(0, .SatOn, 1.0)
+    c.set(0, .SatDrive, 18.0)
+    c.set(0, .SatMode, 2.0)
+
+    let open = Saturator {}
+    open.tune(c, true, 0)
+    let cut = Saturator {}
+    c.set(0, .SatHiCut, 1000.0)
+    cut.tune(c, true, 0)
+    let trimmed = Saturator {}
+    c.set(0, .SatHiCut, 20000.0)
+    c.set(0, .SatOut, -6.0)
+    trimmed.tune(c, true, 0)
+
+    let p_open: f32 = 0.0
+    let p_cut: f32 = 0.0
+    let p_trim: f32 = 0.0
+    for i in 0..4800u64 {
+        let x = (0.4 * std.f64.sin(6.283185307179586 * 4000.0 * i.to_f64() / 48000.0)).to_f32()
+        let (a, _) = open.step(x, x)
+        let (b, _) = cut.step(x, x)
+        let (d, _) = trimmed.step(x, x)
+        if i > 2400 {
+            p_open = std.f32.max(p_open, a.abs())
+            p_cut = std.f32.max(p_cut, b.abs())
+            p_trim = std.f32.max(p_trim, d.abs())
+        }
+    }
+    assert p_cut < p_open * 0.12
+    assert (p_trim / p_open - 0.5012).abs() < 0.02
+
+    // Switching Tape -> Tube -> Clip mid-wave has no click.
+    let sw = Saturator {}
+    c.set(0, .SatOut, 0.0)
+    c.set(0, .SatMode, 0.0)
+    sw.tune(c, true, 0)
+    let prev: f32 = 0.0
+    let max_d: f32 = 0.0
+    for i in 0..2048u64 {
+        if i == 512 { c.set(0, .SatMode, 1.0); sw.tune(c, false, 0) }
+        if i == 1024 { c.set(0, .SatMode, 2.0); sw.tune(c, false, 0) }
+        let x = (0.4 * std.f64.sin(6.283185307179586 * 60.0 * i.to_f64() / 48000.0)).to_f32()
+        let (y, _) = sw.step(x, x)
+        if i > 32 { max_d = std.f32.max(max_d, (y - prev).abs()) }
+        prev = y
+    }
+    assert max_d < 0.04
+}
+
+test "adversarial: saturator 15 kHz -1 dBFS aliasing stays <= -70 dBFS across all modes" {
+    let n_fft: u64 = 4096
+    let warmup: u64 = 1024
+    let amp = std.f64.pow(10.0, -1.0 / 20.0).to_f32()
+    for mode in 0..3u64 {
+        let c = Controls.new()
+        c.set(0, .SatOn, 1.0)
+        c.set(0, .SatDrive, 12.0)
+        c.set(0, .SatMode, mode.to_f32())
+        let sat = Saturator {}
+        sat.tune(c, true, 0)
+        let os_buf: Vec<f32> = Vec.filled(n_fft, 0.0f32)
+        for i in 0..warmup + n_fft {
+            let x = std.f64.sin(6.283185307179586 * 15000.0 * i.to_f64() / 48000.0).to_f32() * amp
+            let (ol, _) = sat.step(x, x)
+            if i >= warmup { os_buf[i - warmup] = ol }
+        }
+        assert bh_max_spur_dbfs(os_buf.view_of(), 15000.0, 250.0) <= -70.0
+    }
+}
+
+test "saturator chains, proposals, multi-instance controls and live meters work end to end" {
+    let s = default_state(lane_ids().view_of())
+    let ask = parse_proposals(r#"{"master":{},"lanes":{"a":{"sat_on":1,"sat_drive":14,"sat_mode":1,"sat_mix":75}}}"#)?
+    let merged = merge(s, ask)
+    assert merged.chain("a") == ["sat"]
+    assert merged.value("a", .SatOn) == 1.0
+    assert merged.value("a", .SatDrive) == 14.0
+    assert merged.value("a", .SatMode) == 1.0
+    assert merged.value("a", .SatMix) == 75.0
+
+    let c = Controls.new()
+    c.apply(merged, lane_ids().view_of())
+    c.play()
+    c.monitor_plugin(0, 0, true, false)
+    let m = Mixer.new(one_lane(sine(4096, 55.0, 0.4)))
+    let out = Vec.filled<f32>(8192, 0.0)
+    budgeted(mut m, c, mut out.items.slice_mut(0, out.len()))
+    let meters = RackMeters {}
+    c.read_plugin(mut meters, 0, Slot { kind: .Sat })
+    assert meters.before > -12.0 && meters.after > -15.0
+}

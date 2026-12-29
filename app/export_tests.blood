@@ -70,3 +70,23 @@ test "queued exports retain their own take and mix through cache replacement and
         assert std.sys.Fs.list(folder)?.len() == 2
     }
 }
+
+test "export waits through a two second gap for the last echo" {
+    let ids: Vec<str> = ["lead"]
+    let mix = retake.mixer.default_state(ids.view_of())
+    let lane: Vec<f32> = Vec.filled(9600, 0.0f32)
+    lane[9598] = 0.5
+    let set = retake.mixer.LaneSet { frames: 4800, lanes: [lane], kicks: [], trim_db: 0.0 }
+    mix.set_by_hand("lead", .Echo, 0.0)
+    mix.set_by_hand("", .EchoTime, 0.5)
+    mix.set_by_hand("", .Repeats, 0.0)
+    let out = render_export(set, mix, ids.view_of(), 60.0)
+    assert out.len() > 2 * 100800 && out.len() < 2 * 112800
+    let peak: f32 = 0.0
+    for i in 192000..out.len() { peak = std.f32.max(peak, out[i].abs()) }
+    assert peak > 0.001
+    mix.set_by_hand("", .Repeats, 85.0)
+    assert export_tail(mix, ids.view_of(), 60.0) == 1440000
+    set.lanes[0][9598] = 0.0
+    assert render_export(set, mix, ids.view_of(), 60.0).len() == 2 * 52800
+}

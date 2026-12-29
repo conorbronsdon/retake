@@ -1138,3 +1138,70 @@ test "stretch preserves pitch across tempo changes and duration across pitch cha
         }
     }
 }
+
+test "modern drum bank is unpitched, repeatable and has a prompt attack" {
+    for name in ["rt_kick_knock", "rt_kick_club", "rt_kick_felt", "rt_kick_crush",
+        "rt_snare_break", "rt_snare_stack", "rt_snare_dust", "rt_rim", "rt_clap_pop",
+        "rt_hat_tick", "rt_hat_silk"] {
+        let t = trig(name, [], 0.1, 601)
+        let .Some(s) = play_builtin(t) else { assert false; continue }
+        assert_healthy(s, 0.001)
+        let attack: f64 = 0.0
+        for i in 0..960u64 { attack = std.f64.max(attack, s.samples[i].to_f64().abs()) }
+        assert attack > 0.025
+        // Live preparation probes at a pitched key with a different gate.
+        let probe = retake.engine.Trigger { max_frames: 3200, hz: [261.63], gate: 0.5, ..t }
+        let .Some(short) = play_builtin(probe) else { assert false; continue }
+        assert_prefix_bit_identical(s, short, 3200)
+    }
+}
+
+test "modern pitched presets support note rendering and 808 responds to glide and gate" {
+    for name in ["rt_bass_808", "rt_keys_tape", "rt_wt_future", "rt_wt_hyper",
+        "rt_wt_glass", "rt_wt_donk", "rt_wt_neuro"] {
+        let t = trig(name, [110.0], 0.35, 202)
+        let .Some(s) = play_builtin(t) else { assert false; continue }
+        assert_healthy(s, 0.0001)
+    }
+    let t = trig("rt_bass_808", [55.0], 0.35, 202)
+    let s = modern.bass808(t)
+    let legato = modern.bass808(retake.engine.Trigger { from_hz: 82.4, ..t.clone() })
+    assert s.samples[500] != legato.samples[500]
+    assert s.frames() > modern.bass808(retake.engine.Trigger { gate: 0.1, ..t.clone() }).frames()
+    assert_prefix_bit_identical(s, modern.bass808(retake.engine.Trigger { max_frames: 2000, ..t }), 2000)
+}
+
+test "club kick keeps its body after the beater and responds above unity" {
+    let t = trig("rt_kick_club", [], 0.1, 601)
+    let .Some(s) = play_builtin(t) else { assert false; return }
+    let peak: f64 = 0.0
+    let body: f64 = 0.0
+    for i in 0..4800u64 {
+        let v = s.samples[i * 2].to_f64()
+        peak = std.f64.max(peak, v.abs())
+        if i >= 960 { body += v * v }
+    }
+    // Peak-relative RMS from 20 to 100 ms. Keep room for attack variation.
+    let ratio = (body / 3840.0).sqrt() / peak
+    assert ratio > 0.35 && ratio < 0.65
+    t.gain = 1.0
+    let .Some(normal) = play_builtin(t) else { assert false; return }
+    t.gain = 1.8
+    let .Some(loud) = play_builtin(t) else { assert false; return }
+    assert_healthy(loud, 0.01)
+    assert loud.samples[1000].abs() > normal.samples[1000].abs()
+}
+
+test "genre WT presets agree with the shared bank on bass notes and chords" {
+    let bank: Option<fablesynth.Bank> = .Some(fablesynth.Bank.new())
+    for name in ["rt_wt_garage_organ", "rt_wt_dnb_roller", "rt_wt_chip_lead", "rt_wt_lofi_tines",
+        "rt_wt_disco_pluck", "rt_wt_tropical_mallet", "rt_wt_trance_pad", "rt_wt_festival_saw"] {
+        let bass = name == "rt_wt_garage_organ" || name == "rt_wt_dnb_roller"
+        let hz: Vec<f64> = if bass { [110.0] } else if name == "rt_wt_chip_lead" { [440.0] } else { [261.63, 329.63, 392.0] }
+        let t = trig(name, hz, 0.32, 601)
+        let .Some(s) = play_builtin(t) else { assert false; continue }
+        let .Some(shared) = play_builtin_with_banks(t, .None, bank) else { assert false; continue }
+        assert_healthy(s, 0.001)
+        assert_bit_identical(s, shared)
+    }
+}

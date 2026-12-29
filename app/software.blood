@@ -19,7 +19,7 @@ priv fn update_blocked(s: State) -> bool {
     }
     if !needs_stop { return false }
     s.playing || s.recording.is_some() || !s.pending.is_empty() || !s.clip_pending.is_empty() ||
-        !s.track_pending.is_empty() || !s.shuffle_pending.is_empty() || s.field.is_some()
+        !s.track_pending.is_empty() || !s.automation_pending.is_empty() || !s.shuffle_pending.is_empty() || s.field.is_some()
 }
 
 fn request_update(mut s: State) {

@@ -10,6 +10,7 @@ priv const HELP: str = "retake: direct a song by listening. SONG is a song folde
   retake offer MARK --summary TEXT make the checked take live, or save one Try three option
   retake ask MARK TEXT [--answer TEXT]...   put a question on the mark card
   retake stuck MARK TEXT           give up on a mark; the song is put back
+  retake parameters                list pattern automation and static mixer controls as JSON
   retake propose LANE CONTROL VALUE   suggest a mixer value (LANE may be master)
   retake trust SONG                trust the code in a song folder (ask the user)
   retake rebuild SONG TAKE         restore missing audio for a saved take of a trusted song
@@ -114,6 +115,11 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.E
         if n < 4 { fail stop(usage) }
         let keys: Vec<str> = [a.words[i].clone() for i in 5..a.words.len()]
         prepare_command(canonical(a.words[1])?, a.words[2], a.words[3], a.words[4], keys)?
+        return 0
+    }
+    if verb == "parameters" {
+        if n != 0 { fail stop(usage) }
+        say(parameters())
         return 0
     }
     let known: Vec<str> = ["next", "scope", "check", "offer", "ask", "stuck", "propose"]

@@ -1297,10 +1297,19 @@ test "Plugin windows target the selected lane or master, type a value and undo" 
     assert s.mix.value("kick", .Key) == 1.0
     update(mut s, Msg.Undo)
     assert s.mix.value("kick", .Key) == 0.0
-    for page in 1..7u64 {
+    for page in 1..8u64 {
         show_panel(mut s,MASTER,retake.mixer.plugin_at(page-1))
         panel_step(mut w,mut sh,s)
     }
+    show_panel(mut s,1,.Sat)
+    update(mut s, Msg.Type { lane: 1, control: .SatMode })
+    panel_step(mut w,mut sh,s)
+    assert w.rect_of(rack_field_id(.SatMode)).is_some()
+    update(mut s, Msg.TypeText { text: "Tube" })
+    update(mut s, Msg.TypeDone { apply: true })
+    assert s.mix.value("kick", .SatMode) == 1.0
+    update(mut s, Msg.Undo)
+    assert s.mix.value("kick", .SatMode) == 0.0
     update(mut s, Msg.FxToggle { lane: 0, control: .FinishOn })
     assert s.mix.value("", .FinishOn) == 1.0
     show_panel(mut s,MASTER,.Finish)
@@ -1366,16 +1375,21 @@ test "Plugin dials honor held release, agent suggestion accept, discrete control
     show_panel(mut s,MASTER,.Eq)
     panel_step(mut w,mut sh,s)
 
-    // Panel order matches DSP chain: FINISH is panel 3, LIMITER is panel 4.
+    // Panel order matches DSP chain: FINISH is panel 3, SAT is panel 4, LIMITER is panel 5.
     show_panel(mut s,MASTER,.Finish)
     update(mut s, Msg.Type { lane: MASTER, control: .Trim })
     panel_step(mut w,mut sh,s)
     assert w.rect_of(ui.key("plugin").index(3).index(1).index(retake.mixer.Control.Trim.index()).child("field")).is_some()
     update(mut s, Msg.TypeDone { apply: false })
+    show_panel(mut s,MASTER,.Sat)
+    update(mut s, Msg.Type { lane: MASTER, control: .MasterSatOut })
+    panel_step(mut w,mut sh,s)
+    assert w.rect_of(ui.key("plugin").index(4).index(1).index(retake.mixer.Control.MasterSatOut.index()).child("field")).is_some()
+    update(mut s, Msg.TypeDone { apply: false })
     show_panel(mut s,MASTER,.Limiter)
     update(mut s, Msg.Type { lane: MASTER, control: .Ceiling })
     panel_step(mut w,mut sh,s)
-    assert w.rect_of(ui.key("plugin").index(4).index(0).index(retake.mixer.Control.Ceiling.index()).child("field")).is_some()
+    assert w.rect_of(ui.key("plugin").index(5).index(0).index(retake.mixer.Control.Ceiling.index()).child("field")).is_some()
     update(mut s, Msg.TypeDone { apply: false })
 
     // Hold MasterDepth and verify its OTT slot reports it, then accept an agent suggestion on the dial.

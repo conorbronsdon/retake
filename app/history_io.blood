@@ -11,6 +11,8 @@ struct HistoryResult { job: HistoryJob, error: str }
 
 priv fn restore_song(dir: str, job: HistoryJob) -> str needs { std.sys.Fs } {
     try {
+        let publication = retake.song.lock_publication(dir)?
+        defer std.sys.Fs.close_quiet(move publication)
         if retake.song.current_take(dir)? != job.base { return "The current take changed. Choose a take again." }
         let marks = retake.song.list_marks(dir).marks
         for m in marks {

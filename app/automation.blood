@@ -1,0 +1,174 @@
+namespace retake.app
+
+/// New curves and recovered drawings must both own the keyboard and canvas.
+fn enter_automation(mut s: State) {
+    leave_field(mut s)
+    if s.midi_learn { toggle_midi_learn(mut s) }
+    if s.insert_menu.is_some() || s.insert_drag.is_some() { insert_action(mut s,.Cancel) }
+    s.drawer = false
+    s.take_menu = false
+    s.settings_open = false
+    s.midi_map_open = false
+    s.track_menu = false
+    s.sound_menu = false
+    s.scope_menu = .None
+    s.typing = .None
+}
+
+fn open_automation(mut s: State) {
+    let .Some(t) = s.cur else { return }
+    if s.energy.take != 0 || s.recording.is_some() || s.viewing != 0 || s.b_on || !s.automation_pending.is_empty() {
+        s.notice = "Finish editing and return to the current take first."
+        return
+    }
+    let clips = selected_clips(s,t)
+    if clips.is_empty() { s.notice = "Select a clip by its name, then press A."; return }
+    let name = clips[0].clip.pattern.clone()
+    for c in clips {
+        if c.clip.pattern != name { s.notice = "Select one pattern to automate."; return }
+    }
+    for i in 0..s.curve_drafts.len() {
+        let .Some(edit) = s.curve_drafts[i].curve else { continue }
+        if edit.pattern != name || !compatible_curve(t,edit) { continue }
+        let take = t.take
+        let seconds = t.beat_s()*edit.beats.to_f32()
+        if (try s.curve_drafts.remove(i)) is .Ok(draft) {
+            s.energy = move draft
+            s.energy.take = take
+            s.energy.seconds = seconds
+            enter_automation(mut s)
+            s.notice = "Recovered your unsaved curve. Review before applying."
+            return
+        }
+    }
+    begin_curve(mut s,name,7)
+}
+
+/// Never retry a drawing on a different pattern or silently replace a new curve.
+fn compatible_curve(t: TakeView,edit: retake.song.AutomationEdit) -> bool {
+    for p in t.patterns {
+        if p.name != edit.pattern || p.lane != edit.lane || p.bars*t.beats_per_bar != edit.beats { continue }
+        let found = false
+        for c in p.controllers {
+            if !retake.song.matches_target(c,edit.cc) { continue }
+            if found || !(edit.before is .Some(old) && retake.song.same_controller(c,old)) { return false }
+            found = true
+        }
+        return found == edit.before.is_some()
+    }
+    false
+}
+
+fn park_curve(mut s: State) {
+    s.energy.drawing = false
+    s.curve_drafts.push(s.energy.clone())
+    s.energy = Energy {}
+    s.notice = "Take changed. Select the matching clip and press A to recover your curve."
+}
+
+fn begin_curve(mut s: State, pattern: str, cc: u64) {
+    let .Some(t) = s.cur else { return }
+    for p in t.patterns {
+        if p.name != pattern { continue }
+        let beats = p.bars * t.beats_per_bar
+        if beats == 0 { return }
+        let neutral: f64 = 1.0
+        for target in retake.song.automation_targets() { if cc == target.cc { neutral = target.neutral } }
+        let before: Option<retake.song.Controller> = .None
+        for c in p.controllers {
+            if !retake.song.matches_target(c,cc) { continue }
+            if before.is_some() { s.notice = "This pattern has duplicate controller lanes."; return }
+            before = .Some(retake.song.controller_copy(c))
+        }
+        let steps = std.num.min(256u64,beats*4)
+        let levels: Vec<u64> = []
+        for i in 0..steps+1 {
+            let at = i.to_f64() * beats.to_f64() / steps.to_f64()
+            let v = if before is .Some(c) { retake.song.sample_controller(c,at) ?? neutral } else { neutral }
+            levels.push(std.f64.round(v * 100.0).to_u64())
+        }
+        let edit = retake.song.AutomationEdit { pattern: p.name.clone(),lane: p.lane.clone(),beats,cc,before,after: .None }
+        s.energy = Energy { take: t.take,seconds: t.beat_s()*beats.to_f32(), original: levels.clone(),levels,
+            neutral: (neutral*100.0).to_u64(),curve: .Some(move edit) }
+        s.notice = ""
+        enter_automation(mut s)
+        return
+    }
+    s.notice = "Wait for the pattern to finish saving."
+}
+
+fn queue_curve(mut s: State, move edit: retake.song.AutomationEdit, restores: Option<u64> = .None) {
+    s.seq += 1
+    s.automation_pending.push(s.seq)
+    s.out.push(.Io { cmd: .Automation { seq: s.seq, edit, restores } })
+}
+
+fn save_curve(mut s: State) {
+    let .Some(edit) = s.energy.curve.clone() else { return }
+    if s.cur is .None || heard(s) != .Some(s.energy.take) || s.b_on || s.viewing != 0 {
+        s.notice = "Take changed. Reopen automation."
+        return
+    }
+    let clear = s.energy.reset && s.energy.levels == Vec.filled(s.energy.levels.len(),s.energy.neutral)
+    if (!s.energy.reset && s.energy.original == s.energy.levels) || (clear && edit.before.is_none()) {
+        s.energy = Energy {}
+        return
+    }
+    if !clear {
+        let points = edited_points(s.energy,edit)
+        edit.after = .Some(retake.song.Controller { name: retake.song.controller_name(edit.cc), cc: .Some(edit.cc), points })
+    }
+    queue_curve(mut s,edit.clone())
+    remember_change(mut s,.Automation { seq: s.seq, edit })
+    s.energy.save_seq = s.seq
+    s.notice = ""
+}
+
+/// Replace only intervals touching a changed grid point. A small edit must not
+/// quantize a recorded gesture elsewhere in the pattern, even between grid lines.
+fn edited_points(e: Energy, edit: retake.song.AutomationEdit) -> Vec<retake.song.ControlPoint> {
+    let points: Vec<retake.song.ControlPoint> = []
+    let steps = e.levels.len()-1
+    let pos: u64 = 0
+    for i in 0..steps+1 {
+        let beat = i.to_f64()*edit.beats.to_f64()/steps.to_f64()
+        let changed = e.reset || e.levels[i] != e.original[i]
+        let prev = i > 0 && e.levels[i-1] != e.original[i-1]
+        let next = i < steps && e.levels[i+1] != e.original[i+1]
+        let value = e.levels[i].to_f64()/100.0
+        if edit.before is .Some(curve) && !e.reset {
+            while pos < curve.points.len() && curve.points[pos].beat < beat {
+                let p = curve.points[pos]
+                if !prev && !changed { points.push(retake.song.ControlPoint { beat: p.beat,value: p.value }) }
+                pos += 1
+            }
+            if !changed {
+                let start = pos
+                while pos < curve.points.len() && curve.points[pos].beat == beat {
+                    points.push(retake.song.ControlPoint { beat,value: curve.points[pos].value })
+                    pos += 1
+                }
+                if pos != start || (!prev && !next) { continue }
+                value = retake.song.sample_controller(curve,beat) ?? value
+            }
+        }
+        points.push(retake.song.ControlPoint { beat,value })
+    }
+    move points
+}
+
+test "local curve edit keeps off-grid detail and exact boundary values" {
+    let curve = retake.song.Controller { name: "pan", cc: .Some(10), points: [
+        retake.song.ControlPoint { beat: 0.0,value: 0.5 },
+        retake.song.ControlPoint { beat: 0.13,value: 0.2771 },
+        retake.song.ControlPoint { beat: 0.25,value: 0.50014 },
+        retake.song.ControlPoint { beat: 0.40,value: 0.33 },
+        retake.song.ControlPoint { beat: 0.75,value: 0.50014 },
+        retake.song.ControlPoint { beat: 0.92,value: 0.7912 }
+    ] }
+    let edit = retake.song.AutomationEdit { pattern: "p",lane: "a",cc: 10,beats: 1,before: .Some(curve),after: .None }
+    let e = Energy { original: [50,50,43,50,79],levels: [50,50,90,50,79] }
+    let out = edited_points(e,edit)
+    assert out.len() == 6 && out[3].beat == 0.5 && out[3].value == 0.9
+    assert out[1].value == 0.2771 && out[2].value == 0.50014 && out[5].value == 0.7912
+}

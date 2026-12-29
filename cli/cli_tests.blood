@@ -241,3 +241,47 @@ test "songs declaring load_band receive the song folder and fingerprint samples/
         assert loaded.contains("kit.load_audio(args[0]")
     }
 }
+
+test "hand commit rebases after snapshot and refuses a late conflicting save or promotion" {
+    provide { std.sys.MemFs } {
+        let original = r#"{"format":1,"name":"t","engine_version":"0.1.0","tempo":120,"beats_per_bar":4,"sections":[{"name":"a","bars":1}],"lanes":[{"id":"bass","name":"Bass","sounds":["sub"]}],"patterns":[{"name":"p","lane":"bass","bars":1,"notes":[{"at":"1.1.1","len":1,"pitch":"F1"}]}],"arrangement":[{"pattern":"p","bar":1}]}"#
+        let path = "s/song.json"
+        retake.song.atomic_write_text(path,original)?
+        let base = retake.song.ensure_first_take("s")?
+        let pan = retake.song.Controller { name: "pan",cc: .Some(10),points: [retake.song.ControlPoint { beat: 0.0,value: 0.3 }] }
+        let edit = retake.song.AutomationEdit { pattern: "p",lane: "bass",beats: 4,cc: 10,before: .None,after: .Some(pan) }
+        let ops: Vec<retake.song.HandOp> = [.Automation { edit }]
+        let rendered = retake.song.apply_hand_ops(original,ops)?
+        let _ = retake.song.hand_take("s",retake.song.take_with("s",base,rendered)?,"edit")?
+        let agent = original.replace("F1","G1")
+        retake.song.atomic_write_text(path,agent)?
+        commit_hand_text("s",base,original,rendered,ops)?
+        assert retake.song.read_file_text(path)? == rendered.replace("F1","G1")
+        let conflict = rendered.replace("0.3","0.9")
+        retake.song.atomic_write_text(path,conflict)?
+        assert try { commit_hand_text("s",base,original,rendered,ops)?; false } catch { _ => true }
+        assert retake.song.read_file_text(path)? == conflict
+        // A valid note in the same batch must not partially commit if
+        // the agent changes the controller after the take was staged.
+        let note = retake.song.parse_song("song.json",original)?.song.patterns[0].notes[0].clone()
+        let longer = retake.song.note_copy(note)
+        longer.len = 2.0
+        let mixed: Vec<retake.song.HandOp> = [
+            .Edit { edit: retake.song.NoteEdit { pattern: "p",before: note,after: longer } },
+            retake.song.hand_op_copy(ops[0]),
+        ]
+        let both = retake.song.apply_hand_ops(original,mixed)?
+        assert try { commit_hand_text("s",base,original,both,mixed)?; false } catch { _ => true }
+        assert retake.song.read_file_text(path)? == conflict
+        retake.song.atomic_write_text(path,agent)?
+        let offered = retake.song.snapshot_take("s","agent",.Some(1))?
+        let m = test_mark(1,.Ready,false)
+        m.offered_take = .Some(offered.number)
+        retake.song.save_mark("s",m)?
+        retake.song.atomic_write_text(retake.song.render_info_path(retake.song.cache_dir("s",offered.number)),"{}")?
+        retake.song.go_live("s",1)?
+        assert try { commit_hand_text("s",base,original,rendered,ops)?; false } catch { _ => true }
+        assert retake.song.current_take("s")? == offered.number && retake.song.read_file_text(path)? == agent
+        assert !retake.song.file_exists("s/takes/.hand-next")
+    }
+}

@@ -55,6 +55,8 @@ pub fn parse_proposal_value(spec: retake.mixer.Spec, value: str) -> f32 fails { 
 fn offer_command(song: str, id: u64, summary: str) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
     refuse_links(song)?
     let text = short(summary)?
+    let publication = try { retake.song.lock_publication(song)? } catch { e => { fail stop(one_line(e)) } }
+    defer std.sys.Fs.close_quiet(move publication)
     let mark = open_mark(song, id)?
     if retake.song.awaiting_choice(mark) {
         say("All three options are ready. Run retake next while the person chooses.")
@@ -62,7 +64,7 @@ fn offer_command(song: str, id: u64, summary: str) needs { std.sys.Fs, std.sys.S
     }
     if mark.state == .Ready {
         // A cut-off offer stopped just before this step.
-        try { retake.song.go_live(song, id)? } catch { e => { fail stop(one_line(e)) } }
+        try { retake.song.go_live_locked(song, id)? } catch { e => { fail stop(one_line(e)) } }
         mark.state = .Kept
     }
     if mark.state == .Kept {
@@ -110,7 +112,7 @@ fn offer_command(song: str, id: u64, summary: str) needs { std.sys.Fs, std.sys.S
         now.summary = .Some(text)
         now.offered_take = .Some(take)
         retake.song.save_mark(song, now)?
-        retake.song.go_live(song, id)?
+        retake.song.go_live_locked(song, id)?
         drop_work(song)
         say("Take ${take} is live. Run retake next now; the person may have left another mark.")
     } catch {
@@ -142,6 +144,8 @@ fn ask_command(song: str, id: u64, question: str, answers: Vec<str>) needs { std
 fn stuck_command(song: str, id: u64, why: str) needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
     refuse_links(song)?
     let text = short(why)?
+    let publication = try { retake.song.lock_publication(song)? } catch { e => { fail stop(one_line(e)) } }
+    defer std.sys.Fs.close_quiet(move publication)
     let mark = open_mark(song, id)?
     if !retake.song.may_change(mark.state, .Stuck) || !mark.claimed {
         fail stop("mark ${id} is ${mark.state.word()}; only a claimed mark in work can be stuck")

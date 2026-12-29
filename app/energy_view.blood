@@ -1,8 +1,8 @@
 namespace retake.app
 
-priv fn energy_line(mut tris: Vec<ui.engine.TriInst>, p: Palette, levels: Vec<u64>, w: f32, h: f32, active: Option<u64>) {
+priv fn energy_line(mut tris: Vec<ui.engine.TriInst>, p: Palette, levels: Vec<u64>, w: f32, h: f32, active: Option<u64>, endpoints: bool = false) {
     if levels.is_empty() { return }
-    let dx = w / levels.len().to_f32()
+    let dx = w / (if endpoints { levels.len()-1 } else { levels.len() }).to_f32()
     let inset = if active.is_some() { 12.0f32 } else { 3.0f32 }
     let xs: Vec<f32> = [0.0]
     let ys: Vec<f32> = []
@@ -12,7 +12,7 @@ priv fn energy_line(mut tris: Vec<ui.engine.TriInst>, p: Palette, levels: Vec<u6
     let low = ui.Color.scale_alpha(p.accent, 0.025)
     for i in 0..levels.len()+1 {
         let amount = std.f32.min(100.0, levels[std.num.min(i, levels.len()-1)].to_f32())
-        let x = std.f32.min((i.to_f32()+0.5)*dx, w)
+        let x = std.f32.min((i.to_f32()+if endpoints { 0.0 } else { 0.5 })*dx, w)
         let y = inset + (1.0 - amount/100.0)*(h - 2.0*inset)
         shaded(mut tris, xs[i],ys[i],h,x,y,h,hi,low,hi,low)
         xs.push(x)
@@ -40,15 +40,15 @@ fn energy_thumbnail(mut v: ui.View<Msg>, p: Palette, levels: Vec<u64>) {
 priv fn energy_canvas(mut v: ui.View<Msg>, s: State, p: Palette, t: TakeView, span: Span, w: f32, h: f32) {
     let e = s.energy
     let tris: Vec<ui.engine.TriInst> = []
-    let dx = w / e.levels.len().to_f32()
-    let x = e.bar.to_f32()*dx
+    let dx = w / (if e.curve.is_some() { e.levels.len()-1 } else { e.levels.len() }).to_f32()
+    let x = e.bar.to_f32()*dx - if e.curve.is_some() { dx*0.5 } else { 0.0 }
     quad(mut tris, x, 0.0,h,x+dx,0.0,h,p.tint)
-    grid_lines(mut tris, t, span, w, 0.0, h, p.line, p.track, s.join)
+    grid_lines(mut tris, t, span, w, 0.0, h, p.line, p.track, if e.curve.is_some() { 0.0 } else { s.join })
     for i in 0..5u64 {
         let y = 12.0 + (h-24.0) * i.to_f32() * 0.25
         quad(mut tris, 0.0,y,y+1.0,w,y,y+1.0,if i == 2 { p.track } else { p.line })
     }
-    energy_line(mut tris, p, e.levels, w, h, .Some(e.bar))
+    energy_line(mut tris, p, e.levels, w, h, .Some(e.bar), e.curve.is_some())
     let st = v.style(ui.Style { bg: .Some(p.track_bg), focus_for: v.scope_id().child("paint") })
     v.col("paint", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: st }) { mut v =>
         v.rect("size",ui.Box.fill())
@@ -105,6 +105,7 @@ fn energy_editor(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, t: Take
     let w = s.win_w - 201.0
     let e = s.energy
     let span = Span { t0: 0.0, dur: e.seconds }
+    if e.curve is .Some(edit) { curve_editor(mut v,s,p,lay,t,span,w,edit); return }
     let score = std.f32.min((lay.body_h - 232.0)*0.39, t.blocks.len().to_f32()*31.0)
     let h = lay.body_h - 232.0 - score
     let margin = v.style(ui.Style { pad: ui.Insets { left: 24.0, right: 24.0, top: 0.0, bottom: 0.0 }, bg: .Some(p.panel) })
@@ -166,6 +167,55 @@ fn energy_editor(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, t: Take
                 focus_for: v.scope_id().child("send")
             })
             v.button_box("send","Send  ·  Whole song",.Fixed { pt: 172.0 },.Fixed { pt: 34.0 },send,Msg.Energy { action: .Send })
+        }
+    }
+}
+
+priv fn curve_editor(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, t: TakeView, span: Span, w: f32, edit: retake.song.AutomationEdit) {
+    let e = s.energy
+    let h = lay.body_h - 136.0
+    let margin = v.style(ui.Style { pad: ui.Insets { left: 24.0,right: 24.0,top: 0.0,bottom: 0.0 }, bg: .Some(p.panel) })
+    let label = v.style(ui.Style { font: ui.Font.sized(13.0,ui.FACE_MEDIUM),color: .Some(p.muted) })
+    v.col("automation",ui.Box.fill()) { mut v =>
+        v.row("top",ui.Box { w: .Fill,h: .Fixed { pt: 56.0 },style: margin,align: .Center,gap: 14.0 }) { mut v =>
+            v.text("title","Automation",v.style(ui.Style { font: ui.Font.sized(20.0,ui.FACE_SEMIBOLD),color: .Some(p.text) }))
+            line(mut v,"pattern","${edit.lane}   /   ${edit.pattern}",14.0,p.text,std.f32.min(350.0,s.win_w*0.28))
+            v.text("scope","All repeats",label)
+            v.spacer("gap",.Fill,.Hug)
+            text_button(mut v,"undo","Undo",56.0,if e.undo.is_empty() { p.muted } else { p.text },p,Msg.Undo)
+            small_button(mut v,"reset","Reset",p,Msg.Energy { action: .Reset })
+        }
+        v.row("editor",ui.Box { w: .Fill,h: .Fixed { pt: h+24.0 } }) { mut v =>
+            v.col("targets",ui.Box { w: .Fixed { pt: 200.0 },h: .Fill,align: .Center,gap: 6.0 }) { mut v =>
+                v.spacer("top",.Hug,.Fill)
+                v.text("val","${e.levels[e.bar]}%",v.style(ui.Style { font: ui.Font.sized(32.0,ui.FACE_SEMIBOLD),color: .Some(p.accent) }))
+                for target in retake.song.automation_targets() {
+                    let cc = target.cc
+                    let selected = cc == edit.cc
+                    let st = v.style(ui.Style {
+                        bg: .Some(if selected { p.tint } else { p.panel }),hover_bg: .Some(p.track)
+                        color: .Some(if selected { p.accent } else { p.text }),radius: 7.0
+                        font: ui.Font.sized(14.0,ui.FACE_MEDIUM),text_align: .Some(ui.TextAlign.Center)
+                        pad: ui.Insets { left: 0.0,right: 0.0,top: 8.0,bottom: 8.0 },focus_for: v.scope_id().child(target.name)
+                    })
+                    v.button_box(target.name,target.title,.Fixed { pt: 160.0 },.Fixed { pt: 34.0 },st,Msg.Energy { action: .Target { cc } })
+                }
+                v.spacer("bottom",.Hug,.Fill)
+            }
+            vline(mut v,"split",p)
+            v.col("chart",ui.Box { w: .Fixed { pt: w },h: .Fill }) { mut v =>
+                bars(mut v,p,t,span,w)
+                energy_canvas(mut v,s,p,t,span,w,h)
+            }
+        }
+        v.row("bottom",ui.Box { w: .Fill,h: .Fixed { pt: 56.0 },style: margin,align: .Center,gap: 12.0 }) { mut v =>
+            v.text("hint",if s.win_w > 960.0 { "Drag to draw       ← →   Pick point       ↑ ↓   Adjust       Space   Hear saved take" } else { "Drag to draw    ·    Arrows to adjust" },label)
+            v.spacer("gap",.Fill,.Hug)
+            text_button(mut v,"cancel","Cancel",68.0,p.text,p,Msg.Close)
+            let send = v.style(ui.Style { bg: .Some(p.accent),hover_bg: .Some(ui.Color.mix_srgb(p.accent,p.text,0.15)),color: .Some(p.bg),
+                font: ui.Font.sized(13.0,ui.FACE_SEMIBOLD),radius: 8.0,pad: ui.Insets { left: 0.0,right: 0.0,top: 9.0,bottom: 8.0 },text_align: .Some(ui.TextAlign.Center),
+                focus_for: v.scope_id().child("apply") })
+            v.button_box("apply",if e.save_seq != 0 { "Saving…" } else { "Apply to pattern" },.Fixed { pt: 156.0 },.Fixed { pt: 34.0 },send,Msg.Energy { action: .Send })
         }
     }
 }

@@ -71,7 +71,7 @@ pub fn Controls.new() -> Controls {
     let monitors: Vec<Monitor> = Vec.with_capacity((MAX_LANES+1)*INSTANCES)
     let chains: Vec<std.sync.Atomic<u64>> = Vec.with_capacity(MAX_LANES+1)
     for _ in 0..MAX_LANES+1 {
-        chains.push(std.sync.Atomic.new(0x0d090501u64))
+        chains.push(std.sync.Atomic.new(0x110d090501u64))
         for _ in 0..INSTANCES { monitors.push(Monitor.new()) }
     }
     Controls {

@@ -363,3 +363,39 @@ test "shuffle persists, respects pattern swing and merges without touching notes
     try { let _ = apply_shuffle(source, 76)? } catch { _ => rejected = true }
     assert rejected
 }
+
+test "pattern automation merges other curves and refuses stale changes" {
+    let source = song_text()
+    let sweep = Controller { name: "cutoff", cc: .Some(74), points: [ControlPoint { beat: 0.0, value: 0.1 }, ControlPoint { beat: 4.0, value: 0.9 }] }
+    let add = AutomationEdit { pattern: "d", lane: "drums", beats: 4, cc: 74, before: .None, after: .Some(sweep.clone()) }
+    let first = apply_automation(source,add)?.text
+    let stale = try { let _ = apply_automation(first,add)?; true } catch { _ => false }
+    assert !stale
+    let pan = Controller { name: "pan", cc: .Some(10), points: [ControlPoint { beat: 0.0,value: 0.2 }] }
+    let other = AutomationEdit { pattern: "d", lane: "drums", beats: 4, cc: 10, before: .None, after: .Some(pan.clone()) }
+    let both = apply_automation(first,other)?.text
+    let reverse = AutomationEdit { pattern: "d", lane: "drums", beats: 4, cc: 74, before: .Some(sweep), after: .None }
+    let result = apply_automation(both,reverse)?.text
+    let song = parse_song("song.json",result)?.song
+    assert song.patterns[0].controllers.len() == 1
+    assert same_controller(song.patterns[0].controllers[0],pan)
+    assert song.patterns[0].swing == .Some(0.3)
+    assert result.contains("2.50")
+}
+
+test "clearing a controller restores its order and exact formatting without reverting concurrent notes" {
+    let pan = Controller { name: "pan", cc: .Some(10), points: [ControlPoint { beat: 0.0,value: 0.2 }] }
+    let volume = Controller { name: "volume", cc: .Some(7), points: [ControlPoint { beat: 0.0,value: 0.8 }] }
+    let add = AutomationEdit { pattern: "d", lane: "drums", beats: 4, cc: 10, before: .None, after: .Some(pan.clone()) }
+    let other = AutomationEdit { pattern: "d", lane: "drums", beats: 4, cc: 7, before: .None, after: .Some(volume) }
+    let source = apply_automation(apply_automation(song_text(),add)?.text,other)?.text.replace("[{\"name\":\"pan\"", "[  {\"name\": \"pan\"")
+    let remove = AutomationEdit { pattern: "d", lane: "drums", beats: 4, cc: 10, before: .Some(pan), after: .None }
+    let cleared = apply_automation(source,remove)?
+    add.restore = .Some(cleared.old)
+    assert apply_automation(cleared.text,add)?.text == source
+    let changed = cleared.text.replace("2.50","2.25")
+    let merged = apply_automation(changed,add)?.text
+    assert merged.contains("2.25")
+    let song = parse_song("song.json",merged)?.song
+    assert song.patterns[0].controllers[0].name == "pan" && song.patterns[0].controllers[1].name == "volume"
+}

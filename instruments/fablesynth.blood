@@ -2130,3 +2130,136 @@ pub fn fm_bell() -> Patch {
         fx_chorus_on: true, fx_chorus_mix: 0.28,
     }
 }
+
+/// Wide chord stack with a faster recovery between syncopated stabs.
+pub fn drop_chord() -> Patch {
+    let p = future_chord()
+    p.osc_a.spread = 0.72
+    p.osc_b.spread = 0.6
+    Patch {
+        env1: EnvPatch { a: 0.012, d: 0.24, s: 0.74, r: 0.17 },
+        fx_chorus_mix: 0.32, sub_on: false,
+        ..p
+    }
+}
+
+/// Keep the octave shimmer above the bass lane and leave gaps for edits.
+pub fn pop_saw() -> Patch {
+    let p = hyper_saw()
+    p.osc_a.spread = 0.49
+    p.osc_b.spread = 0.45
+    Patch {
+        env1: EnvPatch { a: 0.003, d: 0.14, s: 0.70, r: 0.075 },
+        sub_on: false, fx_chorus_mix: 0.19,
+        fx_drive_on: true, fx_drive_amt: 0.26, fx_drive_mix: 0.18,
+        ..p
+    }
+}
+
+/// UK garage. A brief upper drawbar gives the low sine a hard front edge.
+pub fn garage_organ() -> Patch {
+    Patch {
+        osc_a: OscPatch { oct: -1, pos: 0.26, level: 0.56 },
+        osc_b: OscPatch { semi: 7, pos: 0.28, level: 0.47 },
+        mod1: ModRoute { src: SRC_MOD_ENV, dst: DST_B_LVL, amt: 0.4 },
+        filter1: FilterPatch { cutoff: 510.0, key: 0.9 },
+        env1: EnvPatch { a: 0.001, d: 0.15, s: 0.56, r: 0.12 },
+        env2: EnvPatch { a: 0.001, d: 0.095, s: 0.0, r: 0.04 },
+        output_gain: 1.35,
+    }
+}
+
+/// Liquid DnB. Keep a stable centre below the beating saw pair.
+pub fn dnb_roller() -> Patch {
+    Patch {
+        osc_a: OscPatch { oct: -1, pos: 0.68, level: 0.64, unison: 2, detune: 0.85, spread: 0.26 },
+        sub_on: true, sub_level: 0.28,
+        filter1: FilterPatch { cutoff: 490.0, res: 0.21, key: 0.72, drive: 0.25 },
+        lfo1: LfoPatch { shape: LFO_TRI, sync: true, sync_div: 1 },
+        mod1: ModRoute { src: SRC_LFO1, dst: DST_F1_CUT, amt: 0.15 },
+        env1: EnvPatch { a: 0.024, d: 0.2, s: 0.94, r: 0.13 },
+        glide: 0.055,
+        output_gain: 1.14,
+    }
+}
+
+/// Nu disco. The resonant sweep closes before the next offbeat.
+pub fn disco_pluck() -> Patch {
+    Patch {
+        osc_a: OscPatch { pos: 0.667, unison: 3, spread: 0.41, detune: 0.18, level: 0.8 },
+        osc_b: OscPatch { pos: 0.88, oct: 1, level: 0.56 },
+        filter1: FilterPatch { cutoff: 2350.0, res: 0.34, key: 0.55, env: 0.89 },
+        env1: EnvPatch { a: 0.001, d: 0.3, s: 0.06, r: 0.17 },
+        env2: EnvPatch { a: 0.001, d: 0.23, s: 0.0, r: 0.09 },
+        fx_eq_on: true, fx_eq_high: 8.0, fx_eq_mid: 4.0, fx_eq_mfreq: 2800.0,
+        output_gain: 0.89,
+    }
+}
+
+/// Tropical house. A soft wooden transient over a nearly pure fundamental.
+pub fn tropical_mallet() -> Patch {
+    Patch {
+        osc_a: OscPatch { pos: 0.21, level: 0.72 },
+        osc_b: OscPatch { oct: 2, semi: 3, level: 0.0 },
+        mod1: ModRoute { src: SRC_MOD_ENV, dst: DST_B_LVL, amt: 0.3 },
+        env1: EnvPatch { a: 0.002, d: 0.15, s: 0.013, r: 0.12 },
+        env2: EnvPatch { a: 0.001, d: 0.055, s: 0.0, r: 0.05 },
+        fx_chorus_on: true, fx_chorus_mix: 0.12,
+        output_gain: 1.42,
+    }
+}
+
+/// Lo-fi. Soft detuned keys with a tine that fades into the chord.
+pub fn lofi_tines() -> Patch {
+    Patch {
+        osc_a: OscPatch { pos: 0.63, level: 0.73, unison: 3, detune: 0.21, spread: 0.58 },
+        osc_b: OscPatch { oct: 1, pos: 0.32, fine: 5.0, level: 0.59 },
+        mod1: ModRoute { src: SRC_MOD_ENV, dst: DST_B_LVL, amt: 0.23 },
+        lfo1: LfoPatch { rate: 3.8 },
+        mod2: ModRoute { src: SRC_LFO1, dst: DST_PITCH, amt: 0.003 },
+        filter1: FilterPatch { cutoff: 2550.0, env: 0.35, key: 0.35 },
+        env1: EnvPatch { a: 0.005, d: 2.45, s: 0.15, r: 0.46 },
+        fx_eq_on: true, fx_eq_high: 4.0,
+        output_gain: 0.82,
+    }
+}
+
+/// Chiptune / hyperpop. Narrow pulse with a moving duty cycle and fast stops.
+pub fn chip_lead() -> Patch {
+    Patch {
+        osc_a: OscPatch { pos: 1.0, warp: WARP_PWM, warp_amt: 0.49, unison: 3, detune: 0.13, spread: 0.78 },
+        lfo1: LfoPatch { rate: 4.7 },
+        mod1: ModRoute { src: SRC_LFO1, dst: DST_A_WARP, amt: 0.23 },
+        filter1: FilterPatch { ftype: FLT_LP12, cutoff: 11500.0, res: 0.05 },
+        env1: EnvPatch { a: 0.002, d: 0.12, s: 0.9, r: 0.042 },
+        glide: 0.023,
+        fx_eq_on: true, fx_eq_high: 6.0,
+        output_gain: 0.81,
+    }
+}
+
+/// Trance. Slow wide strings with an octave of weight below the played note.
+pub fn trance_pad() -> Patch {
+    Patch {
+        osc_a: OscPatch { oct: -1, pos: 0.66, unison: 7, detune: 0.33, spread: 1.0 },
+        osc_b: OscPatch { pos: 0.68, unison: 5, detune: 0.27, spread: 0.85, level: 0.67 },
+        filter1: FilterPatch { cutoff: 8200.0, res: 0.13, key: 0.33 },
+        env1: EnvPatch { a: 0.61, d: 0.8, s: 0.84, r: 2.65 },
+        fx_chorus_on: true, fx_chorus_mix: 0.32, fx_chorus_rate: 0.27,
+        fx_eq_on: true, fx_eq_high: 9.0, fx_eq_mid: 4.0, fx_eq_mfreq: 2400.0,
+        output_gain: 0.79,
+    }
+}
+
+/// Future bass. Bright stacked saws with room for a separate sub.
+pub fn festival_saw() -> Patch {
+    Patch {
+        osc_a: OscPatch { oct: -1, pos: 0.665, unison: 7, detune: 0.39, spread: 0.96 },
+        osc_b: OscPatch { pos: 0.667, unison: 5, detune: 0.31, spread: 0.88, level: 0.88 },
+        filter1: FilterPatch { ftype: FLT_LP12, cutoff: 14500.0, res: 0.12 },
+        env1: EnvPatch { a: 0.003, d: 0.23, s: 0.9, r: 0.17 },
+        fx_drive_on: true, fx_drive_amt: 0.38, fx_drive_mix: 0.18,
+        fx_eq_on: true, fx_eq_high: 11.0, fx_eq_mid: 5.0, fx_eq_mfreq: 3600.0,
+        output_gain: 0.56,
+    }
+}

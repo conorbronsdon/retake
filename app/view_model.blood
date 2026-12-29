@@ -48,7 +48,7 @@ pub struct Block {
 pub struct SectionView { pub name: str, pub start: f32, pub end: f32 }
 
 /// One pattern declared in song.json, even when no clip currently plays it.
-pub struct PatternInfo { pub name: str, pub lane: str, pub bars: u64 }
+pub struct PatternInfo { pub controllers: Vec<retake.song.Controller> = [], pub name: str, pub lane: str, pub bars: u64 }
 
 /// Everything the window shows about one loaded take.
 pub struct TakeView {

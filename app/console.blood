@@ -259,7 +259,7 @@ pub fn console_view(mut v: ui.View<Msg>, s: State, p: Palette) {
             } else {
                 v.spacer("a",.Fixed { pt: 6.0 },.Hug)
                 v.text("label","Inserts",text_st(mut v,12.0,p.muted))
-                for i in 0..4u64 {
+                for i in 0..retake.mixer.INSERT_PLUGINS {
                     let plugin = retake.mixer.plugin_at(i)
                     insert_handle(mut v,"add${i}",plugin.label(),64.0,p,p.text,Origin { kind: plugin })
                 }

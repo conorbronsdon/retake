@@ -1,0 +1,73 @@
+namespace retake.cli
+
+@derive(std.Json)
+struct ParameterChoice { value: f32, label: str }
+
+@derive(std.Json)
+struct MixerParameter {
+    scope: str, key: str, title: str, kind: str, min: f32, max: f32,
+    default: f32, off: Option<f32>
+    @std.Json(omit_empty)
+    step: Option<f32>
+    @std.Json(omit_empty)
+    fine_step: Option<f32>
+    @std.Json(omit_empty)
+    choices: Vec<ParameterChoice>
+}
+
+@derive(std.Json)
+struct Parameters {
+    pattern_controllers: Vec<retake.song.AutomationTarget>
+    static_mixer: Vec<MixerParameter>
+}
+
+fn parameters() -> str {
+    let rows: Vec<MixerParameter> = []
+    for spec in retake.mixer.controls() {
+        let choices: Vec<ParameterChoice> = []
+        if spec.kind == .NoteTime {
+            for i in 0..retake.mixer.NOTE_COUNT {
+                let value = retake.mixer.note_at(i)
+                choices.push(ParameterChoice { value, label: spec.format(value) })
+            }
+        } else if spec.kind == .Shape || spec.kind == .SatMode || spec.kind == .Source || spec.kind == .Toggle {
+            for i in spec.min.to_u64()..spec.max.to_u64()+1 {
+                let value = i.to_f32()
+                choices.push(ParameterChoice { value, label: spec.format(value) })
+            }
+        }
+        let continuous = choices.is_empty()
+        rows.push(MixerParameter { scope: if spec.scope == .Lane { "lane" } else { "master" }, key: spec.key.clone(), title: spec.title.clone(),
+            kind: "${spec.kind}"[5.."${spec.kind}".len()].clone(), min: spec.min, max: spec.max, default: spec.default, off: spec.off,
+            step: if continuous { .Some(spec.step) } else { .None },
+            fine_step: if continuous { .Some(spec.fine_step) } else { .None }, choices })
+    }
+    std.json.encode(Parameters { pattern_controllers: retake.song.automation_targets(), static_mixer: rows })
+}
+
+test "the agent catalog exposes legal discrete values and continuous steps separately" {
+    let catalog = retake.song.decode_json<Parameters>("parameters",parameters())?
+    let specs = retake.mixer.controls()
+    assert catalog.static_mixer.len() == specs.len()
+    for i in 0..specs.len() {
+        let row = catalog.static_mixer[i]
+        let spec = specs[i]
+        let count = match spec.kind {
+            .NoteTime => retake.mixer.NOTE_COUNT,
+            .Shape | .SatMode | .Source | .Toggle => (spec.max-spec.min).to_u64()+1,
+            _ => 0u64,
+        }
+        assert row.choices.len() == count
+        if count == 0 {
+            assert row.step == .Some(spec.step) && row.fine_step == .Some(spec.fine_step)
+        } else {
+            assert row.step.is_none() && row.fine_step.is_none()
+            assert row.choices[0].value == spec.min && row.choices[count-1].value == spec.max
+            for j in 0..count {
+                let choice = row.choices[j]
+                assert spec.clamp(choice.value) == choice.value && spec.format(choice.value) == choice.label
+                if j > 0 { assert choice.value > row.choices[j-1].value }
+            }
+        }
+    }
+}

@@ -69,7 +69,7 @@ fn history_action(mut s: State, action: HistoryAction) {
                 return
             }
             if s.recording.is_some() || !s.pending.is_empty() || !s.clip_pending.is_empty() ||
-                !s.shuffle_pending.is_empty() || !s.track_pending.is_empty() || !s.rec_patterns.is_empty() ||
+                !s.automation_pending.is_empty() || !s.shuffle_pending.is_empty() || !s.track_pending.is_empty() || !s.rec_patterns.is_empty() ||
                 s.note_drag.is_some() || s.clip_drag.is_some() {
                 s.notice = "Finish your current edit before switching takes."
                 return

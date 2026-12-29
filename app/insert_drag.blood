@@ -40,7 +40,7 @@ fn Origin.valid(o: Origin, s: State) -> bool {
         let names = s.mix.chain(lane_id(s,lane))
         return k < names.len() && retake.mixer.slot_named(names[k]) == retake.mixer.Slot { kind: o.kind,inst: o.inst }
     }
-    o.kind.index() < 4
+    o.kind.index() < retake.mixer.INSERT_PLUGINS
 }
 
 fn insert_notice(mut s: State, text: str) {
@@ -178,7 +178,7 @@ pub fn insert_row(mut v: ui.View<Msg>, s: State, p: Palette, g: ConsoleLayout, l
 fn insert_choices(mut v: ui.View<Msg>, s: State, p: Palette, menu: InsertMenu) {
     match menu {
         .Add { lane,gap } => {
-            for i in 0..4u64 {
+            for i in 0..retake.mixer.INSERT_PLUGINS {
                 let kind = retake.mixer.plugin_at(i)
                 let c = kind.power(lane == MASTER)
                 let id = lane_id(s,lane)
@@ -245,7 +245,7 @@ pub fn insert_overlay(mut v: ui.View<Msg>, s: State, p: Palette, g: ConsoleLayou
         })
     }
     let (x,y,rows) = match menu {
-        .Add { lane,gap } => (g.x(lane),g.line(gap+1),4u64),
+        .Add { lane,gap } => (g.x(lane),g.line(gap+1),retake.mixer.INSERT_PLUGINS),
         .Actions { origin } => {
             let (lane,at) = origin.source ?? (0u64,0u64)
             let up = if at > 0 { 1u64 } else { 0u64 }

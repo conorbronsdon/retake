@@ -185,3 +185,28 @@ test "released brass stops reporting active playback after decay and resumes on 
         assert resumed_peak > 0.01
     }
 }
+
+test "two piano clips with a moving controller match live playback at each block" {
+    let a = strike(0,4608,60.0,0.7)
+    let b = strike(6144,10752,63.0,0.8)
+    let curve = retake.engine.ControlLane { name: "volume",cc: .Some(7),times: [0.0,0.064,0.128],values: [0.1,0.85,0.2] }
+    a.trigger.controls.push(curve.clone())
+    b.trigger.controls.push(retake.engine.ControlLane { name: "expression",cc: .Some(11),times: [0.0,0.064,0.128],values: [0.1,0.85,0.2] })
+    let lane = retake.engine.Lane { audio: Vec.filled<f32>(24576,0.0),notes: [] }
+    let .Some(render) = Player.open(25) else { assert false; return }
+    mix_player(mut render,25,[a,b],"keys",mut lane)
+    let .Some(live) = Player.open(25) else { assert false; return }
+    let buf = Vec.filled<f32>(128,0.0)
+    for block in 0..189u64 {
+        let frame = block*64
+        let amount = curve.at((frame%6144).to_f64()/48000.0)
+        if frame == 6144 { live.event(176,7,1.0) }
+        live.event(176,if frame < 6144 { 7 } else { 11 },amount)
+        if frame == 0 { live.event(144,60,0.7) }
+        if frame == 4608 { live.event(128,60,0.0) }
+        if frame == 6144 { live.event(144,63,0.8) }
+        if frame == 10752 { live.event(128,63,0.0) }
+        let _ = live.render(mut buf.items.slice_mut(0,128))
+        for i in 0..128u64 { assert buf[i] == lane.audio[frame*2+i] }
+    }
+}
