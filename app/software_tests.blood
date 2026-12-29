@@ -1,0 +1,48 @@
+namespace retake.app
+
+test "software update checks from Settings, confirms the revision and waits for a safe restart" {
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    let s = new_state("song")
+    s.launcher = true
+    update(mut s, .Settings)
+    step(mut w, mut sh, s)
+    s.out = []
+    let key = ui.key("root").child("body").child("settings_at").child("settings").child("software").child("action")
+    let .Some(r) = w.rect_of(key) else { assert false; return }
+    w.input_with(mut s, ui.Input.Down { x:r.x+20.0, y:r.y+10.0 }, draw, on)
+    w.input_with(mut s, ui.Input.Up { x:r.x+20.0, y:r.y+10.0 }, draw, on)
+    assert s.software is .Checking
+    update(mut s, .UpdateRetake)
+    assert s.out.len() == 1 && s.out[0] is .UpdateRetake { request } && request == "check"
+    let hash = "1234567890123456789012345678901234567890"
+    apply_event(mut s, .Software { result:update_result("check",true,"${hash}\n","") })
+    assert s.software is .Available { .. }
+    s.out = []
+    s.playing = true
+    update(mut s, .UpdateRetake)
+    assert s.out.is_empty()
+    s.playing = false
+    update(mut s, .UpdateRetake)
+    update(mut s, .UpdateRetake)
+    assert s.software is .Installing
+    assert s.out.len() == 1 && s.out[0] is .UpdateRetake { request } && request == hash
+    s.out = []
+    apply_event(mut s, .Software { result:update_result(hash,true,"","") })
+    assert s.software is .Installed && s.out.is_empty()
+    s.track_pending = [1u64]
+    update(mut s, .UpdateRetake)
+    assert s.out.is_empty()
+    s.track_pending = []
+    update(mut s, .UpdateRetake)
+    assert s.out.len() == 1 && s.out[0] is .RestartRetake
+}
+
+test "software update handles current, failed and malformed responses" {
+    assert update_result("check",true,"","") is .Current
+    assert update_result("check",true,"not a revision","") is .Failed { .. }
+    assert update_result("check",false,"","network") is .Failed { retry, .. } && retry == "check"
+    assert update_result("abc",false,"","build failed") is .Failed { retry, .. } && retry == "abc"
+    assert update_result("abc",false,"","revision changed") is .Failed { retry, .. } && retry == "check"
+}

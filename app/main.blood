@@ -13,6 +13,7 @@
 namespace retake.app
 
 pub struct Options {
+    pub launcher: bool = false
     pub dir: str
     pub probe: u64 = 0
     pub width: f32 = 1440.0
@@ -71,6 +72,8 @@ pub fn parse_options(args: Vec<str>) -> Option<Options> {
                 o.width = (std.num.parse_u64(parts[0]) ?? 1440).to_f64().to_f32()
                 o.height = (std.num.parse_u64(parts[1]) ?? 900).to_f64().to_f32()
             }
+        } else if a == "--launcher" {
+            o.launcher = true
         } else if a == "--dark" {
             o.dark = .Some(true)
         } else if a == "--light" {
@@ -212,9 +215,10 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
     midi_live: std.sync.Channel<LiveMidi>, reconfig: std.sync.Channel<AudioReconfig>,
     cc_filters: std.sync.Channel<CcFilter>,
     prep_cmds: std.sync.Channel<PrepCmd>, prep_status: std.sync.Channel<PrepStatus>,
-    initial_settings: AudioMidiSettings, mut sh: ui.Window,
+    updates: std.sync.Channel<Option<str>>, initial_settings: AudioMidiSettings, mut sh: ui.Window,
 ) -> u8 needs { ui.WindowHost, Background, Gestures, Menus, MidiInput, retake.audio.Device, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } {
     let s = new_state(o.dir)
+    s.launcher = o.launcher
     s.settings = settings_copy(initial_settings)
     s.devices = snapshot_devices(out)
     let cc_filter_cache = CcFilterCache {}
@@ -485,6 +489,8 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
                     select_midi_source(device)
                     s.devices = snapshot_devices(out)
                 },
+                .UpdateRetake { request } => { let _ = updates.try_send(.Some(request.clone())) },
+                .RestartRetake => { close_editors(mut editors); return retake.song.RESTART_WINDOW },
                 .RefreshDevices => {
                     s.devices = snapshot_devices(out)
                 },
@@ -704,19 +710,24 @@ priv fn start(o: Options, reopen: str) -> u8 needs { ui.WindowHost, Background, 
     let prep_to_audio = std.sync.Channel<PrepUpdate>.new(0)
     let prep_retired = std.sync.Channel<RetiredBuf>.new(0)
     let prep_status = std.sync.Channel<PrepStatus>.new(0)
+    let updates = std.sync.Channel<Option<str>>.new(0)
     let code: u8 = 0
     scope {
+        let updater = fork { update_worker(updates, events) }
         let audio = fork { produce(out, controls, link, sets, retired, midi_live, reconfig, cc_filters, prep_to_audio, prep_retired, prep_urgent) }
         let files = fork { io_task(o.dir, cmds, events, sets, retired, o.dark is .None, reopen) }
         let prep = fork { prep_task(prep_cmds, prep_urgent, prep_to_audio, prep_retired, prep_status) }
-        code = run(o, out, controls, link, cmds, events, midi_live, reconfig, cc_filters, prep_cmds, prep_status, saved, mut sh)
+        code = run(o, out, controls, link, cmds, events, midi_live, reconfig, cc_filters, prep_cmds, prep_status, updates, saved, mut sh)
+        let _ = updates.try_send(.None)
         let _ = cmds.try_send(.Quit)
         let _ = prep_cmds.try_send(.Stop)
         std.tasks.Task.join_ok(move files)
         link.stop.store(true, std.sync.Ordering.Release)
         std.tasks.Task.join_ok(move audio)
         std.tasks.Task.join_ok(move prep)
+        std.tasks.Task.join_ok(move updater)
     }
+    std.sync.Channel.close_drain(move updates) { move item => let _ = item }
     MidiInput.close()
     std.sync.Channel.close_drain(move cmds) { move item => let _ = item }
     std.sync.Channel.close_drain(move events) { move item => let _ = item }

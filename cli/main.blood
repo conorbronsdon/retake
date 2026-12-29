@@ -49,6 +49,11 @@ priv fn mark_number(text: str) -> u64 fails { Stop } {
 
 priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
     if !args.is_empty() && args[0] == "update" {
+        // The window checks first, then confirms the exact revision the user saw.
+        if args.len() == 3 && args[1] == "--window" {
+            update_command(tool_root()?, args[2] == "check", true, args[2])?
+            return 0
+        }
         if args.len() > 2 || (args.len() == 2 && args[1] != "--check") {
             fail stop("use retake update [--check]")
         }

@@ -61,6 +61,8 @@ On Linux and Windows, use `Ctrl` where this page says `Cmd`. To zoom, hold `Ctrl
 
 ## Update Retake
 
+Open **Settings** and choose **Check for updates**. When an update is available, stop playback, finish any edits and choose **Install update**. Choose **Restart Retake** when you're ready to reopen the same song. If you started the window directly with `retake-app`, close and reopen it yourself.
+
 Ask your agent to **update Retake**, or close the window and run these commands from the Retake folder. The first checks for updates. The second downloads the changes and rebuilds both programs.
 
 ```sh

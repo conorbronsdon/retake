@@ -1,0 +1,108 @@
+namespace retake.app
+
+pub enum Software {
+    Idle
+    Checking
+    Current
+    Available { revision: str }
+    Installing
+    Installed
+    Failed { message: str, retry: str }
+}
+
+priv fn update_blocked(s: State) -> bool {
+    let needs_stop = match s.software {
+        .Available { .. } => true,
+        .Installed => s.launcher,
+        .Failed { retry, .. } => retry != "check",
+        _ => false,
+    }
+    if !needs_stop { return false }
+    s.playing || s.recording.is_some() || !s.pending.is_empty() || !s.clip_pending.is_empty() ||
+        !s.track_pending.is_empty() || !s.shuffle_pending.is_empty() || s.field.is_some()
+}
+
+fn request_update(mut s: State) {
+    if !s.settings_open || update_blocked(s) { return }
+    let request = match s.software {
+        .Checking | .Installing => return,
+        .Installed => {
+            if s.launcher { s.out.push(.RestartRetake) }
+            return
+        },
+        .Available { revision } => revision.clone(),
+        .Failed { retry, .. } => retry.clone(),
+        _ => "check",
+    }
+    s.software = if request == "check" { Software.Checking } else { Software.Installing }
+    s.out.push(.UpdateRetake { request })
+}
+
+fn software_row(mut v: ui.View<Msg>, s: State, p: Palette) {
+    let (label, button) = match s.software {
+        .Idle => ("Retake", "Check for updates"),
+        .Checking => ("Checking for updates…", ""),
+        .Current => ("Retake is up to date", "Check again"),
+        .Available { revision } => ("Update available · ${revision[0..8]}", "Install update"),
+        .Installing => ("Installing Retake…", ""),
+        .Installed => if s.launcher { ("Update installed", "Restart Retake") } else { ("Update installed. Reopen Retake.", "") },
+        .Failed { message, retry } => (message.clone(), if retry == "check" { "Check again" } else { "Retry install" }),
+    }
+    let blocked = update_blocked(s)
+    v.row("software", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0 }) { mut v =>
+        let text = if blocked { "Stop playback and finish edits to continue." } else { label.clone() }
+        v.text_box("status", text, .Fill, .Hug, text_st(mut v, 13.0, p.text))
+        if !blocked && !button.is_empty() {
+            text_button(mut v, "action", button.clone(), 144.0, p.accent, p, Msg.UpdateRetake)
+        }
+    }
+}
+
+fn update_result(request: str, ok: bool, output: str, errors: str) -> Software {
+    if !ok {
+        if errors.contains("revision changed") { return .Failed { message:"New version available", retry:"check" } }
+        if errors.contains("build failed") { return .Failed { message:"Build failed. See terminal.", retry:request.clone() } }
+        let message = if errors.contains("fast-forward") { "Local edits conflict with update" }
+            else if errors.contains("local commits") { "Resolve local commits first" }
+            else if errors.contains("Git checkout") { "Install from Git to update" }
+            else if errors.contains("upstream") { "No Git upstream configured" }
+            else { "Update failed. Check connection." }
+        return .Failed { message, retry:"check" }
+    }
+    if request != "check" { return .Installed }
+    let revision = output.trim()
+    if revision.is_empty() { return .Current }
+    if revision.len() == 40 || revision.len() == 64 {
+        for c in std.bytes.of_str(revision) {
+            if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+                return .Failed { message:"Invalid update response", retry:"check" }
+            }
+        }
+        return .Available { revision:revision.clone() }
+    }
+    .Failed { message:"Invalid update response", retry:"check" }
+}
+
+/// Git and both release builds run independently of playback, drawing and song saves.
+fn update_worker(jobs: std.sync.Channel<Option<str>>, events: std.sync.Channel<IoEvent>)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    while true {
+        let job = try { jobs.recv()? } catch { _ => return }
+        let .Some(request) = job else { return }
+        let program = retake_program()
+        if !retake.song.file_exists(program) {
+            let _ = events.try_send(.Software { result:.Failed { message:"Retake CLI missing", retry:"check" } })
+            continue
+        }
+        let cmd = std.sys.command(program)
+        cmd.args = ["update", "--window", request.clone()]
+        cmd.timeout_ns = 1200000000000
+        let result = try {
+            let done = std.sys.Process.run_status(cmd)?
+            let ok = done.status == (std.sys.Exit.Code { code: 0 })
+            if !ok { std.sys.Stdio.eprintln(done.stderr) }
+            update_result(request, ok, done.stdout, done.stderr)
+        } catch { _ => Software.Failed { message:"Could not run the updater", retry:request.clone() } }
+        let _ = events.try_send(.Software { result:move result })
+    }
+}

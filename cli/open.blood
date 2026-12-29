@@ -44,11 +44,14 @@ fn open_command(song: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.En
     note("retake: opening take ${current} of ${line(song)}")
     remember(song)
     let cmd = std.sys.command(app)
-    cmd.args.push(song.clone())
+    cmd.args = [song.clone(), "--launcher"]
     cmd.stdout = std.sys.Stream.Inherit
     cmd.stderr = std.sys.Stream.Inherit
-    let done = try { std.sys.Process.run_status(cmd)? } catch { e => { fail stop("cannot start the window (${e.kind})") } }
-    if done.status is .Code { code } { code } else { 1 }
+    loop {
+        let done = try { std.sys.Process.run_status(cmd)? } catch { e => { fail stop("cannot start the window (${e.kind})") } }
+        let .Code { code } = done.status else { return 1 }
+        if code != retake.song.RESTART_WINDOW { return code }
+    }
 }
 
 /// Two simultaneous opens must not both create the first take, build in the

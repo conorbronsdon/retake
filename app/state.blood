@@ -3,6 +3,8 @@
 namespace retake.app
 
 pub enum Action {
+    UpdateRetake { request: str }
+    RestartRetake
     Io { cmd: IoCmd }
     AudioClip { lane: Option<u64>, note: Option<u64> }
     ChooseExportFolder { take: u64 }
@@ -100,6 +102,7 @@ pub enum Msg {
     MidiClearAll
     MidiMapMenu
     Settings
+    UpdateRetake
     RefreshDevices
     SetAudioDevice { name: str }
     SetBufferSize { frames: u32 }
@@ -285,6 +288,8 @@ pub struct State {
     pub rec_patterns: Vec<PatternInfo> = []
     pub midi_count: u64 = 0
     pub midi_name: str = ""
+    pub software: Software = .Idle
+    pub launcher: bool = false
     pub settings_open: bool = false
     pub settings: AudioMidiSettings = AudioMidiSettings {}
     pub devices: DeviceSnapshot = DeviceSnapshot {}
@@ -1253,6 +1258,7 @@ pub fn update(mut s: State, move msg: Msg) {
             s.sound_menu = false
             s.track_menu = false
         },
+        .UpdateRetake => request_update(mut s),
         .Settings => {
             s.settings_open = !s.settings_open
             s.take_menu = false
@@ -2052,6 +2058,7 @@ pub fn apply_event(mut s: State, move ev: IoEvent) {
         .Theme { dark } => s.dark = dark,
         .Source { lines } => s.source = move lines,
         .TakeList { items } => s.takes = move items,
+        .Software { result } => s.software = move result,
         .Notice { text } => s.notice = move text,
         .Pong => {},
         .Reopened => {

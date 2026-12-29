@@ -32,7 +32,7 @@ priv fn rebuild(root: str) needs { std.sys.Process } fails { Stop } {
     }
 }
 
-fn update_command(root: str, check_only: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stop } {
+fn update_command(root: str, check_only: bool, window: bool = false, expected: str = "") needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stop } {
     // Never let Git discover a parent repository around a downloaded source archive.
     if !retake.song.file_exists(std.path.join(root, ".git")) {
         fail stop("this copy has no Git checkout. Install Retake in a separate folder using the installer in README.md.")
@@ -42,17 +42,21 @@ fn update_command(root: str, check_only: bool) needs { std.sys.Fs, std.sys.Proce
     defer std.sys.Fs.close_quiet(move lock)
     try { std.sys.Fs.lock(lock, .Exclusive)? } catch { _ => { fail stop("cannot lock this installation for update") } }
 
-    say("Checking for updates in ${root}")
+    if !window { say("Checking for updates in ${root}") }
     let head = update_git(root, ["rev-parse", "--verify", "HEAD"], "Cannot read the installed revision.")?
     let _ = update_git(root, ["fetch", "--quiet"], "Could not fetch updates. Check your connection and Git remote.")?
     let target = update_git(root, ["rev-parse", "--verify", "@{upstream}"], "Check out a branch with a Git upstream first.")?
     let version = target[0..8].clone()
+    if window && !check_only && expected != target {
+        fail stop("The available revision changed. Check for updates again.")
+    }
     if head == target {
-        say("Source is up to date (${version}).")
+        if !window { say("Source is up to date (${version}).") }
     } else {
         let _ = update_git(root, ["merge-base", "--is-ancestor", head.clone(), target.clone()],
             "This branch has local commits. Reconcile them with its upstream before updating.")?
-        say("Update available: ${head[0..8]} -> ${version}")
+        if window { say(target) }
+        else { say("Update available: ${head[0..8]} -> ${version}") }
     }
     if check_only { return }
     if head != target {

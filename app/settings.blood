@@ -193,14 +193,15 @@ pub fn settings_panel(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
         v.col("settings", ui.Box { w: .Fixed { pt: panel_w }, h: .Hug, gap: 12.0, style: look }) { mut v =>
             // Header
             v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center, gap: 8.0 }) { mut v =>
-                v.text("title", "Audio & MIDI", v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(p.text) }))
+                v.text("title", "Settings", v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(p.text) }))
                 v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
                 text_button(mut v, "refresh", "Refresh", 60.0, p.muted, p, Msg.RefreshDevices)
                 text_button(mut v, "done", "Done", 48.0, p.text, p, Msg.Settings)
             }
             hline(mut v, "sep0", p)
+            software_row(mut v, s, p)
 
-            v.scroll("body", ui.Box { w: .Fill, h: .Fixed { pt: std.f32.min(max_h - 76.0, 440.0) }, gap: 14.0 }) { mut v =>
+            v.scroll("body", ui.Box { w: .Fill, h: .Fixed { pt: std.f32.min(max_h - 116.0, 440.0) }, gap: 14.0 }) { mut v =>
                 // ---- Audio Output ----
                 v.col("audio", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
                     v.text("h", "Audio Output", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(p.muted) }))

@@ -50,6 +50,7 @@ pub struct SourceLine { pub at: str, pub text: str }
 pub struct RuleView { pub sentence: str, pub on: bool }
 
 pub enum IoEvent {
+    Software { result: Software }
     Pong
     Reopened
     Mix { mix: retake.mixer.MixerState }
@@ -831,8 +832,8 @@ priv enum HandJob {
 priv struct HandResult { upto: u64, error: str }
 
 /// The `retake` program that stands next to this one.
-priv fn retake_program() -> str needs { std.sys.Fs, std.sys.Process } {
-    let me = try { std.sys.Process.self_path()? } catch { _ => "" }
+fn retake_program() -> str needs { std.sys.Fs, std.sys.Process } {
+    let me = try { std.sys.Process.self_path()? } catch { _ => return "" }
     std.path.join(retake.song.parent_folder(me, std.path.host_flavor()), retake.song.program_name("retake"))
 }
 

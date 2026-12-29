@@ -24,6 +24,9 @@ pub fn parent_folder(path: str, flavor: std.path.PathFlavor) -> str {
     if std.path.parent_view_in(flavor, path) is .Some(dir) { dir.to_owned() } else { "" }
 }
 
+/// Ask the launcher to reopen this song after the window releases its lock.
+pub const RESTART_WINDOW: u8 = 75
+
 /// The file name of a program: Windows needs `.exe`.
 pub fn program_name(name: str) -> str { if std.os.target() is .Windows { "${name}.exe" } else { name.clone() } }
 
