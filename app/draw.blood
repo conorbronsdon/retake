@@ -9,6 +9,7 @@ pub fn first_mark_slot(s: State) -> u64 { 1 + lane_count(s) }
 // ---- ids for keyboard focus ----
 
 priv fn upper_id() -> ui.Id { ui.key("root").child("body").child("row").child("main").child("upper") }
+fn pin_id(id: u64) -> ui.Id { upper_id().child("cols").child("time").child("content").child("rail").index(id).child("hit") }
 priv fn lower_id() -> ui.Id { ui.key("root").child("body").child("row").child("main").child("lower") }
 
 pub fn lane_button_id(lane: u64) -> ui.Id {
@@ -83,7 +84,7 @@ pub fn vline(mut v: ui.View<Msg>, key: str, p: Palette) {
 
 fn text_button_style(mut v: ui.View<Msg>, key: str, ink: ui.Color, p: Palette) -> ui.StyleId {
     v.style(ui.Style {
-        font: ui.Font.sized(13.0, 0u8)
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
         color: .Some(ink)
         bg: .Some(ui.Color.clear())
         hover_bg: .Some(p.fill)
@@ -118,21 +119,21 @@ pub fn menu_item(mut v: ui.View<Msg>, key: str, label: str, w: f32, p: Palette, 
 /// One choice of a group. The present choice stands on a raised key, so color alone does not say it.
 pub fn segment(mut v: ui.View<Msg>, key: str, label: str, w: f32, on: bool, p: Palette, move m: Msg) {
     let st = v.style(ui.Style {
-        font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
         color: .Some(if on { p.text } else { p.muted })
         bg: .Some(if on { p.track } else { ui.Color.clear() })
         hover_bg: .Some(if on { p.track } else { p.line })
         text_align: .Some(ui.TextAlign.Center)
-        radius: 6.0
-        pad: ui.Insets.zero()
+        radius: 7.0
+        pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 6.0 }
         focus_for: v.scope_id().child(key)
     })
-    v.button_box(key, label, .Fixed { pt: w }, .Fixed { pt: 24.0 }, st, m)
+    v.button_box(key, label, .Fixed { pt: w }, .Fixed { pt: 30.0 }, st, m)
 }
 
 /// The groove that holds the choices of a group.
 pub fn groove(mut v: ui.View<Msg>, p: Palette) -> ui.StyleId {
-    v.style(ui.Style { bg: .Some(p.fill), radius: 8.0, pad: ui.Insets.all(2.0) })
+    v.style(ui.Style { bg: .Some(p.fill), radius: 10.0, pad: ui.Insets.all(3.0) })
 }
 
 /// The face of a track key at rest. It stays visible on the open track too.
@@ -204,6 +205,7 @@ pub fn opener(mut v: ui.View<Msg>, key: str, name: str, extra: str, note: str, w
             v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
                 match e.kind {
                     .Down { button: _, clicks: _ } => .Send(Msg.ClickLane { lane, shift: e.mods.shift }),
+                    .Wheel { dx: _, dy, precise } => .Send(Msg.ScrollLanes { dy, precise }),
                     .Key { key: k, repeat: _ } => match k {
                         .Up => .Send(Msg.FocusLane { lane: if lane == 0 { 0u64 } else { lane - 1 } }),
                         .Down => .Send(Msg.FocusLane { lane: std.num.min(lane + 1, rows - 1) }),
@@ -242,9 +244,10 @@ fn arm_letter(mut v: ui.View<Msg>, on: bool, p: Palette, move m: Msg) {
 /// A track header: color bar, number, name with meter, Arm, Mute and Solo.
 priv fn mixer_row(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, lane: u64) {
     let open = s.open[lane]
+    let ink = lane_palette(s, p, lane)
     let look = v.style(ui.Style { bg: .Some(if open { p.fill } else { p.panel }), pad: ui.Insets { left: 0.0, top: 0.0, right: 6.0, bottom: 0.0 } })
     v.row_ix(lane, ui.Box { h: .Fixed { pt: lay.row_h - 1.0 }, gap: 2.0, align: .Center, style: look }) { mut v =>
-        v.rect("bar", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fill, style: fill_st(mut v, lane_hue(p, lane)) })
+        v.rect("bar", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fill, style: fill_st(mut v, lane_hue(ink, lane)) })
         v.text_box("number", "${lane + 1}", .Fixed { pt: 16.0 }, .Hug, v.style(ui.Style { font: ui.Font { tabular_digits: true, ..ui.Font.sized(10.0, 0u8) }, color: .Some(p.muted), text_align: .Some(ui.TextAlign.Center) }))
         let (held, suggested, note) = hidden(s, lane, false)
         let name = lane_name(s, lane)
@@ -254,7 +257,7 @@ priv fn mixer_row(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, lane: 
             // 4 pt above the name balance the meter below it, so the name is level with the keys.
             let level = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } })
             v.col("body", ui.Box { w: .Fixed { pt: NAME_W }, gap: 2.0, style: level }) { mut v =>
-                opener(mut v, "n", name, "", note, NAME_W, held, suggested, p, Msg.OpenLane { lane }, .Some(lane), lane_count(s))
+                opener(mut v, "n", name, "", note, NAME_W, held, suggested, ink, Msg.OpenLane { lane }, .Some(lane), lane_count(s))
                 // No track: a silent lane shows no meter.
                 v.row("meter", ui.Box { w: .Fixed { pt: NAME_W }, h: .Fixed { pt: 2.0 }, style: fill_st(mut v, lane_hue(p, lane)) }) { mut v =>
                     let _ = v.live_box((1 + lane).to_u32())
@@ -298,13 +301,23 @@ priv fn mixer_row(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, lane: 
 }
 
 priv fn mixer(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, gaps: Vec<f32>) {
+    let scroll = lay.first_lane > 0 || lay.after_lane < lane_count(s)
     v.col("mixer", ui.Box { w: .Fixed { pt: 200.0 }, h: .Fill }) { mut v =>
         // The names of the rows above the tracks.
         let side = v.style(ui.Style { pad: ui.Insets { left: 24.0, top: 0.0, right: 6.0, bottom: 0.0 } })
-        let st = text_st(mut v, 11.0, p.muted)
+        let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(p.muted) })
         for (name, h) in [("Sections", 24.0f32), ("Bars", 24.0), ("Marks", 28.0)] {
             v.row(name, ui.Box { h: .Fixed { pt: h }, align: .Center, style: side }) { mut v =>
                 v.text("n", name, st)
+                if name == "Marks" && s.cur is .Some(_) {
+                    v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+                    let bt = v.style(ui.Style {
+                        font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(p.text), bg: .Some(p.fill)
+                        hover_bg: .Some(p.track), radius: 6.0, pad: ui.Insets.zero()
+                        text_align: .Some(ui.TextAlign.Center), focus_for: v.scope_id().child("energy")
+                    })
+                    v.button_box("energy", "Draw energy", .Fixed { pt: 104.0 }, .Fixed { pt: 21.0 }, bt, Msg.Energy { action: .Open })
+                }
                 if name == "Sections" && s.cur is .Some(_) {
                     v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
                     let zoomed = shown_span(s).dur < song_seconds(s)
@@ -320,30 +333,63 @@ priv fn mixer(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, gaps: Vec<
                 }
             }
         }
-        v.row("Mix", ui.Box { h: .Fixed { pt: 72.0 }, align: .Center, style: side }) { mut v =>
+        v.row("Mix", ui.Box { h: .Fixed { pt: if scroll { 42.0 } else { WAVE_H } }, align: .Center, style: side }) { mut v =>
             v.text("n", "Mix", st)
             v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-            if s.cur is .Some(_) && lane_count(s) < retake.mixer.MAX_LANES {
-                let add_st = v.style(ui.Style {
-                    font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
-                    color: .Some(if s.track_menu { p.text } else { p.muted })
-                    bg: .Some(if s.track_menu { p.track } else { ui.Color.clear() })
-                    border: .Some(if s.track_menu { p.text } else { ui.Color.scale_alpha(p.muted, 0.35) })
-                    border_w: 1.0
-                    hover_bg: .Some(p.track)
-                    text_align: .Some(ui.TextAlign.Center)
-                    radius: 7.0
-                    pad: ui.Insets.zero()
-                    focus_for: v.scope_id().child("add")
-                })
-                v.button_box("add", "+ Track", .Fixed { pt: 80.0 }, .Fixed { pt: 24.0 }, add_st, Msg.TrackMenu)
+            if s.cur is .Some(_) {
+                for (key, label, removing) in [("add", "+ Track", false), ("remove", "Delete…", true)] {
+                    if removing && lane_count(s) <= 1 { continue }
+                    if !removing && lane_count(s) >= retake.mixer.MAX_LANES { continue }
+                    if removing { v.spacer("between", .Fixed { pt: 6.0 }, .Hug) }
+                    let active = s.track_menu && s.track_deleting == removing
+                    let st = v.style(ui.Style {
+                        font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+                        color: .Some(if active { p.text } else { p.muted })
+                        bg: .Some(if active { p.track } else { p.fill })
+                        hover_bg: .Some(p.track)
+                        text_align: .Some(ui.TextAlign.Center)
+                        radius: 7.0
+                        pad: ui.Insets.zero()
+                        focus_for: v.scope_id().child(key)
+                    })
+                    v.button_box(key, label, .Fixed { pt: 66.0 }, .Fixed { pt: 26.0 }, st, if removing { Msg.DeleteMenu } else { Msg.TrackMenu })
+                }
             }
         }
-        for lane in 0..lane_count(s) {
+        if scroll {
+            v.row("tracks", ui.Box { h: .Fixed { pt: 30.0 }, gap: 4.0, align: .Center, style: side }) { mut v =>
+                let range = if lay.first_lane + 1 == lay.after_lane { "Track ${lay.after_lane}" } else { "${lay.first_lane + 1}–${lay.after_lane}" }
+                v.text("range", "${range} of ${lane_count(s)}", st)
+                v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+                for (id, sign, dy, enabled) in [("up", "↑", -1.0f32, lay.first_lane > 0), ("down", "↓", 1.0, lay.after_lane < lane_count(s))] {
+                    let arrow = v.style(ui.Style {
+                        font: ui.Font.sized(14.0, ui.FACE_MEDIUM)
+                        color: .Some(if enabled { p.text } else { p.block })
+                        bg: .Some(p.fill), hover_bg: .Some(if enabled { p.track } else { p.fill }), radius: 6.0
+                        text_align: .Some(ui.TextAlign.Center), pad: ui.Insets.zero(), focus_for: v.scope_id().child(id)
+                    })
+                    if enabled {
+                        v.button_box(id, sign, .Fixed { pt: 38.0 }, .Fixed { pt: 24.0 }, arrow, Msg.ScrollLanes { dy, precise: false })
+                        v.describe(0u8, if dy < 0.0 { "Scroll tracks up" } else { "Scroll tracks down" })
+                    } else {
+                        v.text_box(id, sign, .Fixed { pt: 38.0 }, .Fixed { pt: 24.0 }, arrow)
+                    }
+                }
+            }
+        }
+        for lane in lay.first_lane..lay.after_lane {
             mixer_row(mut v, s, p, lay, lane)
             hline_ix(mut v, 200 + lane, p)
             v.col_ix(100 + lane, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: gaps[lane] } }) { mut v => }
         }
+    }
+    if scroll {
+        v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
+            match e.kind {
+                .Wheel { dx: _, dy, precise } => .Send(Msg.ScrollLanes { dy, precise }),
+                _ => .Pass,
+            }
+        })
     }
 }
 
@@ -469,6 +515,7 @@ priv fn curve_list_blocks(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout
     let (vis_lo, vis_hi) = visible(blocks, span)
     let pad = v.style(ui.Style { bg: .Some(p.panel), pad: ui.Insets { left: 20.0, top: 0.0, right: 4.0, bottom: 0.0 } })
     let plot_w = std.f32.min(std.f32.max(wide - 201.0, 1.0), lay.time_w)
+    let look = pointed(mut v, s)
     for r in 0..rows {
         let k = first + r
         v.row_ix(r, ui.Box { h: .Fixed { pt: 44.0 }, gap: 0.0 }) { mut v =>
@@ -496,7 +543,7 @@ priv fn curve_list_blocks(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout
                 quad(mut tris, 0.0, 43.0, 44.0, lay.time_w, 43.0, 44.0, p.line)
                 if k < params {
                     for x in curve_row_range(blocks, vis_lo, vis_hi, t.info[lane].params[k], span, lay.time_w, lane_hue(p, lane), .None, s.join) { tris.push(x) }
-                    for range in curve_marks(s, lane, k) { for x in curve_row_range(blocks, vis_lo, vis_hi, t.info[lane].params[k], span, lay.time_w, p.accent, .Some(range), s.join) { tris.push(x) } }
+                    for range in curve_marks(s, lane, k, look) { for x in curve_row_range(blocks, vis_lo, vis_hi, t.info[lane].params[k], span, lay.time_w, p.accent, .Some(range), s.join) { tris.push(x) } }
                     if shown_select(s) is .Some((sel, marked)) && sel.lane == .Some(lane) {
                         chosen_box(mut tris, sel, marked, t.info[lane].params[k], k, span, lay.time_w, p)
                         // The chosen part of the curve itself, on top of the box.
@@ -516,11 +563,7 @@ priv fn curve_list_blocks(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout
                         .Leave => .Send(Msg.CurveLeave),
                         .Down { button: _, clicks: _ } => .Send(Msg.CurveDown { lane, param: k, x: e.x, y: e.y }),
                         .Up { button: _ } | .Cancel => .Send(Msg.CurveUp { x: e.x }),
-                        .Wheel { dx, dy, precise: _ } => if e.mods.ctrl || e.mods.opt || e.mods.cmd {
-                            .Send(Msg.Zoom { factor: std.f32.exp(dy * 0.01), frac: e.x / lay.time_w })
-                        } else {
-                            .Send(Msg.Pan { frac: dx / lay.time_w })
-                        },
+                        .Wheel { dx, dy, precise } => timeline_wheel(s, lay, e, dx, dy, precise),
                         _ => .Pass,
                     }
                 })
@@ -580,7 +623,7 @@ pub fn upper(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
             vline(mut v, "split", p)
             timeline_with_shown(mut v, s, p, lay, gaps, shown)
         }
-        for lane in 0..lane_count(s) {
+        for lane in lay.first_lane..lay.after_lane {
             if !s.open[lane] { continue }
             let top = lane_top(lay, gaps, lane) + lay.row_h
             let at = v.style(ui.Style { pad: ui.Insets { left: 0.0, top, right: 0.0, bottom: 0.0 } })
@@ -589,9 +632,9 @@ pub fn upper(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
                 let wide = strip_width(lay, s.drawer)
                 v.col("strip", ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: rows.to_f32() * 44.0 } }) { mut v =>
                     if lane < shown.len() {
-                        curve_list(mut v, s, p, lay, lane, rows, wide, shown[lane])
+                        curve_list(mut v, s, lane_palette(s, p, lane), lay, lane, rows, wide, shown[lane])
                     } else {
-                        curve_list(mut v, s, p, lay, lane, rows, wide, .None)
+                        curve_list(mut v, s, lane_palette(s, p, lane), lay, lane, rows, wide, .None)
                     }
                 }
             }
@@ -617,9 +660,10 @@ pub fn upper(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
         }
         if s.field is .Some(f) {
             field_card(mut v, s, p, lay, f)
-        } else if s.drag is .None && s.note_drag is .None && s.clip_drag is .None && s.curve_drag is .None && s.select is .Some(sel) {
+        } else if s.moment_drag.is_none() && s.drag is .None && s.note_drag is .None && s.clip_drag is .None && s.curve_drag is .None && s.select is .Some(sel) {
             if mark_button_at(s, lay, sel) is .Some((x, y)) {
                 mark_button(mut v, p, x, y)
+                love_button(mut v, s, p, lay, x, y)
                 if picked_locked(s) { unlock_button(mut v, p, if x - UNLOCK_W - 4.0 >= lay.time_x { x - UNLOCK_W - 4.0 } else { x + MARK_BTN_W + 4.0 }, y) }
             }
         }
@@ -642,6 +686,7 @@ pub fn curve_top(s: State, lane: u64, k: u64) -> Option<f32> {
     let first = s.page % ((t.info[lane].params.len() + rows - 1) / rows) * rows
     if k < first || k >= first + rows { return .None }
     let lay = layout_of(s)
+    if !lay.shows(lane) { return .None }
     .Some(lane_top(lay, strip_heights(s), lane) + lay.row_h + (k - first).to_f32() * 44.0)
 }
 
@@ -659,6 +704,7 @@ pub fn mark_button_at(s: State, lay: Layout, sel: Select) -> Option<(f32, f32)> 
     let x = lay.time_x + std.f32.clamp(x1 - MARK_BTN_W, 0.0, std.f32.max(wide - MARK_BTN_W, 0.0))
     // All lanes: inside the top of the waveform. It has no notes, and the pins above stay free.
     let .Some(lane) = sel.lane else { return .Some((x, 78.0)) }
+    if !lay.shows(lane) { return .None }
     let top = lane_top(lay, strip_heights(s), lane)
     let bottom = lay.body_h - lay.lower_h - 25.0
     let y = top - 26.0
@@ -707,9 +753,9 @@ priv fn field_card(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, f: Fi
         .Some(l) => lane_top(lay, heights, l) + lay.row_h + 4.0 + if f.sel.param is .Some(_) && l < heights.len() { heights[l] } else { 0.0 },
         .None => 152.0,
     }
-    // The field is 90 pt high. Without room below, it goes above the lane.
-    let above: f32 = match f.sel.lane { .Some(l) => lane_top(lay, heights, l) - 94.0, .None => 4.0 }
-    let y = if below + 90.0 > lay.body_h - lay.lower_h { std.f32.max(above, 4.0) } else { below }
+    // Without room below, place the field above the lane.
+    let above: f32 = match f.sel.lane { .Some(l) => lane_top(lay, heights, l) - 104.0, .None => 4.0 }
+    let y = if below + 100.0 > lay.body_h - lay.lower_h { std.f32.max(above, 4.0) } else { below }
     let at = v.style(ui.Style { pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } })
     v.col("mfat", ui.Box { w: .Fixed { pt: x + 336.0 }, style: at }) { mut v => field_box(mut v, s, p, f) }
 }
@@ -721,9 +767,13 @@ priv fn field_box(mut v: ui.View<Msg>, s: State, p: Palette, f: Field) {
         let curve = param_words(s, f.sel)
         let where = if curve.is_empty() { what } else { "${what} ${curve}" }
         v.text("head", "${where}, ${clock_text(f.sel.start)}", text_st(mut v, 12.0, p.muted))
-        v.field("input", "What bothers you?", f.words, ui.FieldSpec { w: .Fixed { pt: 320.0 } }, { move text => Msg.Words { text } })
+        v.field("input", "What would you change?", f.words, ui.FieldSpec { w: .Fixed { pt: 320.0 } }, { move text => Msg.Words { text } })
         v.on_key(.Enter, ui.Mods {}, Msg.SendMark)
         v.on_key(.Escape, ui.Mods {}, Msg.DiscardMark)
-        v.text("hint", "Enter sends. Esc discards.", text_st(mut v, 12.0, p.muted))
+        v.row("send", ui.Box { w: .Fill, align: .Center }) { mut v =>
+            v.text("hint", "Enter sends. Esc discards.", text_st(mut v, 12.0, p.muted))
+            v.spacer("space", .Fill, .Hug)
+            text_button(mut v, "three", "Try three", 80.0, p.accent, p, Msg.Variant { action: .Request { draft: .None } })
+        }
     }
 }

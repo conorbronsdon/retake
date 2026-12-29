@@ -1,4 +1,4 @@
-/// Every file the app reads or writes, on one task. Nothing here runs on the draw or audio path.
+/// File coordination and offline workers. Nothing here runs on the draw or audio path.
 /// Commands come from the window loop, results go back to it, lane sets go to the producer.
 namespace retake.app
 
@@ -7,16 +7,21 @@ namespace retake.app
 pub enum MarkRef { Ticket { n: u64 }, Id { id: u64 } }
 
 pub enum IoCmd {
+    EditMemory { edit: retake.song.MemoryEdit }
+    ReferenceDraft { ticket: u64, new: retake.song.NewMark }
     Shuffle { seq: u64, percent: u64 }
     SaveMix { mix: retake.mixer.MixerState, proposals_done: bool }
+    SendEnergy { take: u64, levels: Vec<u64> }
     NewMark { ticket: u64, start: f32, end: f32, lanes: Vec<str>, param: Option<retake.song.MarkParam> }
     Send { mark: MarkRef, words: str }
+    TryThree { mark: MarkRef, words: str }
+    ChooseVariant { id: u64, take: u64 }
     Discard { mark: MarkRef }
     Answer { id: u64, reply: str }
     /// Take a live change back.
     UndoMark { id: u64 }
     Drop { id: u64 }
-    /// Asks for `Pong` after the next look at all files. Tests and pictures wait for it.
+    /// Asks for `Pong` after polling files and settling levels. Tests and pictures wait for it.
     Ping
     /// The person chose the scope of a mark.
     Scope { id: u64, scope: retake.song.MarkScope }
@@ -26,8 +31,7 @@ pub enum IoCmd {
     ListTakes
     /// Put an older take beside the current one to hear it. 0 goes back.
     ViewTake { take: u64 }
-    /// Put the files of a take back and make it current.
-    MakeCurrent { take: u64 }
+    History { job: HistoryJob }
     ClaimChain { patches: Vec<retake.mixer.StripPatch> }
     Claim { lane: str, inst: u64 = 0, control: retake.mixer.Control, entry: retake.mixer.Entry }
     /// The slot the person hears. A load never goes into it.
@@ -50,6 +54,8 @@ pub struct SourceLine { pub at: str, pub text: str }
 pub struct RuleView { pub sentence: str, pub on: bool }
 
 pub enum IoEvent {
+    Memory { book: retake.song.Memory }
+    ReplayReady { ticket: u64, view: ReplayView }
     Software { result: Software }
     Pong
     Reopened
@@ -58,6 +64,8 @@ pub enum IoEvent {
     /// before the last change, or an older take that the person opened.
     Takes { cur: Option<TakeView>, offer: Option<TakeView>, viewing: u64 }
     TakeList { items: Vec<TakeItem> }
+    HistoryDone { error: str }
+    Unavailable { take: u64 }
     Peaks { take: u64, peaks: Vec<f32>, lufs: f32 }
     Marks { marks: Vec<retake.song.Mark> }
     Rules { rules: Vec<RuleView> }
@@ -113,6 +121,13 @@ pub fn load_take(dir: str, take: u64, mix: retake.mixer.MixerState) -> Loaded ne
 priv fn load_take_with(dir: str, take: u64, mix: retake.mixer.MixerState, move known: Option<(Vec<f32>, f32)>) -> Loaded
     needs { std.sys.Fs } fails { retake.song.SongError }
 {
+    load_take_rev(dir, take, mix, move known, std.sync.Atomic.new(0u64), 0)?
+}
+
+priv fn load_take_rev(dir: str, take: u64, mix: retake.mixer.MixerState, move known: Option<(Vec<f32>, f32)>,
+    revision: std.sync.Atomic<u64>, rev: u64) -> Loaded
+    needs { std.sys.Fs } fails { retake.song.SongError }
+{
     let cache = retake.song.cache_dir(dir, take)
     let info = retake.song.load_render(cache)?
     if info.sample_rate != 48000 {
@@ -125,6 +140,10 @@ priv fn load_take_with(dir: str, take: u64, mix: retake.mixer.MixerState, move k
     let names: Vec<str> = []
     let lanes: Vec<Vec<f32>> = []
     for lane in info.lanes {
+        // A superseded comparison can otherwise fault in hundreds of MiB of stale PCM.
+        if revision.load(std.sync.Ordering.Acquire) != rev {
+            fail retake.song.problem(cache, "", "Take selection changed.")
+        }
         ids.push(lane.id.clone())
         names.push(lane.name.clone())
         let data = retake.song.read_f32(std.path.join(cache, lane.file))?
@@ -346,7 +365,7 @@ pub fn lane_info(blocks: Vec<Block>, units: Map<str, str>) -> LaneInfo {
 // ---- the io task ----
 
 /// What one slot of the mixer holds. `stamp` is the render time of the files.
-struct Slot { take: u64 = 0, stamp: i64 = 0, trim_of: u64 = 0, gen: u64 = 0, used: bool = false }
+struct Slot { take: u64 = 0, stamp: i64 = 0, trim_of: u64 = 0, gen: u64 = 0, used: bool = false, measured: bool = false, trim_gen: u64 = 0 }
 
 struct MeasureSlot {
     take: u64 = 0
@@ -358,6 +377,7 @@ struct MeasureSlot {
 }
 
 enum MeasureCmd {
+    Export { dir: str, take: u64, stamp: i64, folder: str, mix: retake.mixer.MixerState }
     Cache { slot: u64, take: u64, stamp: i64, set: retake.mixer.LaneSet, ids: Vec<str>, tempo: f32 }
     Clear { slot: u64 }
     Run { slot: u64, take: u64, stamp: i64, rev: u64, mix: retake.mixer.MixerState }
@@ -376,7 +396,8 @@ fn measure_task(
     jobs: std.sync.Channel<MeasureCmd>,
     done: std.sync.Channel<MeasureResult>,
     rev_atomic: std.sync.Atomic<u64>,
-) {
+    events: std.sync.Channel<IoEvent>,
+) needs { std.sys.Fs } {
     let slots: Vec<MeasureSlot> = [MeasureSlot {}, MeasureSlot {}]
     let stop = false
     while !stop {
@@ -386,6 +407,17 @@ fn measure_task(
         let latest: Option<(u64, u64, i64, u64, retake.mixer.MixerState)> = .None
         for cmd in move batch {
             match move cmd {
+                // Exports are ordered with cache replacements. Never coalesce them like meter jobs.
+                .Export { dir, take, stamp, folder, mix } => {
+                    try {
+                        let samples = export_samples(dir, take, stamp, mix, slots)?
+                        let path = export_wav(folder, "${folder_name(dir)}-take-${take}", samples.view_of())?
+                        notice(events, "Exported ${folder_name(path)} to ${folder_name(folder)}")
+                    } catch {
+                        retake.song.SongError { problems } => notice(events, retake.song.SongError { problems }.message()),
+                        std.sys.IoError { kind, .. } => notice(events, "Export failed (${kind}) in ${folder_name(folder)}"),
+                    }
+                },
                 .Cache { slot, take, stamp, set, ids, tempo } => {
                     if slot < slots.len() {
                         slots[slot] = MeasureSlot { take, stamp, set, ids, tempo, valid: true }
@@ -417,6 +449,52 @@ fn measure_task(
     }
 }
 
+/// A comparison needs its own measured loudness before it can enter the mixer.
+/// Read and measure off the file loop so newer selections can cancel this one.
+struct OfferJob {
+    take: u64
+    stamp: i64
+    rev: u64
+    mix: retake.mixer.MixerState
+    known: Option<(Vec<f32>, f32)>
+}
+
+struct PreparedOffer {
+    take: u64
+    stamp: i64
+    rev: u64
+    loaded: Option<Loaded> = .None
+    error: str = ""
+}
+
+fn prepare_offer(dir: str, move job: OfferJob, revision: std.sync.Atomic<u64>) -> PreparedOffer needs { std.sys.Fs } {
+    let OfferJob { take, stamp, rev, mix, known } = move job
+    let result = PreparedOffer { take, stamp, rev }
+    let measure = known.is_none()
+    if measure { known = .Some(([], -120.0)) }
+    try {
+        let loaded = load_take_rev(dir, take, mix, move known, revision, rev)?
+        if measure {
+            let ids = loaded.view.lane_ids
+            let .Some((peaks, lufs)) = retake.mixer.measure_mix_stream_cancel(loaded.set, mix, ids.view_of(), loaded.view.tempo, 500u64, revision, rev) else { return result }
+            loaded.view.peaks = move peaks
+            loaded.view.lufs = lufs
+        }
+        result.loaded = .Some(move loaded)
+    } catch { e => result.error = "Take ${take} cannot be loaded. ${e.message()}" }
+    result
+}
+
+fn offer_worker(dir: str, jobs: std.sync.Channel<Option<OfferJob>>, done: std.sync.Channel<PreparedOffer>, revision: std.sync.Atomic<u64>) needs { std.sys.Fs } {
+    while true {
+        let .Ok(request) = (try jobs.recv()) else { return }
+        let .Some(job) = move request else { return }
+        if job.rev != revision.load(std.sync.Ordering.Acquire) { continue }
+        let result = prepare_offer(dir, move job, revision)
+        if result.rev == revision.load(std.sync.Ordering.Acquire) { let _ = done.try_send(move result) }
+    }
+}
+
 struct Io {
     dir: str
     mix: retake.mixer.MixerState
@@ -428,7 +506,10 @@ struct Io {
     offer_slot: Option<u64> = .None
     gen: u64 = 0
     tickets: Map<u64, u64>
-    /// The older take the person opened from the menu, or 0.
+    /// Keep a bounded set of waveforms and loudness readings for repeat visits.
+    /// The audio itself stays in the two playback slots.
+    levels: Map<u64, (u64, i64, Vec<f32>, f32)> = Map.new()
+    /// The older take the person opened from the menu or sidebar, or 0.
     viewing: u64 = 0
     marks_sig: str = "?"
     marks_cache: Vec<retake.song.Mark> = []
@@ -436,12 +517,15 @@ struct Io {
     marks_reads: u64 = 0
     takes_sig: str = "?"
     rules_sig: i64 = -1
+    memory_sig: i64 = -1
     mix_stamp: i64 = 0
     failed: str = ""
     /// A hand edit is on its way: its take plays first and is measured afterwards.
     quick: bool = false
-    /// A take was loaded so, and its waveform and loudness are still the old ones.
+    /// Start measuring as soon as the last pending edit is installed.
     unmeasured: bool = false
+    offer_request: Option<(u64, i64)> = .None
+    prepared_offer: Option<PreparedOffer> = .None
 }
 
 priv fn stamp(path: str) -> i64 needs { std.sys.Fs } {
@@ -486,21 +570,50 @@ priv fn before_take(marks: Vec<retake.song.Mark>, cur: u64) -> Option<u64> {
     match retake.song.last_live(marks, cur) { .Some(i) => retake.song.change_base(marks[i], cur), .None => .None }
 }
 
+fn Io.known_levels(io: Io, take: u64, at: i64) -> Option<(Vec<f32>, f32)> {
+    if io.levels.lookup(take % 12) is .Some(k) && k.0 == take && k.1 == at {
+        return .Some((k.2.clone(), k.3))
+    }
+    .None
+}
+
+fn Io.apply_measurement(mut io: Io, move res: MeasureResult, rev: u64, events: std.sync.Channel<IoEvent>) {
+    if res.rev != rev { return }
+    let .Some(c) = io.cur_slot else { return }
+    if io.slots[c].take != res.take || io.slots[c].stamp != res.stamp { return }
+    let .Some(v) = io.views[c].take() else { return }
+    io.levels.insert(res.take % 12, (res.take, res.stamp, res.peaks.clone(), res.lufs))
+    v.peaks = res.peaks.clone()
+    v.lufs = res.lufs
+    io.views[c] = .Some(move v)
+    io.slots[c].measured = true
+    if io.offer_request.is_some() && io.prepared_offer.is_some() { io.takes_sig = "" }
+    let _ = events.try_send(IoEvent.Peaks { take: res.take, peaks: res.peaks, lufs: res.lufs })
+}
+
 fn Io.load_into(mut io: Io, slot: u64, take: u64, trim_of: u64, trim_lufs: Option<f32>,
     sets: std.sync.Channel<SetMsg>, events: std.sync.Channel<IoEvent>,
-    measure_jobs: std.sync.Channel<MeasureCmd>, measure_rev: std.sync.Atomic<u64>,
+    measure_jobs: std.sync.Channel<MeasureCmd>,
 ) -> bool needs { std.sys.Fs } {
     let render = retake.song.render_info_path(retake.song.cache_dir(io.dir, take))
     let at = stamp(render)
     try {
-        let known: Option<(Vec<f32>, f32)> = .None
-        if io.quick && trim_of == 0 && io.cur_slot is .Some(c) && io.views[c] is .Some(v) {
-            known = .Some((v.peaks.clone(), v.lufs))
+        let known = io.known_levels(take, at)
+        let measured = known.is_some() || trim_of != 0
+        if !measured {
+            // Keep the outline through a hand edit, but never borrow its loudness for matching.
+            let peaks: Vec<f32> = []
+            if io.quick && io.cur_slot is .Some(c) && io.views[c] is .Some(v) { peaks = v.peaks.clone() }
+            known = .Some((peaks, -120.0))
         }
-        let quick = known.is_some()
-        let loaded = load_take_with(io.dir, take, io.mix, known)?
+        let loaded = if trim_of != 0 {
+            let .Some(result) = io.prepared_offer.take() else { return false }
+            if result.take != take || result.stamp != at { io.takes_sig = ""; return false }
+            let .Some(data) = move result.loaded else { notice(events, result.error.clone()); return false }
+            data
+        } else { load_take_with(io.dir, take, io.mix, move known)? }
         let Loaded { view, set } = move loaded
-        if quick { io.unmeasured = true }
+        if trim_of != 0 { io.levels.insert(take % 12, (take, at, view.peaks.clone(), view.lufs)) }
         io.gen += 1
         view.gen = io.gen
         view.slot = slot.to_u32()
@@ -508,7 +621,6 @@ fn Io.load_into(mut io: Io, slot: u64, take: u64, trim_of: u64, trim_lufs: Optio
             if view.lufs > -100.0 && want > -100.0 { set.trim_db = want - view.lufs }
         }
         if trim_of == 0 {
-            let _ = measure_rev.fetch_add(1u64, std.sync.Ordering.Release)
             let cached = retake.mixer.LaneSet {
                 frames: set.frames,
                 lanes: set.lanes.clone(),
@@ -526,7 +638,7 @@ fn Io.load_into(mut io: Io, slot: u64, take: u64, trim_of: u64, trim_lufs: Optio
         } else {
             let _ = measure_jobs.try_send(.Clear { slot })
         }
-        io.slots[slot] = Slot { take, stamp: at, trim_of, gen: io.gen, used: true }
+        io.slots[slot] = Slot { take, stamp: at, trim_of, gen: io.gen, used: true, measured }
         io.views[slot] = .Some(view)
         let _ = sets.try_send(SetMsg { slot: slot.to_u32(), gen: io.gen, set })
         true
@@ -559,7 +671,7 @@ fn Io.sync_takes(mut io: Io, marks: Vec<retake.song.Mark>,
     io.takes_sig = sig
 
     let old_cur = io.cur_slot
-    let old_offer = io.offer_slot
+    let prior_gen = match old_cur { .Some(i) => io.slots[i].gen, .None => 0 }
     // The current take: a slot that holds it without a loudness trim, else the free one.
     let cur_at: Option<u64> = .None
     for i in 0..2u64 {
@@ -568,8 +680,14 @@ fn Io.sync_takes(mut io: Io, marks: Vec<retake.song.Mark>,
     }
     if cur_at is .None && cur_stamp != 0 {
         let to: u64 = if old_cur is .None { 0 } else { 1 - io.listening }
-        if io.load_into(to, cur, 0, .None, sets, events, measure_jobs, measure_rev) { cur_at = .Some(to) } else { cur_at = old_cur }
+        if io.load_into(to, cur, 0, .None, sets, events, measure_jobs) { cur_at = .Some(to) } else { cur_at = old_cur }
     }
+    if cur_at != old_cur || (cur_at is .Some(i) && io.slots[i].gen != prior_gen) {
+        let _ = measure_rev.fetch_add(1u64, std.sync.Ordering.Release)
+        io.unmeasured = cur_at is .Some(c) && !io.slots[c].measured
+    }
+    io.cur_slot = cur_at
+    io.offer_request = .None
     let offer_at: Option<u64> = .None
     // The window still plays the slot this take needs. It moves to the new take first;
     // then `listening` changes and this function runs again.
@@ -577,19 +695,31 @@ fn Io.sync_takes(mut io: Io, marks: Vec<retake.song.Mark>,
     if offer is .Some(n) && cur_at is .Some(c) && n != cur {
         let other = 1 - c
         let s = io.slots[other]
-        if s.used && s.take == n && s.stamp == offer_stamp && s.trim_of == io.slots[c].take {
+        if s.used && s.take == n && s.stamp == offer_stamp && s.trim_of == io.slots[c].take && s.trim_gen == io.slots[c].gen && (s.measured || io.offer_slot == .Some(other)) {
             offer_at = .Some(other)
         } else if other == io.listening && s.used {
             later = true
         } else if offer_stamp != 0 {
-            let want: Option<f32> = match io.views[c] { .Some(v) => .Some(v.lufs), .None => .None }
-            if io.load_into(other, n, io.slots[c].take, want, sets, events, measure_jobs, measure_rev) { offer_at = .Some(other) }
+            let ready = io.prepared_offer is .Some(p) && p.take == n && p.stamp == offer_stamp
+            if !ready || !io.slots[c].measured {
+                later = true
+                io.offer_request = .Some((n, offer_stamp))
+            } else {
+                let want: Option<f32> = match io.views[c] { .Some(v) => .Some(v.lufs), .None => .None }
+                if io.load_into(other, n, io.slots[c].take, want, sets, events, measure_jobs) {
+                    io.slots[other].trim_gen = io.slots[c].gen
+                    offer_at = .Some(other)
+                }
+            }
         }
     }
-    io.cur_slot = cur_at
+    if io.prepared_offer is .Some(p) && io.offer_request != .Some((p.take, p.stamp)) { io.prepared_offer = .None }
     io.offer_slot = offer_at
     let cur_view = io.view_at(cur_at)
     let offer_view = io.view_at(offer_at)
+    if offer_at is .None && !later && io.viewing != 0 && io.viewing != cur {
+        let _ = events.try_send(IoEvent.Unavailable { take: io.viewing })
+    }
     if (offer_at is .None && !later) || io.viewing == cur { io.viewing = 0 }
     let _ = events.try_send(IoEvent.Takes { cur: cur_view, offer: offer_view, viewing: if later { 0 } else { io.viewing } })
 }
@@ -667,6 +797,13 @@ priv fn Io.poll(mut io: Io, sets: std.sync.Channel<SetMsg>, events: std.sync.Cha
     let _ = io.refresh_marks(events)
     io.sync_takes(io.marks_cache, sets, events, measure_jobs, measure_rev)
 
+    let memory_now = stamp(retake.song.memory_path(io.dir))
+    if memory_now != io.memory_sig {
+        io.memory_sig = memory_now
+        try {
+            let _ = events.try_send(IoEvent.Memory { book: retake.song.load_memory(io.dir)? })
+        } catch { e => notice(events, e.message()) }
+    }
     let rules_now = stamp(retake.song.rules_path(io.dir))
     if rules_now != io.rules_sig {
         io.rules_sig = rules_now
@@ -710,7 +847,7 @@ priv fn Io.list_takes(io: Io, events: std.sync.Channel<IoEvent>) needs { std.sys
         let t = takes[takes.len() - 1 - i]
         items.push(TakeItem {
             number: t.number, note: t.note.clone(), mark: t.mark,
-            rendered: retake.song.file_exists(retake.song.render_info_path(retake.song.cache_dir(io.dir, t.number))),
+            rendered: retake.song.playable_cache(retake.song.cache_dir(io.dir,t.number), io.failed.starts_with("Take ${t.number} ")),
             current: t.number == current,
         })
     }
@@ -736,27 +873,12 @@ priv fn move_mark(dir: str, id: u64, to: retake.song.MarkState, words: Option<st
         m.claimed = false
         m.offered_take = .None
     }
-    if words is .Some(w) { m.words = w.clone() }
+    if words is .Some(w) {
+        m.words = w.clone()
+        m.try_three = .None
+    }
     if reply is .Some(r) { m.reply = .Some(r.clone()) }
     retake.song.save_mark(dir, m)?
-}
-
-/// An agent that works on a mark edits the song files, so they must not change under it.
-priv fn Io.make_current(mut io: Io, take: u64, events: std.sync.Channel<IoEvent>)
-    needs { std.sys.Fs } fails { retake.song.SongError }
-{
-    for m in retake.song.list_marks(io.dir).marks {
-        if m.claimed && (m.state == .Working || m.state == .Question) {
-            notice(events, "Take ${take} cannot become current while your agent works on mark ${m.id}.")
-            return
-        }
-    }
-    if !retake.song.file_exists(retake.song.render_info_path(retake.song.cache_dir(io.dir, take))) {
-        fail retake.song.problem(retake.song.cache_dir(io.dir, take), "", "take ${take} has no render")
-    }
-    // Saves an unsaved edit as a take first, then makes `take` current.
-    retake.song.restore_take(io.dir, take)?
-    io.viewing = 0
 }
 
 /// A new draft from the files of the current take.
@@ -790,14 +912,18 @@ fn export_wav(folder: str, stem: str, samples: [f32]) -> str needs { std.sys.Fs 
     }
 }
 
-priv fn Io.export(io: Io, take: u64, folder: str, events: std.sync.Channel<IoEvent>) needs { std.sys.Fs } fails { retake.song.SongError } {
-    let loaded = load_take(io.dir, take, io.mix)?
-    let ids = loaded.view.lane_ids.clone()
-    let samples = retake.mixer.render_mix(loaded.set, io.mix, ids.view_of(), loaded.view.tempo, 48000)
-    try {
-        let path = export_wav(folder, "${folder_name(io.dir)}-take-${take}", samples.view_of())?
-        notice(events, "Exported ${folder_name(path)} to ${folder_name(folder)}")
-    } catch { e => notice(events, "Export failed (${e.kind}) in ${folder_name(folder)}") }
+/// Borrow the exact dry take already held by the meter. Never export comparison gain.
+/// An uncached take still needs the lane files, but no waveform or loudness pass.
+fn export_samples(dir: str, take: u64, at: i64, mix: retake.mixer.MixerState, slots: Vec<MeasureSlot>) -> Vec<f32>
+    needs { std.sys.Fs } fails { retake.song.SongError }
+{
+    for slot in slots {
+        if at != 0 && slot.valid && slot.take == take && slot.stamp == at && slot.set.trim_db == 0.0 {
+            return retake.mixer.render_mix(slot.set, mix, slot.ids.view_of(), slot.tempo, 48000)
+        }
+    }
+    let loaded = load_take_with(dir, take, mix, .Some(([], 0.0)))?
+    retake.mixer.render_mix(loaded.set, mix, loaded.view.lane_ids.view_of(), loaded.view.tempo, 48000)
 }
 
 /// "file:line" to the text of that line.
@@ -1096,14 +1222,33 @@ priv fn Io.run_cmd(mut io: Io, move cmd: IoCmd, sets: std.sync.Channel<SetMsg>, 
     match move cmd {
         .SaveMix { mix, proposals_done } => {
             io.mix = move mix
+            io.levels = Map.new()
+            for i in 0..io.slots.len() { io.slots[i].measured = false }
+            io.prepared_offer = .None
             io.save_mix(events)
             if proposals_done {
                 try { std.sys.Fs.remove(taking_path(io.dir))? } catch { _ => {} }
             }
         },
+        .SendEnergy { take, levels } => send_energy(io.dir, take, move levels)?,
+        .EditMemory { edit } => {
+            retake.song.edit_memory(io.dir, edit)?
+            io.memory_sig = -1
+        },
+        .ReferenceDraft { ticket, new } => {
+            let mark = retake.song.create_mark(io.dir, new)?
+            io.tickets.insert(ticket, mark.id)
+        },
         .NewMark { ticket, start, end, lanes, param } => io.new_mark(ticket, start, end, move lanes, move param)?,
         .Send { mark, words } => {
             if io.mark_id(mark) is .Some(id) { move_mark(io.dir, id, .Working, .Some(words), .None)? }
+        },
+        .TryThree { mark, words } => {
+            if io.mark_id(mark) is .Some(id) { retake.song.request_variants(io.dir, id, words)? }
+        },
+        .ChooseVariant { id, take } => {
+            retake.song.choose_variant(io.dir,id,take)?
+            if take != 0 { io.viewing = 0 }
         },
         .Discard { mark } => {
             if io.mark_id(mark) is .Some(id) {
@@ -1136,10 +1281,14 @@ priv fn Io.run_cmd(mut io: Io, move cmd: IoCmd, sets: std.sync.Channel<SetMsg>, 
             let opened = try { open_song_folder(io.dir)? } catch { _ => false }
             if !opened { notice(events, "Could not open the song folder. ${io.dir}") }
         },
-        .Export { take, folder } => io.export(take, folder, events)?,
+        .Export { .. } => {}, // dispatched directly to the offline worker
         .ListTakes => io.list_takes(events)?,
-        .ViewTake { take } => io.viewing = take,
-        .MakeCurrent { take } => io.make_current(take, events)?,
+        .ViewTake { take } => {
+            // Back and reselect can arrive together. Acknowledge even the same slot.
+            io.viewing = take
+            io.takes_sig = ""
+        },
+        .History { .. } => {},
         .ClaimChain { patches } => update_chain_claim(io.dir,patches)?,
         .Claim { lane, control, entry, inst } => update_claim(io.dir, lane, control, entry,inst)?,
         .Listening { slot } => io.listening = std.num.min(slot.to_u64(), 1),
@@ -1219,16 +1368,25 @@ pub fn io_task(dir: str, cmds: std.sync.Channel<IoCmd>, events: std.sync.Channel
     let quit = false
     let jobs = std.sync.Channel<HandJob>.new(0)
     let done = std.sync.Channel<HandResult>.new(0)
+    let history_jobs = std.sync.Channel<Option<HistoryJob>>.new(0)
+    let history_done = std.sync.Channel<HistoryResult>.new(0)
     let measure_jobs = std.sync.Channel<MeasureCmd>.new(0)
     let measure_done = std.sync.Channel<MeasureResult>.new(0)
     let measure_rev = std.sync.Atomic.new(0u64)
+    let offer_jobs = std.sync.Channel<Option<OfferJob>>.new(0)
+    let offer_done = std.sync.Channel<PreparedOffer>.new(0)
+    let offer_rev = std.sync.Atomic.new(0u64)
+    let active_offer: Option<(u64, i64)> = .None
     let built_for: u64 = 0
     let sent: u64 = 0
     scope {
         let runner = fork { hand_runner(dir, jobs, done) }
-        let measurer = fork { measure_task(measure_jobs, measure_done, measure_rev) }
+        let history = fork { history_worker(dir, history_jobs, history_done) }
+        let offers = fork { offer_worker(dir, offer_jobs, offer_done, offer_rev) }
+        let measurer = fork { measure_task(measure_jobs, measure_done, measure_rev, events) }
         while !quit {
             let busy = false
+            let switching = false
             while cmds.try_recv() is .Ok(cmd) {
                 busy = true
                 if cmd is .Quit {
@@ -1236,10 +1394,13 @@ pub fn io_task(dir: str, cmds: std.sync.Channel<IoCmd>, events: std.sync.Channel
                     break
                 }
                 if cmd is .SaveMix { .. } {
+                    active_offer = .None
+                    let _ = offer_rev.fetch_add(1u64, std.sync.Ordering.Release)
                     mix_dirty = true
                     let _ = measure_rev.fetch_add(1u64, std.sync.Ordering.Release)
                 }
                 if cmd is .Ping { pings += 1 }
+                if cmd is .ViewTake { .. } || cmd is .Listening { .. } { switching = true }
                 match move cmd {
                     .Shuffle { seq, percent } => {
                         io.quick = true
@@ -1266,35 +1427,47 @@ pub fn io_task(dir: str, cmds: std.sync.Channel<IoCmd>, events: std.sync.Channel
                         sent = hand.seq
                         let _ = jobs.try_send(.Trk { hand, keep: io.viewing })
                     },
+                    .Export { take, folder } => {
+                        // Export runs first on the same worker. Resume only unfinished analysis.
+                        if io.cur_slot is .Some(c) && !io.slots[c].measured {
+                            let _ = measure_rev.fetch_add(1u64, std.sync.Ordering.Release)
+                            mix_dirty = true
+                        }
+                        let at = stamp(retake.song.render_info_path(retake.song.cache_dir(dir, take)))
+                        let _ = measure_jobs.try_send(.Export { dir: dir.clone(), take, stamp: at, folder, mix: io.mix.clone() })
+                    },
+                    .History { job } => { let _ = history_jobs.try_send(.Some(move job)) },
                     other => run_or_report(mut io, move other, sets, events),
                 }
             }
+            if switching { io.sync_takes(io.marks_cache, sets, events, measure_jobs, measure_rev) }
             // Old lane sets are freed here, never on the audio thread.
             while retired.try_recv() is .Ok(old) { let _ = old }
             if quit { break }
             // Apply completed background waveform measurements if still current.
             while measure_done.try_recv() is .Ok(res) {
-                if res.rev != measure_rev.load(std.sync.Ordering.Acquire) { continue }
-                if io.cur_slot is .Some(c) && io.slots[c].take == res.take && io.slots[c].stamp == res.stamp {
-                    if io.views[c] is .Some(v) {
-                        let next = v.clone()
-                        next.peaks = res.peaks.clone()
-                        next.lufs = res.lufs
-                        io.views[c] = .Some(next)
-                    }
-                    let _ = events.try_send(IoEvent.Peaks { take: res.take, peaks: res.peaks, lufs: res.lufs })
+                io.apply_measurement(move res, measure_rev.load(std.sync.Ordering.Acquire), events)
+            }
+            while offer_done.try_recv() is .Ok(res) {
+                if res.rev == offer_rev.load(std.sync.Ordering.Acquire) && io.offer_request == .Some((res.take, res.stamp)) {
+                    io.prepared_offer = .Some(move res)
+                    io.takes_sig = ""
                 }
+            }
+            if io.takes_sig.is_empty() { io.sync_takes(io.marks_cache, sets, events, measure_jobs, measure_rev) }
+            while history_done.try_recv() is .Ok(result) {
+                if result.error.is_empty() && !result.job.rebuild {
+                    io.viewing = 0
+                    io.takes_sig = ""
+                    io.poll(sets, events, measure_jobs, measure_rev)
+                }
+                let _ = events.try_send(IoEvent.HistoryDone { error: result.error.clone() })
             }
             // The new take first, then the word that the edit is in it.
             while done.try_recv() is .Ok(result) {
                 io.poll(sets, events, measure_jobs, measure_rev)
                 // More edits on their way: their takes also play first.
                 io.quick = result.upto < sent
-                if io.unmeasured && !io.quick {
-                    io.unmeasured = false
-                    mix_dirty = true
-                    let _ = measure_rev.fetch_add(1u64, std.sync.Ordering.Release)
-                }
                 let _ = events.try_send(IoEvent.HandDone { upto: result.upto, error: result.error.clone() })
             }
             if ticks % 25 == 0 {
@@ -1313,23 +1486,37 @@ pub fn io_task(dir: str, cmds: std.sync.Channel<IoCmd>, events: std.sync.Channel
                     built_for = io.slots[c].take
                     let _ = jobs.try_send(.Warm)
                 }
-                // The waveform follows the mixer using the cached LaneSet in the background,
-                // without re-reading disk or blocking the io loop.
-                if mix_dirty && !busy {
-                    mix_dirty = false
-                    if io.cur_slot is .Some(c) {
-                        let rev = measure_rev.load(std.sync.Ordering.Acquire)
-                        let _ = measure_jobs.try_send(.Run {
-                            slot: c,
-                            take: io.slots[c].take,
-                            stamp: io.slots[c].stamp,
-                            rev,
-                            mix: io.mix.clone(),
-                        })
-                    }
+            }
+            // Cancel immediately, but wait for the mixer to settle before rereading
+            // an entire comparison take on every fader movement.
+            if active_offer != io.offer_request && (io.offer_request.is_none() || !mix_dirty) {
+                active_offer = io.offer_request
+                let _ = offer_rev.fetch_add(1u64, std.sync.Ordering.Release)
+                if active_offer is .Some((take, at)) {
+                    let _ = offer_jobs.try_send(.Some(OfferJob {
+                        take, stamp: at, rev: offer_rev.load(std.sync.Ordering.Acquire),
+                        mix: io.mix.clone(), known: io.known_levels(take, at),
+                    }))
                 }
             }
-            if ticks % 25 == 0 {
+            // First loads start immediately. Debounce mix saves and groups of hand edits.
+            if !io.quick && (io.unmeasured || (mix_dirty && !busy && ticks % 25 == 0)) {
+                io.unmeasured = false
+                mix_dirty = false
+                if io.cur_slot is .Some(c) {
+                    let rev = measure_rev.load(std.sync.Ordering.Acquire)
+                    let _ = measure_jobs.try_send(.Run {
+                        slot: c,
+                        take: io.slots[c].take,
+                        stamp: io.slots[c].stamp,
+                        rev,
+                        mix: io.mix.clone(),
+                    })
+                }
+            }
+            // Snapshot and integration-test barriers wait for their waveform and comparison.
+            let measuring = io.cur_slot is .Some(i) && !io.slots[i].measured
+            if ticks % 25 == 0 && !measuring && io.offer_request.is_none() {
                 for _ in 0..pings { let _ = events.try_send(IoEvent.Pong) }
                 pings = 0
             }
@@ -1344,11 +1531,20 @@ pub fn io_task(dir: str, cmds: std.sync.Channel<IoCmd>, events: std.sync.Channel
             try { std.tasks.sleep(std.time.millis(10))? } catch { _ => quit = true }
         }
         let _ = measure_rev.fetch_add(1u64, std.sync.Ordering.Release)
+        let _ = offer_rev.fetch_add(1u64, std.sync.Ordering.Release)
+        let _ = offer_jobs.try_send(.None)
         let _ = measure_jobs.try_send(.Stop)
         let _ = jobs.try_send(.Stop)
+        let _ = history_jobs.try_send(.None)
+        std.tasks.Task.join_ok(move history)
+        std.tasks.Task.join_ok(move offers)
         std.tasks.Task.join_ok(move measurer)
         std.tasks.Task.join_ok(move runner)
     }
+    std.sync.Channel.close_drain(move history_jobs) { move item => let _ = item }
+    std.sync.Channel.close_drain(move history_done) { move item => let _ = item }
+    std.sync.Channel.close_drain(move offer_jobs) { move item => let _ = item }
+    std.sync.Channel.close_drain(move offer_done) { move item => let _ = item }
     std.sync.Channel.close_drain(move measure_jobs) { move item => let _ = item }
     std.sync.Channel.close_drain(move measure_done) { move item => let _ = item }
     std.sync.Channel.close_drain(move jobs) { move item => let _ = item }

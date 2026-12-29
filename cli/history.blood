@@ -1,0 +1,48 @@
+namespace retake.cli
+
+/// Check before spending time rendering and again before publishing the result.
+/// A working agent or a newer edit must never lose its files to a stale picker.
+fn check_restore_base(song: str, base: u64) needs { std.sys.Fs } fails { Stop, retake.song.SongError } {
+    if base == 0 || retake.song.current_take(song)? != base { fail stop("The current take changed. Choose a track again.") }
+    for m in retake.song.list_marks(song).marks {
+        if m.claimed && (m.state == .Working || m.state == .Question) {
+            fail stop("Your agent is working on mark ${m.id}. Finish that change first.")
+        }
+    }
+    if retake.song.differs_from_take(song, base)? { fail stop("Save your working files as a take before restoring a track.") }
+}
+
+fn restore_track_command(song: str, base: u64, source: u64, lane: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop }
+{
+    refuse_links(song)?
+    require_trust(song)?
+    let root = tool_root()?
+    try {
+        let dir = std.path.join(root,"build/work")
+        std.sys.Fs.make_dir_all(dir)?
+        let fd = std.sys.Fs.open(std.path.join(dir,"${retake.engine.seed_of(song)}.edit"),.ReadWriteCreateNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.lock(fd,.Exclusive)?
+        check_restore_base(song, base)?
+        let text = retake.song.restore_from_take(song,base,source,lane)?
+        if retake.song.parse_song("song.json", text)?.song.lanes.len() > retake.mixer.MAX_LANES {
+            fail stop("This song already has ${retake.mixer.MAX_LANES} tracks.")
+        }
+        let files = retake.song.take_with(song, base, text)?
+        let made = new_hand_take(root, song, files, "Restored ${lane} from take ${source}", base)?
+        check_restore_base(song, base)?
+        try { std.sys.Fs.remove_tree(check_path(song))? } catch { _ => { fail stop("Cannot clear .retake/check.json") } }
+        retake.song.atomic_write_text(retake.song.song_path(song), text)?
+        retake.song.set_current_take(song, made)?
+        try { clear_old_renders(song,made,[base,source])? } catch {
+            Stop { what } => note("Restored track. ${what}"),
+            retake.song.SongError { problems } => note("Restored track. ${one_line(retake.song.SongError { problems: problems.clone() })}"),
+        }
+        say("take ${made}")
+    } catch {
+        std.sys.IoError { .. } => { fail stop("Cannot lock song edits.") },
+        retake.song.SongError { problems } => { fail stop(one_line(retake.song.SongError { problems: problems.clone() })) },
+        _ => ?,
+    }
+}

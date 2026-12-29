@@ -1,0 +1,121 @@
+namespace retake.cli
+
+priv fn variant_fixture() needs { std.sys.Fs } fails { retake.song.SongError } {
+    retake.song.atomic_write_text("s/song.json", "original")?
+    retake.song.atomic_write_text("s/instruments/band.blood", "original instrument")?
+    let _ = retake.song.ensure_first_take("s")?
+    retake.song.atomic_write_text("s/cache/001/render.json","{}")?
+    retake.song.save_mark("s", test_mark(1, .Draft, false))?
+    retake.song.request_variants("s",1,"Make it lighter")?
+    let m = retake.song.load_mark("s",1)?
+    m.claimed = true
+    retake.song.save_mark("s",m)?
+    retake.song.write_json(claim_path("s"),test_claim(1))?
+}
+
+priv fn checked_variant(i: u64) needs { std.sys.Fs } fails { Stop, retake.song.SongError } {
+    retake.song.atomic_write_text("s/song.json","version ${i}")?
+    retake.song.atomic_write_text("s/instruments/band.blood","sound ${i}")?
+    retake.song.atomic_write_text("s/cache/pending/render.json","{}")?
+    retake.song.write_json(check_path("s"),Checked {
+        mark: 1, fingerprint: song_print("s")?, scope: "moment", passed: true, failures: 0,
+    })?
+}
+
+test "Try three consumes three checks, restores one base and applies only the chosen option" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        variant_fixture()?
+        for i in 1..4u64 {
+            let mark = retake.song.load_mark("s",1)?
+            assert variant_request(mark) is .Some(v) && v.next == i && v.total == 3 && v.saved.len() == i-1
+            assert mark.claimed && mark.state == .Working && mark.offered_take.is_none()
+            assert (try offer_command("s",1,"unchecked")).is_err()
+            checked_variant(i)?
+            if i == 2 { assert (try offer_command("s",1,"Option 1")).is_err() }
+            offer_command("s",1,"Option ${i}")?
+            assert load_checked("s").is_none()
+            assert retake.song.current_take("s")? == 1
+            assert !retake.song.differs_from_take("s",1)?
+            assert retake.song.file_exists(retake.song.render_info_path(retake.song.cache_dir("s",i+1)))
+            assert load_claim("s")?.is_some() == (i < 3)
+        }
+        let ready = retake.song.load_mark("s",1)?
+        assert retake.song.awaiting_choice(ready) && !ready.claimed
+        assert ready.offered_take.is_none()
+        let takes = retake.song.list_takes("s")?
+        assert takes.len() == 4 && takes[1].parent == .Some(1) && takes[2].parent == .Some(1) && takes[3].parent == .Some(1)
+        retake.song.save_mark("s",test_mark(2,.Working,false))?
+        assert waiting_mark("s").is_none()
+        assert (try retake.song.choose_variant("s",1,99)).is_err()
+        retake.song.atomic_write_text("s/song.json","edited outside Retake")?
+        assert (try retake.song.choose_variant("s",1,3)).is_err()
+        assert retake.song.read_file_text("s/song.json")? == "edited outside Retake"
+        retake.song.atomic_write_text("s/song.json","original")?
+        retake.song.choose_variant("s",1,3)?
+        let kept = retake.song.load_mark("s",1)?
+        assert kept.state == .Kept && kept.summary == .Some("Option 2") && kept.offered_take == .Some(3)
+        assert waiting_mark("s") is .Some(w) && w.id == 2
+        assert retake.song.current_take("s")? == 3
+        assert retake.song.read_file_text("s/song.json")? == "version 2"
+        assert retake.song.read_file_text("s/instruments/band.blood")? == "sound 2"
+        assert retake.song.undo_mark("s",1)?
+        assert retake.song.current_take("s")? == 1 && !retake.song.differs_from_take("s",1)?
+    }
+}
+
+test "Try three compares the marked lanes within the range and invalidates stale options" {
+    let m = test_mark(1,.Working,true)
+    m.lanes = ["bass"]
+    m.range.seconds[0].s = 1.0 / 48000.0
+    let a: Vec<LaneAudio> = [LaneAudio { id: "bass", samples: [0.1,0.2,0.3,0.4] }]
+    let b: Vec<LaneAudio> = [LaneAudio { id: "bass", samples: [0.9,0.2,0.3,0.4] }, LaneAudio { id: "drums", samples: [0.8,0.7,0.6,0.5] }]
+    assert same_passage(m,a,b)
+    b[0].samples[3] = 0.1
+    assert !same_passage(m,a,b)
+    m.try_three = .Some(retake.song.VariantSet { base: 1, saved: [retake.song.Variant { take: 2, summary: "first" }] })
+    assert retake.song.variants_for(m).saved.len() == 1
+    m.scope = .Some(.Song)
+    assert retake.song.variants_for(m).saved.is_empty()
+    m.scope = .Some(.Moment)
+    m.take = 3
+    assert retake.song.variants_for(m).saved.is_empty()
+}
+
+test "Try three dismissal keeps newer work and releases the next mark" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        variant_fixture()?
+        for i in 1..4u64 {
+            checked_variant(i)?
+            offer_command("s",1,"Option ${i}")?
+        }
+        retake.song.atomic_write_text("s/song.json","newer work")?
+        let newer = retake.song.snapshot_take("s","by hand",.None)?
+        retake.song.set_current_take("s",newer.number)?
+        assert (try retake.song.choose_variant("s",1,3)).is_err()
+        retake.song.choose_variant("s",1,0)?
+        assert retake.song.current_take("s")? == newer.number
+        assert retake.song.read_file_text("s/song.json")? == "newer work"
+        assert retake.song.load_mark("s",1)?.state == .Rejected
+    }
+}
+
+test "Try three recovers an interrupted option on either side of restoring the working files" {
+    for restored in [false,true] {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+            variant_fixture()?
+            checked_variant(1)?
+            let info = retake.song.snapshot_take("s","First",.Some(1))?
+            std.sys.Fs.rename(pending_dir("s"),retake.song.cache_dir("s",info.number))?
+            let m = retake.song.load_mark("s",1)?
+            m.try_three = .Some(retake.song.VariantSet {
+                base: 1, restoring: .Some(retake.song.Variant { take: info.number, summary: "First" }),
+            })
+            retake.song.save_mark("s",m)?
+            if restored { retake.song.restore_take("s",1)? }
+            offer_command("s",1,"First")?
+            let next = retake.song.load_mark("s",1)?
+            assert next.try_three is .Some(v) && v.restoring.is_none() && v.saved.len() == 1 && v.saved[0].take == info.number
+            assert retake.song.list_takes("s")?.len() == 2 && !retake.song.differs_from_take("s",1)?
+        }
+    }
+}

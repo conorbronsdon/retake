@@ -1,0 +1,105 @@
+namespace retake.song
+
+/// Keep the other tracks' JSON intact, including note precision and hand locks.
+/// Replace in place where possible. New entries follow the last replaced entry.
+priv fn restore_items(text: str, older: str, key: str, replace: Vec<bool>, copy: Vec<bool>, fallback: u64) -> str fails { SongError } {
+    let b: [u8] = text
+    let src: [u8] = older
+    let .Some(open) = member(text, skip_blank(b, 0), key) else { fail problem("song.json", key, "missing array") }
+    let .Some(from) = member(older, skip_blank(src, 0), key) else { fail problem("song.json", key, "missing source array") }
+    let starts = items(b, open)
+    let other = items(src, from)
+    let wanted = [other[i] for i in 0..copy.len() if copy[i]]
+    let last = std.num.min(fallback, starts.len())
+    for i in 0..replace.len() { if replace[i] { last = i } }
+    let next: u64 = 0
+    let rows: Vec<str> = []
+    for i in 0..starts.len()+1 {
+        while next < wanted.len() && (i == last || (i < starts.len() && replace[i])) {
+            let at = wanted[next]
+            rows.push(older[at..value_end(src, at)].clone())
+            next += 1
+            if i != last { break }
+        }
+        if i < starts.len() && !replace[i] { rows.push(text[starts[i]..value_end(b, starts[i])].clone()) }
+    }
+    let close = value_end(b, open)
+    let lead = if starts.is_empty() { "\n    " } else { text[open+1..starts[0]].clone() }
+    let tail = if starts.is_empty() { "\n  " } else { text[value_end(b, starts[starts.len()-1])..close-1].clone() }
+    let between = if lead.contains("\n") { ",${lead}" } else { ", " }
+    splice(text, (open, close), "[${lead}${std.text.join(rows, between)}${tail}]")
+}
+
+priv fn lane_placements(s: Song, id: str) -> Vec<bool> {
+    let names: Set<str> = Set.new()
+    for p in s.patterns { if p.lane == id { let _ = names.insert(p.name.clone()) } }
+    [names.contains(c.pattern) for c in s.arrangement]
+}
+
+/// Lane IDs survive renames and reordering. The current song owns time, sections
+/// and instrument definitions, so an incompatible source must fail before rendering.
+pub fn restore_lane_text(text: str, older: str, id: str) -> str fails { SongError } {
+    let a = parse_song("song.json", text)?.song
+    let b = parse_song("song.json", older)?.song
+    let .Some(_) = b.lane_index(id) else { fail problem("song.json", "lanes", "No such track in that take.") }
+    for p in b.patterns {
+        if p.lane == id && a.pattern_index(p.name) is .Some(i) && a.patterns[i].lane != id {
+            fail problem("song.json", "patterns", "Another track uses the pattern “${p.name}”.")
+        }
+    }
+    // Sidechain keys use one-based slot numbers. Append recovered tracks.
+    let out = restore_items(text, older, "lanes", [l.id == id for l in a.lanes], [l.id == id for l in b.lanes], a.lanes.len())?
+    out = restore_items(out, older, "patterns", [p.lane == id for p in a.patterns], [p.lane == id for p in b.patterns], a.patterns.len())?
+    out = restore_items(out, older, "arrangement", lane_placements(a,id), lane_placements(b,id), a.arrangement.len())?
+    let restored = parse_song("song.json", out)?.song
+    if !same_song_outside_lane(a, restored, id) { fail problem("song.json", "lanes", "Restore would change another track.") }
+    if std.json.encode(a) == std.json.encode(restored) {
+        fail problem("song.json", "lanes", "This track already matches. Shared instruments stay current.")
+    }
+    out
+}
+
+/// Follow the two parent chains to their common take. An intervening deletion
+/// means the same template ID now identifies two different instruments.
+priv fn continuous_lane(dir: str, base: u64, source: u64, id: str) -> bool needs { std.sys.Fs } fails { SongError } {
+    let a = base
+    let b = source
+    while a != b {
+        let n = std.num.max(a,b)
+        let info = read_json<TakeInfo>(std.path.join(take_dir(dir,n),"take.json"))?
+        let parent = info.parent ?? 0
+        if parent == 0 || parent >= n { return false }
+        if load_song(take_dir(dir,parent))?.song.lane_index(id).is_none() { return false }
+        if a == n { a = parent } else { b = parent }
+    }
+    true
+}
+
+pub fn restore_from_take(dir: str, base: u64, source: u64, id: str) -> str needs { std.sys.Fs } fails { SongError } {
+    let text = read_file_text(song_path(take_dir(dir,base)))?
+    let older = read_file_text(song_path(take_dir(dir,source)))?
+    let now = parse_song("song.json",text)?.song
+    if now.lane_index(id).is_none() || continuous_lane(dir,base,source,id)? {
+        return restore_lane_text(text,older,id)?
+    }
+
+    // Recover a disconnected track alongside the new one. Its pattern names
+    // may also have been reused, especially after recording on a fresh track.
+    let old = parse_song("song.json",older)?.song
+    let .Some(i) = old.lane_index(id) else { fail problem("song.json","lanes","No such track in that take.") }
+    let fresh = "${id}_from_${source}"
+    while now.lane_index(fresh).is_some() || old.lane_index(fresh).is_some() { fresh.push("_") }
+    old.lanes[i].id = fresh.clone()
+    old.lanes[i].name.push(" (take ${source})")
+    for j in 0..old.patterns.len() {
+        if old.patterns[j].lane != id { continue }
+        old.patterns[j].lane = fresh.clone()
+        let name = old.patterns[j].name.clone()
+        if now.pattern_index(name).is_none() { continue }
+        let next = "${name} (take ${source})"
+        while now.pattern_index(next).is_some() || old.pattern_index(next).is_some() { next.push("_") }
+        old.patterns[j].name = next.clone()
+        for c in mut old.arrangement { if c.pattern == name { c.pattern = next.clone() } }
+    }
+    restore_lane_text(text,std.json.encode(old),fresh)?
+}

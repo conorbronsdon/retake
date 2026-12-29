@@ -1,0 +1,57 @@
+namespace retake.engine
+
+/// Independent Kit lanes depend only on the ordered triggers, their starts,
+/// mono choke rules and total frame count. Event source lines are rebuilt.
+priv fn lane_key(hits: Vec<Hit>, mine: Vec<u64>, frames: u64, build: str, id: str) -> u64 {
+    let key = std.hash.Xxh64.new(frames)
+    key.update(build)
+    key.update(id)
+    for i in mine {
+        let hit = hits[i]
+        key.update(std.json.encode(hit.trigger))
+        key.update("${hit.event.start_frame}/${hit.mono}/${hit.event.id}\n")
+    }
+    key.finish()
+}
+
+priv fn reuse_lane(previous: str, out: str, id: str, key: u64, frames: u64, mine: Vec<u64>) -> Option<Lane>
+    needs { std.sys.Fs }
+{
+    try {
+        let meta = std.sys.Fs.read_text(std.path.join(previous, "${id}.reuse"))?
+        let parts = meta.split("\n")
+        if parts.len() != 3 || parts[0] != "${key}" { return .None }
+        let path = std.path.join(previous, "${id}.f32")
+        if std.sys.Fs.stat(path)?.len != frames * 8 { return .None }
+        let data = std.sys.Fs.read(path)?
+        if data.len() != frames * 8 || parts[1] != "${std.hash.xxh64(data,std.hash.xxh64(parts[2],key))}" { return .None }
+        let notes = std.json.decode<Vec<Played>>(parts[2])?
+        if notes.len() != mine.len() { return .None }
+        // Edits in other lanes can shift global hit indices.
+        for i in 0..notes.len() { notes[i].hit = mine[i] }
+        std.sys.Fs.write(std.path.join(out, "${id}.f32"),data)?
+        std.sys.write_text(std.path.join(out, "${id}.reuse"),meta)?
+        .Some(Lane { audio: [], notes, staged: true, reused: true })
+    } catch { _ => .None }
+}
+
+priv fn hand_lane<K: Kit>(kit: K, hits: Vec<Hit>, id: str, frames: u64, previous: str, out: str, build: str)
+    -> Lane needs { std.sys.Fs }
+{
+    let mine = [i for i in 0..hits.len() if hits[i].event.lane == id && hits[i].event.start_frame < frames]
+    let key = lane_key(hits, mine, frames, build, id)
+    let cached = reuse_lane(previous, out, id, key, frames, mine)
+    if move cached is .Some(lane) { return move lane }
+    let lane = render_lane_rings(kit, hits, id, frames)
+    try {
+        let data = std.bytes.Bytes.with_capacity(frames * 8)
+        for x in lane.audio { data.push_u32_le(x.to_bits()) }
+        let notes = std.json.encode(lane.notes)
+        let check = std.hash.xxh64(data.view_of(),std.hash.xxh64(notes,key))
+        std.sys.Fs.write(std.path.join(out, "${id}.f32"),std.bytes.Bytes.into_vec(move data))?
+        std.sys.write_text(std.path.join(out, "${id}.reuse"),"${key}\n${check}\n${notes}")?
+        lane.audio = []
+        lane.staged = true
+    } catch { _ => {} }
+    lane
+}

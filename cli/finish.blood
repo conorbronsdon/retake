@@ -16,7 +16,7 @@ priv fn short(text: str) -> str fails { Stop } {
 priv fn offered_before(song: str, id: u64, base: u64) -> Option<u64> needs { std.sys.Fs } fails { retake.song.SongError } {
     for t in retake.song.list_takes(song)? {
         // A cut-off offer made its take after the take that the mark started from.
-        if t.number > base && t.mark == .Some(id) && !retake.song.differs_from_take(song, t.number)? { return .Some(t.number) }
+        if t.number > base && t.parent == .Some(base) && t.mark == .Some(id) && !retake.song.differs_from_take(song, t.number)? { return .Some(t.number) }
     }
     .None
 }
@@ -56,6 +56,10 @@ fn offer_command(song: str, id: u64, summary: str) needs { std.sys.Fs, std.sys.S
     refuse_links(song)?
     let text = short(summary)?
     let mark = open_mark(song, id)?
+    if retake.song.awaiting_choice(mark) {
+        say("All three options are ready. Run retake next while the person chooses.")
+        return
+    }
     if mark.state == .Ready {
         // A cut-off offer stopped just before this step.
         try { retake.song.go_live(song, id)? } catch { e => { fail stop(one_line(e)) } }
@@ -69,12 +73,14 @@ fn offer_command(song: str, id: u64, summary: str) needs { std.sys.Fs, std.sys.S
     }
     if mark.state != .Working || !mark.claimed { fail stop("mark ${id} is ${mark.state.word()}, not in work; run retake next") }
     let claim = require_claim(song, id)?
+    if resume_variant(song, mark)? { return }
     let .Some(done) = load_checked(song) else { fail stop("run retake check first") }
     if !done.passed || done.mark != id { fail stop("the last check did not pass; run retake check") }
     if done.fingerprint != song_print(song)? { fail stop("the song changed after the check; run retake check again") }
     if mark.scope_unconfirmed { fail stop("the person changed the scope; run retake check again and confirm it") }
     if done.scope != scope_word(mark) { fail stop("the scope changed after the check; run retake check again") }
     try {
+        if mark.try_three.is_some() { validate_variant(song, mark, claim.take, text)? }
         let take: u64 = 0
         if offered_before(song, id, claim.take)? is .Some(n) {
             take = n
@@ -93,7 +99,13 @@ fn offer_command(song: str, id: u64, summary: str) needs { std.sys.Fs, std.sys.S
         }
         if !retake.song.file_exists(retake.song.render_info_path(cache)) { fail stop("the render is gone; run retake check again") }
         let now = retake.song.load_mark(song, id)?
-        if now.state != .Working { fail stop("mark ${id} changed just now; nothing was offered") }
+        if now.state != .Working || !now.claimed || now.take != claim.take || now.scope_unconfirmed || scope_word(now) != done.scope {
+            fail stop("mark ${id} changed just now; nothing was offered")
+        }
+        if now.try_three.is_some() {
+            save_variant(song, now, take, text)?
+            return
+        }
         now.state = .Ready
         now.summary = .Some(text)
         now.offered_take = .Some(take)

@@ -711,3 +711,29 @@ test "global shuffle moves alternate sixteenths on every repeat without moving d
     let audio = render(shuffled.text, "drums")?
     assert audio[7200 * 2] != 0.0
 }
+
+test "hand renders reuse only intact matching stems and remap note indices" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        retake.song.atomic_write_text("s/song.json", text())?
+        retake.song.atomic_write_text("s/instruments/probe.blood", TRACED)?
+        let kit = Traced { on: true }
+        let first = render_song(kit, "s", "s/a", "s/missing", "build1")?
+        assert first.reused == 0
+        // Removing the early hat changes the second bass note's global index.
+        let edited = text().replace("\"at\": \"1.1.2\"", "\"off\": true, \"at\": \"1.1.2\"")
+        retake.song.atomic_write_text("s/song.json", edited)?
+        let warm = render_song(kit, "s", "s/b", "s/a", "build1")?
+        assert warm.reused == 1
+        let _ = render_song(kit, "s", "s/full")?
+        for file in ["render.json", "events.json", "curves.json", "drums.f32", "bass.f32"] {
+            assert std.sys.Fs.read("s/b/${file}")? == std.sys.Fs.read("s/full/${file}")?
+        }
+        let rebuilt = render_song(kit, "s", "s/c", "s/b", "build2")?
+        assert rebuilt.reused == 0
+        std.sys.write_text("s/c/bass.reuse", "broken")?
+        let repaired = render_song(kit, "s", "s/d", "s/c", "build2")?
+        assert repaired.reused == 1
+        let all_cached = render_song(kit, "s", "s/e", "s/d", "build2")?
+        assert all_cached.reused == 2
+    }
+}

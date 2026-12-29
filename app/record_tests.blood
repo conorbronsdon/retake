@@ -1272,3 +1272,58 @@ test "simplify_ctrl ordered fast path matches loop-wrapped sort path identically
         assert sc2.points[i].beat == sc3.points[i].beat && sc2.points[i].value == sc3.points[i].value
     }
 }
+
+test "delete picker is reversible, targets the named track and dismisses without changes" {
+    let w = ui.Scene.open<Msg>(64,860.0,600.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    let s = with_clips()
+    s.win_w = 860.0
+    s.win_h = 600.0
+    step(mut w,mut sh,s)
+    let body = ui.key("root").child("body")
+    let mix = body.child("row").child("main").child("upper").child("cols").child("mixer").child("Mix")
+    let .Some(add) = w.rect_of(mix.child("add")) else { assert false; return }
+    let .Some(remove) = w.rect_of(mix.child("remove")) else { assert false; return }
+    assert remove.x >= add.x+add.w && remove.x+remove.w <= 200.0
+    let panel = body.child("track_at").child("tracks")
+    for mode in 0..4u64 {
+        click(mut w,mut s,remove.x+12.0,remove.y+10.0)
+        assert s.track_menu && s.track_deleting && s.undo.is_empty()
+        step(mut w,mut sh,s)
+        if mode == 0 {
+            w.input_with(mut s,ui.Input.Key { key: .Escape },draw,on)
+        } else if mode == 1 {
+            let .Some(cancel) = w.rect_of(panel.child("head").child("close")) else { assert false; return }
+            click(mut w,mut s,cancel.x+8.0,cancel.y+8.0)
+        } else if mode == 2 {
+            click(mut w,mut s,60.0,400.0)
+        } else {
+            let .Some(del) = w.rect_of(panel.child("remove").index(1).child("action").child("delete")) else { assert false; return }
+            click(mut w,mut s,del.x+del.w*0.5,del.y+del.h*0.5)
+        }
+        assert !s.track_menu
+        if mode < 3 { assert s.out.is_empty() && s.undo.is_empty() }
+        step(mut w,mut sh,s)
+    }
+    assert s.out.len() == 1 && s.undo.len() == 1
+    assert s.out[0] is .Io { cmd: .Track { hand } } && !hand.edit.add && hand.edit.lane.id == "kick" && hand.edit.clips.len() == 1
+    s.out = []
+    update(mut s,Msg.Undo)
+    assert s.out[0] is .Io { cmd: .Track { hand } } && hand.edit.add && hand.restores.is_some()
+}
+
+test "delete picker refuses a stale row or a second track edit" {
+    let s = with_clips()
+    update(mut s,.DeleteActiveTrack)
+    assert s.track_menu && s.track_deleting
+    update(mut s,.DeleteFromMenu { take: 99, id: "bass" })
+    assert !s.track_menu && s.out.is_empty() && s.undo.is_empty()
+    update(mut s,.DeleteMenu)
+    update(mut s,.DeleteFromMenu { take: 1, id: "missing" })
+    assert s.out.is_empty() && s.undo.is_empty()
+    update(mut s,.DeleteMenu)
+    update(mut s,.DeleteFromMenu { take: 1, id: "bass" })
+    update(mut s,.DeleteMenu)
+    assert !s.track_menu && s.undo.len() == 1 && s.out.len() == 1
+}

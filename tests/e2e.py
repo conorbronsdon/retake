@@ -196,6 +196,80 @@ def samples(path):
     return a
 
 
+def track_restore(c):
+    """Restoring a lane makes a fresh, playable take and leaves both inputs intact."""
+    c.install_window()
+    c.retake("open")
+    src = c.load("song.json")
+    now = c.load("song.json")
+    now["tempo"] = 138
+    now["lanes"][0]["name"] = "New voice"
+    now["lanes"][1]["name"] = "Muted chords"
+    for pattern in now["patterns"]:
+        if pattern["lane"] == "chords":
+            pattern["notes"] = []
+    write(c.path("song.json"), json.dumps(now))
+    c.retake("open")
+    check(current_take(c) == 2, c.takes())
+    inputs = [read(c.path(f"takes/{i:03}/song.json")) for i in [1, 2]]
+    command = [c.cli, "restore-track", c.song, "2", "1", "chords"]
+    denied = sh(command, env=dict(c.env, RETAKE_HOME=os.path.join(c.root, "empty-home")))
+    check(denied.returncode != 0 and "not trusted" in denied.stderr, denied)
+    working = read(c.path("song.json")).decode()
+    write(c.path("song.json"), working + " ")
+    dirty = sh(command, env=c.env)
+    check(dirty.returncode != 0 and read(c.path("song.json")).decode() == working + " ", dirty)
+    write(c.path("song.json"), working)
+    check(current_take(c) == 2 and len(c.takes()) == 2, c.takes())
+    done = sh(command, env=c.env)
+    check(done.returncode == 0, done.stderr)
+    check(current_take(c) == 3 and c.load("takes/003/take.json")["parent"] == 2, c.takes())
+    check(c.load("song.json") == c.load("takes/003/song.json"), "working song does not match take")
+    src["tempo"] = now["tempo"]
+    src["lanes"][0] = now["lanes"][0]
+    check(c.load("song.json") == src, "wrong tracks changed")
+    check(inputs == [read(c.path(f"takes/{i:03}/song.json")) for i in [1, 2]], "rewrote history")
+    check(read(c.path("cache/003/chords.f32")) != read(c.path("cache/002/chords.f32")), "silent restore")
+    check(read(c.path("cache/003/kick.f32")) == read(c.path("cache/002/kick.f32")), "changed unrelated audio")
+    # Both manifests survive, but the lane files are incomplete. Rebuild
+    # distinct scores concurrently and check that each cache got its own audio.
+    paths = [Path(c.path(f"cache/{i:03}/chords.f32")) for i in [1, 2]]
+    expected = [hashlib.sha256(path.read_bytes()).digest() for path in paths]
+    paths[0].unlink()
+    paths[1].write_bytes(b"short")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda i: sh([c.cli, "rebuild", c.song, str(i)], env=c.env), [1, 2]))
+    for result in results:
+        check(result.returncode == 0, result.stderr)
+    check([hashlib.sha256(path.read_bytes()).digest() for path in paths] == expected, "crossed rebuilds")
+    stale = sh(command, env=c.env)
+    check(stale.returncode != 0 and current_take(c) == 3 and len(c.takes()) == 3, stale)
+    for base in range(3, 8):
+        result = sh([c.cli, "restore-track", c.song, str(base), str(1 + base % 2), "chords"], env=c.env)
+        check(result.returncode == 0 and current_take(c) == base + 1, result.stderr)
+    kept = [i for i in range(3, 9) if os.path.exists(c.path(f"cache/{i:03}/render.json"))]
+    check(len(kept) == 4 and 8 in kept, kept)
+
+
+def replay_cache(c):
+    """Rebuild missing playback audio from a trusted snapshot, preserving in-flight edits."""
+    c.mark(22.9, 23.6, "snare", "snare too long here")
+    mark = c.next()
+    c.shorten_snare()
+    edited = c.sources()
+    before = read(c.path("cache/001/snare.f32"))
+    os.rename(c.path("cache/001"), os.path.join(c.root, "old-audio"))
+    command = [c.cli, "rebuild", c.song, str(mark["take"])]
+    untrusted = dict(c.env, RETAKE_HOME=os.path.join(c.root, "empty-home"))
+    denied = sh(command, env=untrusted)
+    check(denied.returncode != 0 and "not trusted" in denied.stderr, denied)
+    check(not os.path.exists(c.path("cache/001")), "untrusted replay ran the renderer")
+    restored = sh(command, env=c.env)
+    check(restored.returncode == 0, restored.stderr)
+    check(read(c.path("cache/001/snare.f32")) == before, "rebuilt from the working edit")
+    check(c.sources() == edited and current_take(c) == 1, "replay changed the song")
+
+
 def flow(c):
     """mark, next, edit, check, offer; the take is live; then the person undoes it."""
     original = c.sources()
@@ -901,7 +975,7 @@ def new_song(c):
         check(audio != samples(c.path("cache/001", lane + ".f32")), "old audio reused for " + lane)
 
 
-SCENARIOS = {"update": update, "new_song": new_song, "scope_in_work": scope_in_work, "scope_wider": scope_wider, "scope_hand_between": scope_hand_between,
+SCENARIOS = {"track_restore": track_restore, "update": update, "new_song": new_song, "replay_cache": replay_cache, "scope_in_work": scope_in_work, "scope_wider": scope_wider, "scope_hand_between": scope_hand_between,
              "scope_narrower": scope_narrower, "scope_newer_change": scope_newer_change, "flow": flow, "held": held, "compile_error": compile_error,
              "bad_takes": bad_takes, "killed": killed, "safety": safety,
              "open": open_scenario, "live": live, "exact": exact, "reach": reach, "reach_scope": reach_scope,

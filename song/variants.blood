@@ -1,0 +1,73 @@
+namespace retake.song
+
+@derive(std.Json)
+pub struct Variant { pub take: u64, pub summary: str }
+
+/// All three alternatives must pass against the same take and scope.
+@derive(std.Json)
+pub struct VariantSet {
+    pub base: u64 = 0,
+    pub scope: MarkScope = .Moment,
+    pub saved: Vec<Variant> = [],
+    /// Checked and cached, with the working files still being put back.
+    @std.Json(omit_empty)
+    pub restoring: Option<Variant> = .None,
+}
+
+/// A hand edit or a new scope invalidates the old checks, even mid-request.
+pub fn variants_for(m: Mark) -> VariantSet {
+    let scope = effective_scope(m)
+    if m.try_three is .Some(v) && v.base == m.take && v.scope == scope { return v.clone() }
+    VariantSet { base: m.take, scope }
+}
+
+pub fn awaiting_choice(m: Mark) -> bool {
+    m.state == .Question && m.try_three is .Some(v) && v.saved.len() == 3
+}
+
+pub fn request_variants(dir: str, id: u64, words: str) needs { std.sys.Fs } fails { SongError } {
+    let m = load_mark(dir, id)?
+    if m.state != .Draft && m.state != .Stuck {
+        fail problem(mark_path(dir,id), "state", "this mark has already been sent")
+    }
+    m.words = words.clone()
+    m.claimed = false
+    m.state = .Working
+    m.try_three = .Some(VariantSet {})
+    m.summary = .None
+    save_mark(dir, m)?
+}
+
+/// Zero dismisses the options without touching any song files. Otherwise commit
+/// exactly the take heard in the preview, provided there is no newer work.
+pub fn choose_variant(dir: str, id: u64, take: u64) needs { std.sys.Fs } fails { SongError } {
+    let m = load_mark(dir, id)?
+    if !awaiting_choice(m) { fail problem(mark_path(dir,id), "state", "these options are no longer open") }
+    if take == 0 {
+        if m.earlier.is_empty() { m.state = .Rejected } else { back_to_earlier(mut m) }
+    } else {
+        let options = variants_for(m)
+        let summary: Option<str> = .None
+        for v in options.saved { if v.take == take { summary = .Some(v.summary.clone()) } }
+        if summary.is_none() { fail problem(mark_path(dir,id), "take", "that option no longer belongs to this mark") }
+        let info = read_json<TakeInfo>(std.path.join(take_dir(dir,take), "take.json"))?
+        if info.mark != .Some(id) || info.parent != .Some(m.take) || info.number != take {
+            fail problem(take_dir(dir,take), "", "the option no longer matches this mark")
+        }
+        if !file_exists(render_info_path(cache_dir(dir,take))) {
+            fail problem(cache_dir(dir,take), "", "take ${take} has no render")
+        }
+        let current = current_take(dir)?
+        // A retry after restoring the files can complete the mark write.
+        if (current != m.take && current != take) || claimed_work(list_marks(dir).marks) || differs_from_take(dir,current)? {
+            fail problem(mark_path(dir,id), "", "the song has changed. Dismiss these options to keep your newer edits.")
+        }
+        if current != take { restore_take(dir, take)? }
+        m.state = .Kept
+        m.offered_take = .Some(take)
+        m.summary = summary
+    }
+    m.claimed = false
+    m.try_three = .None
+    save_mark(dir,m)?
+}

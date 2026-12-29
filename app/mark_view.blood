@@ -50,7 +50,7 @@ priv fn boxes_of(s: State, i: u64, w: f32) -> Vec<MarkBox> {
         out.push(MarkBox { mark: i, lane: .None, x0: std.f32.max(a, 0.0), x1: std.f32.min(b, w), y: top, h: lane_top(lay, heights, lane_count(s)) - top })
         return out
     }
-    for lane in 0..t.lane_ids.len() {
+    for lane in lay.first_lane..lay.after_lane {
         if !m.lanes.contains(t.lane_ids[lane]) { continue }
         let top = lane_top(lay, heights, lane)
         let box = MarkBox { mark: i, lane: .Some(lane), x0: a, x1: b, y: top, h: lay.row_h - 1.0 }
@@ -216,37 +216,64 @@ pub fn work_light(p: Palette, b: MarkBox, clock: f32, still: bool) -> (ui.LiveBo
     (glow, ui.LiveBox { fill: p.accent, rect: .Some(run) })
 }
 
-/// A mark whose card is open or under the pointer. Its notes get an outline too.
+/// The UI exposes keyboard focus on the scene. Only a change of the focused mark needs a redraw.
+fn sync_mark_focus(mut s: State, focus: ui.Id) -> bool {
+    if s.last_focus == focus { return false }
+    s.last_focus = focus
+    let before = s.mark_focus
+    s.mark_focus = .None
+    if !focus.is_none() {
+        let inline = layout_of(s).side_inline
+        for m in s.marks {
+            let card = card_id(inline, m.id)
+            let review = card.child("review")
+            let action = focus == review.child("play") || focus == review.child("remember") || focus == review.child("forget")
+            if action || focus == pin_id(m.id) || focus == card.child("meta") || focus == card.child("words") {
+                s.mark_focus = .Some(m.id)
+                break
+            }
+        }
+    }
+    before != s.mark_focus
+}
+
+/// A mark whose card or pin is under the pointer. Its notes get an outline too.
 pub fn pointed(mut v: ui.View<Msg>, s: State) -> Option<u64> {
     let inline = layout_of(s).side_inline
-    for m in s.marks { if v.hover_within(card_id(inline, m.id)) { return .Some(m.id) } }
+    for m in s.marks { if v.hover_within(card_id(inline, m.id)) || v.is_hovered(pin_id(m.id)) { return .Some(m.id) } }
     s.open_mark
 }
 
-/// The times in which the notes of a lane get an orange outline. A mark on a whole clip that is
-/// done has none: there the clip is the object. A mark that shows on a curve has none.
+fn mark_lit(s: State, id: u64, look: Option<u64>) -> bool {
+    look == .Some(id) || s.hover_mark == .Some(id) || s.mark_focus == .Some(id) || s.open_mark == .Some(id) || s.replay.id == id || (s.naming is .Some(n) && n.mark == id)
+}
+
+fn faded_mark(s: State, m: retake.song.Mark, look: Option<u64>) -> bool {
+    (m.state == .Kept || m.state == .Rejected) && !mark_lit(s, m.id, look)
+}
+
+/// Completed marks keep their faint boxes. Restore the note and curve outlines on inspection.
 pub fn noted(s: State, look: Option<u64>, lane: u64) -> Vec<(f32, f32)> {
     let out: Vec<(f32, f32)> = []
     let .Some(t) = s.cur else { return out }
     for i in 0..s.marks.len() {
         let m = s.marks[i]
-        if !on_view(s, i) || m.lanes.is_empty() || !m.lanes.contains(t.lane_ids[lane]) { continue }
+        if !on_view(s, i) || faded_mark(s, m, look) || m.lanes.is_empty() || !m.lanes.contains(t.lane_ids[lane]) { continue }
         if m.param is .Some(q) && param_index(t, lane, q.name) is .Some(k) && curve_top(s, lane, k) is .Some(_) { continue }
         let from = m.range.seconds[0].s.to_f32()
         let to = m.range.seconds[1].s.to_f32()
-        let done = m.state == .Kept || m.state == .Rejected
-        if !done || look == .Some(m.id) || !clip_marked(t, lane, from, to) { out.push((from, to)) }
+        out.push((from, to))
     }
     out
 }
 
 /// The marked times of curve `k` of a lane. The curve is orange there.
-pub fn curve_marks(s: State, lane: u64, k: u64) -> Vec<(f32, f32)> {
+pub fn curve_marks(s: State, lane: u64, k: u64, look: Option<u64> = .None) -> Vec<(f32, f32)> {
     let out: Vec<(f32, f32)> = []
     let .Some(t) = s.cur else { return out }
     for i in 0..s.marks.len() {
         let m = s.marks[i]
-        if !on_view(s, i) || !m.lanes.contains(t.lane_ids[lane]) { continue }
+        if !on_view(s, i) || faded_mark(s, m, look) || !m.lanes.contains(t.lane_ids[lane]) { continue }
         if m.param is .Some(q) && param_index(t, lane, q.name) == .Some(k) {
             out.push((m.range.seconds[0].s.to_f32(), m.range.seconds[1].s.to_f32()))
         }
@@ -270,10 +297,11 @@ pub fn mark_layer(mut v: ui.View<Msg>, s: State, p: Palette, w: f32, look: Optio
         let k: u64 = 0
         for b in mark_boxes(s, w) {
             let m = s.marks[b.mark]
-            let lit = look == .Some(m.id) || s.hover_mark == .Some(m.id)
-            let quiet = m.state == .Kept || m.state == .Rejected || m.state == .Draft
+            let lit = mark_lit(s, m.id, look)
+            let faded = faded_mark(s, m, look)
+            let quiet = faded || m.state == .Draft
             let ink = if m.state == .Stuck { p.red } else { p.accent }
-            let deep: f32 = if lit { 0.08 } else if quiet { 0.02 } else { 0.035 }
+            let deep: f32 = if faded { 0.0 } else if lit { 0.08 } else if quiet { 0.02 } else { 0.035 }
             // All lanes: the fill is lighter, because it covers the full height.
             if b.lane is .None { deep = deep * 0.5 }
             // The notes and the curve have the color themselves.
@@ -281,7 +309,7 @@ pub fn mark_layer(mut v: ui.View<Msg>, s: State, p: Palette, w: f32, look: Optio
             if !p.dark { deep = deep * 2.5 }
             let style = v.style(ui.Style {
                 bg: .Some(ui.Color.scale_alpha(ink, deep))
-                border: .Some(if lit || !quiet { ink } else { ui.Color.scale_alpha(ink, 0.7) })
+                border: .Some(if faded { ui.Color.scale_alpha(ink, if p.dark { 0.16 } else { 0.38 }) } else if lit || !quiet { ink } else { ui.Color.scale_alpha(ink, 0.7) })
                 border_w: if lit { 2.0 } else if quiet { 1.0 } else { 1.5 }
                 radius: 4.0
             })
@@ -297,16 +325,16 @@ pub fn mark_layer(mut v: ui.View<Msg>, s: State, p: Palette, w: f32, look: Optio
         }
         for b in badges(s, w) {
             let at = v.style(ui.Style { pad: ui.Insets { left: b.x, top: b.y, right: 0.0, bottom: 0.0 } })
-            v.col("badge${b.mark}", ui.Box { w: .Fixed { pt: w }, style: at }) { mut v => badge(mut v, p, s.marks[b.mark], 1, BADGE) }
+            v.col("badge${b.mark}", ui.Box { w: .Fixed { pt: w }, style: at }) { mut v => badge(mut v, p, s.marks[b.mark], 1, BADGE, faded_mark(s, s.marks[b.mark], look)) }
         }
     }
 }
 
 /// The state of a mark as a small disc. The sign says it too, not only the color.
-pub fn badge(mut v: ui.View<Msg>, p: Palette, m: retake.song.Mark, count: u64, size: f32) {
-    let ink = if m.state == .Stuck { p.red } else { p.accent }
-    let full = in_work(m) || m.state == .Question || m.state == .Stuck || m.state == .Kept
-    let disc = v.style(ui.Style { bg: .Some(if full { ink } else { p.bg }), border: .Some(ink), border_w: 1.5, corners: .Circle })
+pub fn badge(mut v: ui.View<Msg>, p: Palette, m: retake.song.Mark, count: u64, size: f32, faded: bool = false) {
+    let ink = if faded { ui.Color.mix_srgb(p.muted, p.accent, 0.35) } else if m.state == .Stuck { p.red } else { p.accent }
+    let full = !faded && (in_work(m) || m.state == .Question || m.state == .Stuck || m.state == .Kept)
+    let disc = v.style(ui.Style { bg: .Some(if full { ink } else { p.bg }), border: .Some(if faded { ui.Color.scale_alpha(ink, 0.5) } else { ink }), border_w: if faded { 1.0 } else { 1.5 }, corners: .Circle })
     v.col("disc", ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center, style: disc }) { mut v =>
         let sign = if count > 1 { "${count}+" } else {
             match m.state {

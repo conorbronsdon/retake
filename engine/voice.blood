@@ -4,6 +4,7 @@ namespace retake.engine
 /// When `repeated` is true, `times` and `values` store a single pattern cycle (in beats)
 /// and the note-local timeline across clip repetitions is evaluated on demand without
 /// materializing duplicated repeat points.
+@derive(std.Json)
 pub struct ControlLane {
     pub name: str,
     pub cc: Option<u64>,
@@ -123,6 +124,7 @@ pub fn ControlCursor.sample(mut cur: ControlCursor, c: ControlLane, t_s: f64) ->
 
 /// What an instrument gets for one note. It knows nothing of the rest of the song, so its
 /// sound depends only on these values.
+@derive(std.Json)
 pub struct Trigger {
     pub sound: str,
     /// Seconds until the note is released. The tail may be longer.

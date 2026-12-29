@@ -1,0 +1,22 @@
+namespace retake.song
+
+test "memory references deduplicate by take, time and lane and preserve unreadable data" {
+    provide { std.sys.MemFs } {
+        let m = Moment {
+            take: 1, lanes: ["bass"], range: MarkRange {
+                from: "1.1.1", to: "1.2.1", seconds: [Seconds { s: 0.0 }, Seconds { s: 0.5 }],
+            },
+        }
+        edit_memory("s", .Love { moment: m.clone() })?
+        edit_memory("s", .Love { moment: m.clone() })?
+        assert load_memory("s")?.moments.len() == 1
+        m.take = 2
+        edit_memory("s", .Love { moment: m.clone() })?
+        assert load_memory("s")?.moments.len() == 2
+        edit_memory("s", .Remove { moment: m.clone() })?
+        assert load_memory("s")?.moments[0].take == 1
+        atomic_write_text(memory_path("s"), "{")?
+        assert (try edit_memory("s", .Love { moment: m })).is_err()
+        assert read_file_text(memory_path("s"))? == "{"
+    }
+}

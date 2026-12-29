@@ -1,0 +1,106 @@
+namespace retake.app
+
+test "memory love and drag make an editable target without replacing its source" {
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    let s = loaded()
+    s.select = .Some(Select { start: 1.0, end: 1.5, lane: .Some(0) })
+    step(mut w, mut sh, s)
+    let button = ui.key("root").child("body").child("row").child("main").child("upper").child("love_at").child("love")
+    let .Some(box) = w.rect_of(button) else { assert false; return }
+    w.input_with(mut s, ui.Input.Down { x: box.x+8.0, y: box.y+8.0 }, draw, on)
+    w.input_with(mut s, ui.Input.Up { x: box.x+8.0, y: box.y+8.0 }, draw, on)
+    assert s.tab == .Rules && s.select.is_none() && s.field.is_none()
+    let moments: Vec<retake.song.Moment> = []
+    for a in s.out {
+        if a is .Io { cmd: .EditMemory { edit: .Love { moment } } } { moments.push(moment.clone()) }
+    }
+    assert moments.len() == 1
+    apply_event(mut s, .Memory { book: retake.song.Memory { moments } })
+    step(mut w, mut sh, s)
+    let handle = card_list_id(true).child("moments").index(0).child("moment")
+    let .Some(r) = w.rect_of(handle) else { assert false; return }
+    let lay = layout_of(s)
+    let x = lay.time_x + lay.time_w*0.5
+    let y = 48.0 + lane_top(lay, strip_heights(s), 1) + 22.0
+    assert moment_target(s, 0, r.x, r.y).is_none()
+    w.input_with(mut s, ui.Input.Down { x: r.x+8.0, y: r.y+8.0 }, draw, on)
+    w.input_with(mut s, ui.Input.Move { x, y }, draw, on)
+    assert shown_select(s) is .Some((sel, true)) && sel.lane == .Some(1) && sel.start == 2.0 && sel.end == 2.5
+    step(mut w, mut sh, s)
+    w.input_with(mut s, ui.Input.Up { x, y }, draw, on)
+    assert s.moment_drag.is_none() && s.field is .Some(f) && f.words.starts_with("More like")
+    assert s.tab == .Marks && s.memory.moments.len() == 1 && s.ticket == 1
+    // Click instead of dragging. Preserve this destination's exact length.
+    update(mut s, .DiscardMark)
+    update(mut s, .ShowTab { tab: .Rules })
+    s.select = .Some(Select { start: 2.0, end: 3.75, lane: .None })
+    step(mut w, mut sh, s)
+    w.input_with(mut s, ui.Input.Down { x: r.x+8.0, y: r.y+8.0 }, draw, on)
+    w.input_with(mut s, ui.Input.Up { x: r.x+8.0, y: r.y+8.0 }, draw, on)
+    assert s.ticket == 2 && s.field is .Some(field) && field.sel.lane.is_none() && field.sel.end == 3.75
+}
+
+test "memory Remember focuses the name and Enter saves the pair" {
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    let s = loaded()
+    s.marks = [retake.song.Mark {
+        id: 5, take: 1, offered_take: .Some(2), state: .Kept, words: "Softer",
+        range: retake.song.MarkRange { from: "1.1.1", to: "2.1.1", seconds: [retake.song.Seconds { s: 0.0 }, retake.song.Seconds { s: 2.0 }] },
+        lanes: ["kick"], measured: Map.new(), question: .None, reply: .None, summary: .Some("Shorter kick decay"),
+    }]
+    step(mut w, mut sh, s)
+    let button = card_id(true, 5).child("review").child("remember")
+    let .Some(box) = w.rect_of(button) else { assert false; return }
+    w.input_with(mut s, ui.Input.Down { x: box.x+8.0, y: box.y+8.0 }, draw, on)
+    w.input_with(mut s, ui.Input.Up { x: box.x+8.0, y: box.y+8.0 }, draw, on)
+    step(mut w, mut sh, s)
+    step(mut w, mut sh, s)
+    assert w.eph.focus == example_name_id(s, 5)
+    update(mut s, .Memory { action: .Type { text: "Smooth" } })
+    step(mut w, mut sh, s)
+    w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Enter }, draw, on)
+    assert s.naming.is_none() && s.out.len() == 1
+    assert s.out[0] is .Io { cmd: .EditMemory { edit: .Save { mark: 5, before: 1, after: 2, name } } } && name == "Smooth"
+}
+
+test "memory selection survives restart, reference stays with a sent mark after removal" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = temp()
+        defer drop_dir(dir)
+        song_fixture(dir)
+        let loved = session(dir) { s, _events, _cmds =>
+            s.select = .Some(Select { start: 1.0, end: 1.5, lane: .Some(0) })
+            update(mut s, .Memory { action: .Love })
+        }
+        assert loved.memory.moments.len() == 1 && loved.marks.is_empty()
+        let sent = session(dir) { s, _events, _cmds =>
+            s.select = .Some(Select { start: 2.0, end: 3.5, lane: .Some(1) })
+            update(mut s, .Memory { action: .Use { index: 0 } })
+            update(mut s, .Words { text: "Match this rhythm" })
+            update(mut s, .SendMark)
+            update(mut s, .Memory { action: .Remove { index: 0 } })
+        }
+        assert sent.memory.moments.is_empty() && sent.marks.len() == 1
+        let m = retake.song.load_mark(dir, 1)?
+        assert m.words == "Match this rhythm" && m.state == .Working && m.lanes[0] == "kick"
+        assert m.range.seconds[0].s == 2.0 && m.range.seconds[1].s == 3.5
+        assert m.reference is .Some(source) && source.take == 1 && source.range.from == "1.3.1" && source.lanes[0] == "bass"
+        assert retake.song.effective_scope(m) == .Moment
+        m.state = .Kept
+        m.offered_take = .Some(2)
+        m.summary = .Some("Moved the kick")
+        retake.song.save_mark(dir, m)?
+        let saved = session(dir) { s, _events, _cmds =>
+            update(mut s, .Memory { action: .Remember { mark: 1 } })
+            update(mut s, .Memory { action: .Type { text: "  Pulse  " } })
+            update(mut s, .Memory { action: .Save })
+        }
+        assert saved.memory.examples.len() == 1 && saved.memory.examples[0].name == "Pulse"
+        let forgot = session(dir) { s, _events, _cmds => update(mut s, .Memory { action: .Forget { mark: 1 } }) }
+        assert forgot.memory.examples.is_empty() && retake.song.load_memory(dir)?.examples.is_empty()
+    }
+}

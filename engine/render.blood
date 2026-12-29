@@ -6,10 +6,17 @@ pub const TAIL_FRAMES: u64 = 48000
 priv const FADE: u64 = 144
 
 /// A rendered note's hit index, how long it rings, how many frames it wrote, and its curves.
+@derive(std.Json)
 pub struct Played { pub hit: u64, pub ring_s: f64, pub frames: u64, pub curves: Vec<retake.song.Curve> }
 
 /// A rendered lane and what each of its notes did.
-pub struct Lane { pub audio: Vec<f32>, pub notes: Vec<Played> }
+pub struct Lane {
+    pub audio: Vec<f32>,
+    pub notes: Vec<Played>,
+    /// A hand-render worker can write the dry stem before returning its metadata.
+    pub staged: bool = false,
+    pub reused: bool = false,
+}
 
 /// Renders one lane: its notes summed, in time order, into dry interleaved stereo.
 pub fn render_lane<K: Kit>(kit: K, hits: Vec<Hit>, lane: str, frames: u64) -> Vec<f32> {
@@ -257,6 +264,7 @@ pub fn instrument_sources(dir: str, infos: Vec<SoundInfo>) -> Vec<str> needs { s
 pub struct Rendered {
     pub info: retake.song.RenderInfo,
     pub events: retake.song.Events,
+    pub reused: u64 = 0,
 }
 
 /// Returns the distinct sound names referenced by the song's lanes (empty if `song.json`
@@ -276,11 +284,16 @@ pub fn song_lane_sounds(song_dir: str) -> Vec<str> needs { std.sys.Fs } {
 
 /// Renders the song in `song_dir` into `out_dir`: one <lane>.f32 per lane, curves.json,
 /// events.json, then render.json last. Lanes render in parallel.
-pub fn render_song<K: Kit>(kit: K, song_dir: str, out_dir: str) -> Rendered needs { std.sys.Fs, std.tasks.Tasks } fails { retake.song.SongError } {
+pub fn render_song<K: Kit>(kit: K, song_dir: str, out_dir: str, previous: str = "", build: str = "") -> Rendered needs { std.sys.Fs, std.tasks.Tasks } fails { retake.song.SongError } {
     let (loaded, infos, hits) = begin_render(kit, song_dir, out_dir)?
     let song = loaded.song
     let frames = song.length().frames() + TAIL_FRAMES
     let ids: Vec<str> = [l.id.clone() for l in song.lanes]
+    if !build.is_empty() && !previous.is_empty() {
+        try { std.sys.Fs.make_dir_all(out_dir)? } catch { e => { fail retake.song.problem(out_dir, "", "cannot create the render folder (${e.kind})") } }
+        let done = std.tasks.par_map(ids, { id => hand_lane(kit, hits, id, frames, previous, out_dir, build) })
+        return save_lanes(loaded, infos, move hits, move done, song_dir, out_dir)?
+    }
     let done = std.tasks.par_map(ids, { id => render_lane_rings(kit, hits, id, frames) })
     save_lanes(loaded, infos, move hits, move done, song_dir, out_dir)?
 }
@@ -307,9 +320,11 @@ pub fn save_lanes(loaded: retake.song.Loaded, infos: Vec<SoundInfo>, move hits: 
     let song = loaded.song
     let frames = song.length().frames() + TAIL_FRAMES
     let lanes: Vec<retake.song.RenderLane> = []
+    let reused: u64 = 0
     for i in 0..song.lanes.len() {
         let file = "${song.lanes[i].id}.f32"
-        retake.song.write_f32(std.path.join(out_dir, file), done[i].audio)?
+        if done[i].reused { reused += 1 }
+        if !done[i].staged { retake.song.write_f32(std.path.join(out_dir, file), done[i].audio)? }
         lanes.push(retake.song.RenderLane { id: song.lanes[i].id.clone(), name: song.lanes[i].name.clone(), file })
     }
     for lane in done {
@@ -332,5 +347,5 @@ pub fn save_lanes(loaded: retake.song.Loaded, infos: Vec<SoundInfo>, move hits: 
         lanes,
     }
     retake.song.save_render(out_dir, info)?
-    Rendered { info, events }
+    Rendered { info, events, reused }
 }

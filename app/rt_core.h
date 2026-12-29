@@ -34,6 +34,9 @@ typedef struct {
     uint64_t lost;
     uint64_t running;
     uint64_t device_latency_ns; // the part of output_delay_ns that the hardware reports
+    uint64_t producer_blocks; // timed only during a capture probe
+    uint64_t producer_late;
+    uint64_t producer_max_ns;
 } rt_stats;
 
 typedef struct rt_audio {
@@ -57,6 +60,8 @@ typedef struct rt_audio {
     _Atomic uint64_t mark_seq, mark_ns, mark_pos, mark_pos_seq, mark_lat_seq, mark_latency_ns;
     _Atomic uint64_t device_latency_ns, device_frames, device_rate;
 
+    uint64_t work_start_ns; // producer thread only, excludes sleep waiting for space
+    _Atomic uint64_t producer_blocks, producer_late, producer_max_ns;
     float *capture; // what the callback emitted; allocated while stopped
     uint64_t capture_cap;
     _Atomic uint64_t capture_len;
@@ -145,6 +150,10 @@ static void consume(rt_audio *a, float *out, uint32_t n, uint64_t present_ns) {
 
 // The device callback: `present_ns` is when the first frame reaches the hardware.
 static void device_callback(rt_audio *a, float *out, uint32_t n, uint64_t now, uint64_t present_ns) {
+    // A device can change its request after startup. A target smaller than
+    // two requests leaves no scheduling margin even when the mixer is fast.
+    if ((uint64_t)n * 2 > atomic_load_explicit(&a->target, memory_order_relaxed))
+        need_queue(a, n);
     uint64_t prev = atomic_load_explicit(&a->last_cb_ns, memory_order_relaxed);
     if (prev) {
         uint64_t gap = now - prev;
@@ -234,6 +243,7 @@ int32_t rt_audio_start(rt_audio *a) {
 static int32_t reopen_after_stop(rt_audio *a, int want) {
     atomic_store(&a->tail, atomic_load(&a->head));
     atomic_store(&a->primed, 0);
+    a->work_start_ns = 0;
     mark_begin(a, 0);
     if (!a->offline) {
         int32_t e = device_open(a);
@@ -293,7 +303,10 @@ uint64_t rt_audio_wait(rt_audio *a, uint32_t min_frames, uint32_t timeout_us) {
     uint64_t deadline = now_ns() + (uint64_t)timeout_us * 1000;
     for (;;) {
         uint64_t n = writable(a);
-        if (n >= min_frames && n > 0) return n;
+        if (n >= min_frames && n > 0) {
+            if (a->capture) a->work_start_ns = now_ns();
+            return n;
+        }
         uint64_t now = now_ns();
         if (atomic_load(&a->lost) || now >= deadline) {
             // PulseAudio can request an initial fill, then pause while its
@@ -330,6 +343,14 @@ uint64_t rt_audio_write(rt_audio *a, const float *samples, size_t len) {
         }
         atomic_store_explicit(&a->head, head + n, memory_order_release);
         atomic_store_explicit(&a->primed, 1, memory_order_relaxed);
+        if (a->work_start_ns) {
+            uint64_t elapsed = now_ns() - a->work_start_ns;
+            a->work_start_ns = 0;
+            atomic_fetch_add_explicit(&a->producer_blocks, 1, memory_order_relaxed);
+            if (elapsed > n * 1000000000ull / 48000)
+                atomic_fetch_add_explicit(&a->producer_late, 1, memory_order_relaxed);
+            max_store(&a->producer_max_ns, elapsed);
+        }
     }
     return n;
 }
@@ -340,6 +361,9 @@ void rt_audio_mark(rt_audio *a) {
 }
 
 void rt_audio_stats(rt_audio *a, rt_stats *s) {
+    s->producer_blocks = atomic_load(&a->producer_blocks);
+    s->producer_late = atomic_load(&a->producer_late);
+    s->producer_max_ns = atomic_load(&a->producer_max_ns);
     s->callbacks = atomic_load(&a->callbacks);
     s->frames_out = atomic_load(&a->frames_out);
     s->position = atomic_load(&a->tail);

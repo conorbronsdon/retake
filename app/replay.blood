@@ -1,0 +1,270 @@
+/// A mark owns its own comparison. Work on short slices of its original renders,
+/// never on the two slots used by the song transport.
+namespace retake.app
+
+pub struct ReplayJob {
+    pub ticket: u64
+    pub page: u64 = 0
+    pub rebuild: bool = false
+    pub takes: Vec<u64>
+    pub lanes: Vec<str>
+    pub start: f64
+    pub end: f64
+    pub mix: retake.mixer.MixerState
+}
+
+pub struct ReplayCue { pub at: f32, pub sound: str }
+
+pub struct ReplayRow {
+    pub context: Vec<f32> = []
+    pub cues: Vec<ReplayCue> = []
+    pub take: u64
+    pub peaks: Vec<f32>
+    pub notes: Vec<str>
+}
+
+pub struct ReplayView {
+    pub page: u64 = 0
+    pub pages: u64 = 1
+    pub missing: bool = false
+    pub first_beat: u64 = 0
+    pub beat: f32 = 0.5
+    pub meter: u64 = 4
+    pub rows: Vec<ReplayRow> = []
+    pub frames: u64 = 0
+    pub left: f32 = 0.0
+    pub right: f32 = 1.0
+    pub unchanged: u64 = 0
+    pub error: str = ""
+}
+
+pub struct ReplayBuffers {
+    pub ticket: u64 = 0
+    pub frames: u64 = 0
+    /// Pairs of stereo buffers: context, isolated tracks.
+    pub samples: Vec<Vec<f32>> = []
+}
+
+priv fn read_excerpt(cache: str, file: str, total: u64, first: u64, frames: u64) -> Vec<f32>
+    needs { std.sys.Fs } fails { retake.song.SongError }
+{
+    if file.contains("/") || file.contains("\\") || file.contains(":") || !file.ends_with(".f32") || total > std.u64.MAX / 8 {
+        fail retake.song.problem(cache, "", "Invalid track file.")
+    }
+    let file_path = std.path.join(cache, file)
+    let count = if first < total { std.num.min(total-first, frames) } else { 0u64 }
+    let out = Vec.filled<f32>(frames * 2, 0.0)
+    try {
+        let fd = std.sys.Fs.open(file_path, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        if std.sys.Fs.size(fd)? != total * 8 { fail retake.song.problem(cache, "", "Incomplete track.") }
+        if count == 0 { return out }
+        let bytes = std.sys.Fs.read_exact_at(fd, first * 8, count * 8)?
+        for i in 0..(count*2) {
+            let at = i*4
+            let bits = bytes[at].to_u32() | (bytes[at+1].to_u32() << 8) | (bytes[at+2].to_u32() << 16) | (bytes[at+3].to_u32() << 24)
+            let x = std.f32.from_bits(bits)
+            if !std.f32.is_finite(x) { fail retake.song.problem(cache, "", "Invalid track samples.") }
+            out[i] = x
+        }
+    } catch { std.sys.IoError { .. } => fail retake.song.problem(cache, "", "Missing track audio."), _ => ? }
+    out
+}
+
+priv fn same_samples(a: Vec<f32>, b: Vec<f32>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+priv fn replay_peaks(x: Vec<f32>) -> Vec<f32> {
+    let peaks: Vec<f32> = []
+    for i in 0..((x.len()+191)/192) {
+        let peak: f32 = 0.0
+        for j in i*192..std.num.min((i+1)*192,x.len()) { peak = std.f32.max(peak,x[j].abs()) }
+        peaks.push(peak)
+    }
+    peaks
+}
+
+/// Keep the stereo lanes shared between the two independent mix graphs.
+priv struct ReplayInput {
+    set: retake.mixer.LaneSet
+    mix: retake.mixer.MixerState
+    ids: Vec<str>
+    bpm: f32
+}
+
+priv struct ReplayMix {
+    samples: Vec<f32>
+    peaks: Vec<f32>
+    lufs: f32
+}
+
+priv fn render_replay(input: ReplayInput, lanes: Vec<str>, solo: bool) -> ReplayMix {
+    let mix = input.mix.clone()
+    if solo {
+        for id in input.ids { if !lanes.contains(id) { mix.set_by_hand(id,.Mute,1.0) } }
+    }
+    let samples = retake.mixer.render_mix(input.set,mix,input.ids.view_of(),input.bpm,0)
+    let meter = retake.mixer.LoudnessMeter.new()
+    for f in 0..input.set.frames { meter.push(samples[2*f],samples[2*f+1]) }
+    let peaks = replay_peaks(samples)
+    ReplayMix { samples, peaks, lufs: meter.integrated }
+}
+
+/// Match by attenuation only. Do not lift silence or undo a limiter ceiling.
+priv fn match_replays(mut audio: ReplayBuffers, loudness: Vec<f32>) {
+    for mode in 0..2u64 {
+        let quiet: f32 = 0.0
+        let levels = [loudness[i*2+mode] for i in 0..(audio.samples.len()/2)]
+        for level in levels {
+            if level > -70.0 { quiet = std.f32.min(quiet, level) }
+        }
+        for i in 0..levels.len() {
+            let db = std.f32.clamp(quiet-levels[i], -15.0, 0.0)
+            let gain = retake.mixer.db_to_gain(db)
+            let k = 2*i+mode
+            for f in 0..audio.frames {
+                let ramp = std.num.min(240u64, std.num.min(f, audio.frames-1-f)).to_f32() / 240.0
+                audio.samples[k][2*f] *= gain*ramp
+                audio.samples[k][2*f+1] *= gain*ramp
+            }
+        }
+    }
+}
+
+fn prepare_replay(dir: str, job: ReplayJob) -> (ReplayView,ReplayBuffers)
+    needs { std.sys.Fs, std.tasks.Tasks } fails { retake.song.SongError }
+{
+    let wanted = std.sync.Atomic.new(job.ticket)
+    prepare_replay_current(dir,job,wanted)?
+}
+
+fn prepare_replay_current(dir: str, job: ReplayJob, wanted: std.sync.Atomic<u64>) -> (ReplayView,ReplayBuffers)
+    needs { std.sys.Fs, std.tasks.Tasks } fails { retake.song.SongError }
+{
+    if wanted.load(std.sync.Ordering.Acquire) != job.ticket { fail retake.song.problem(dir,"","Replay cancelled.") }
+    if job.takes.is_empty() || job.takes.len() > 4 || !(job.start >= 0.0 && job.end > job.start && job.end < 86400.0) {
+        fail retake.song.problem(dir,"","This mark needs a valid range and rendered audio.")
+    }
+    let base = retake.song.take_dir(dir,job.takes[0])
+    let (tempo,meter) = try {
+        let song = retake.song.load_song(base)?.song
+        (song.tempo,song.beats_per_bar)
+    } catch { retake.song.SongError { .. } => (120.0f64,4u64) }
+    let beat = 60.0 / std.f64.clamp(tempo,20.0,500.0)
+    let start = std.f64.max(0.0,std.f64.floor(job.start/beat)-1.0)*beat
+    let finish = (std.f64.ceil(job.end/beat)+1.0)*beat
+    let first = std.f64.round(start * 48000.0).to_u64()
+    let last: u64 = 0
+    let infos: Vec<retake.song.RenderInfo> = []
+    for n in job.takes {
+        let cache = retake.song.cache_dir(dir,n)
+        let info = try { retake.song.load_render(cache)? } catch { _ => fail retake.song.problem(dir, "", "Take ${n} has no cached audio.") }
+        if info.sample_rate != 48000 || info.lanes.len() > retake.mixer.MAX_LANES || info.frames <= first {
+            fail retake.song.problem(cache, "", "Take ${n} cannot play this range.")
+        }
+        last = std.num.max(last,info.frames)
+        infos.push(info)
+    }
+    // Keep at most sixteen seconds per side in memory. Long passages can
+    // be explored at the same beat boundaries on every side of a comparison.
+    let stop = std.num.min(last,std.f64.round(finish*48000.0).to_u64())
+    if stop <= first + 1 { fail retake.song.problem(dir,"","The mark is outside these takes.") }
+    let size = std.f64.round(std.f64.floor(16.0/beat)*beat*48000.0).to_u64()
+    let pages = (stop-first+size-1)/size
+    if job.page >= pages { fail retake.song.problem(dir,"","This passage changed. Open the mark again.") }
+    first += job.page*size
+    let frames = std.num.min(size,stop-first)
+    let result = ReplayView {
+        frames, page: job.page, pages, meter: std.num.max(meter,1u64), beat: beat.to_f32(),
+        first_beat: std.f64.round(first.to_f64() / 48000.0 / beat).to_u64(),
+        left: std.f32.clamp(((job.start*48000.0-first.to_f64())/frames.to_f64()).to_f32(),0.0,1.0),
+        right: std.f32.clamp(((job.end*48000.0-first.to_f64())/frames.to_f64()).to_f32(),0.0,1.0),
+    }
+    let audio = ReplayBuffers { ticket: job.ticket, frames }
+    let original: Map<str,Vec<f32>> = Map.new()
+    let changed: Set<str> = Set.new()
+    // Bound each batch to four mixer graphs and 96 MiB of lane input.
+    // The original alone survives across batches for exact change detection.
+    let modes = if job.lanes.is_empty() { 1u64 } else { 2u64 }
+    let batch: Vec<ReplayInput> = []
+    let bytes: u64 = 0
+    let loudness: Vec<f32> = []
+    for i in 0..job.takes.len() {
+        let take = job.takes[i]
+        let cache = retake.song.cache_dir(dir,take)
+        let ids = [l.id.clone() for l in infos[i].lanes]
+        let mix = job.mix.clone()
+        let set = retake.mixer.LaneSet { frames, lanes: [], kicks: [], trim_db: 0.0 }
+        for lane in infos[i].lanes {
+            if wanted.load(std.sync.Ordering.Acquire) != job.ticket { fail retake.song.problem(dir,"","Replay cancelled.") }
+            let data = read_excerpt(cache,lane.file,infos[i].frames,first,frames)?
+            set.lanes.push(data)
+            // An audition must work even when the song currently has the marked lane muted.
+            mix.set_by_hand(lane.id,.Mute,0.0)
+            mix.set_by_hand(lane.id,.Solo,0.0)
+        }
+        let notes: Vec<str> = []
+        let cues: Vec<ReplayCue> = []
+        if (try retake.song.load_events(cache)) is .Ok(events) {
+            for e in events.events {
+                if e.start_frame < first || e.start_frame >= first + frames { continue }
+                if e.sound == "kick" { set.kicks.push(e.start_frame-first) }
+                if (job.lanes.is_empty() || job.lanes.contains(e.lane)) && notes.len() < 32 {
+                    cues.push(ReplayCue { at: (e.start_frame-first).to_f32() / frames.to_f32(), sound: e.sound.clone() })
+                    notes.push("${e.at}  ${e.sound}   ·   ${e.source}")
+                }
+            }
+        }
+        let bpm = if i == 0 { tempo.to_f32() } else {
+            try { retake.song.load_song(retake.song.take_dir(dir,take))?.song.tempo.to_f32() } catch { retake.song.SongError { .. } => tempo.to_f32() }
+        }
+        result.rows.push(ReplayRow { take, peaks: [], notes, cues })
+        bytes += ids.len()*frames*8
+        batch.push(ReplayInput { set,mix,ids,bpm })
+        if i+1 < job.takes.len() && batch.len()*modes < 4 && bytes+infos[i+1].lanes.len()*frames*8 <= 96*1024*1024 { continue }
+
+        // Match all sides before publishing any audio. Otherwise the gain of
+        // a running comparison could change as quieter variations arrive.
+        if wanted.load(std.sync.Ordering.Acquire) != job.ticket { fail retake.song.problem(dir,"","Replay cancelled.") }
+        let work = [j for j in 0..(batch.len()*modes)]
+        let rendered = std.tasks.par_map(work, { j => render_replay(batch[j/modes], job.lanes, j%modes == 1) })
+        if wanted.load(std.sync.Ordering.Acquire) != job.ticket { fail retake.song.problem(dir,"","Replay cancelled.") }
+        for item in move rendered {
+            let row = audio.samples.len()/2
+            let ReplayMix { samples, peaks, lufs } = move item
+            if modes == 1 {
+                result.rows[row].context = peaks.clone()
+                result.rows[row].peaks = move peaks
+                audio.samples.push(samples.clone())
+                loudness.push(lufs)
+            } else if audio.samples.len()%2 == 0 { result.rows[row].context = move peaks }
+            else { result.rows[row].peaks = move peaks }
+            audio.samples.push(move samples)
+            loudness.push(lufs)
+        }
+
+        let index = i+1-batch.len()
+        for input in move batch {
+            if index == 0 && job.takes.len() > 1 {
+                let lanes = std.mem.take(mut input.set.lanes)
+                let k: u64 = 0
+                for lane in move lanes { original.insert(input.ids[k].clone(),move lane); k += 1 }
+            } else if index > 0 {
+                for k in 0..input.ids.len() {
+                    let id = input.ids[k]
+                    if original.get_view(id) is .Some(before) && !same_samples(before,input.set.lanes[k]) { let _ = changed.insert(id.clone()) }
+                }
+                for id in original.keys_view() { if !input.ids.contains(id) { let _ = changed.insert(id.clone()) } }
+            }
+            index += 1
+        }
+        batch = []
+        bytes = 0
+    }
+    result.unchanged = original.len()-changed.len()
+    match_replays(mut audio,loudness)
+    (result,audio)
+}

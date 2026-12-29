@@ -1,0 +1,107 @@
+namespace retake.app
+
+priv fn crowded(count: u64) -> State {
+    let s = loaded()
+    let .Some(t) = s.cur.take() else { return s }
+    t.lane_ids = ["part${i}" for i in 0..count]
+    t.lane_names = ["Part ${i + 1}" for i in 0..count]
+    t.blocks = [[] for _ in 0..count]
+    t.info = [LaneInfo { params: [Param { name: "pitch", unit: "Hz", lo: 80.0, hi: 320.0 }], shown: 1 } for _ in 0..count]
+    s.cur = .Some(t)
+    s.open = [false for _ in 0..count]
+    s.win_w = 1080.0
+    s.win_h = 720.0
+    s
+}
+
+test "arrangement colors reflect mute, multiple solos and a muted solo" {
+    let s = crowded(3)
+    assert lane_audible(s, 0) && lane_audible(s, 1) && lane_audible(s, 2)
+    update(mut s, Msg.Solo { lane: 0 })
+    assert lane_audible(s, 0) && !lane_audible(s, 1) && !lane_audible(s, 2)
+    update(mut s, Msg.Solo { lane: 1 })
+    update(mut s, Msg.Mute { lane: 0 })
+    assert !lane_audible(s, 0) && lane_audible(s, 1) && !lane_audible(s, 2)
+    for dark in [true, false] {
+        let p = palette(dark)
+        let silent = lane_palette(s, p, 0)
+        let solo = lane_palette(s, p, 1)
+        assert note_glow(silent) == 0.0 && note_glow(solo) > 0.0
+        assert lane_palette(s, p, 2).silenced
+        assert contrast(lane_hue(silent, 0), p.bg) >= 3.0
+        assert contrast(lane_hue(silent, 0), p.bg) < contrast(lane_hue(p, 0), p.bg)
+    }
+    update(mut s, Msg.Solo { lane: 0 })
+    update(mut s, Msg.Solo { lane: 1 })
+    assert !lane_audible(s, 0) && lane_audible(s, 1) && lane_audible(s, 2)
+}
+
+test "compact tracks stay above the channel and each visible header targets the matching lane" {
+    let s = crowded(11)
+    assert layout_of(s).after_lane == 11
+    update(mut s, Msg.ClickLane { lane: 2, shift: false })
+    let w = ui.Scene.open<Msg>(64, s.win_w, s.win_h)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    let main = ui.key("root").child("body").child("row").child("main")
+    let cols = main.child("upper").child("cols")
+    let down = cols.child("mixer").child("tracks").child("down")
+    step(mut w, mut sh, s)
+    let top = layout_of(s)
+    assert top.first_lane == 0 && top.after_lane == 7
+    let .Some(btn) = w.rect_of(down) else { assert false; return }
+    w.input_with(mut s, ui.Input.Down { x: btn.x + 10.0, y: btn.y + 10.0 }, draw, on)
+    w.input_with(mut s, ui.Input.Up { x: btn.x + 10.0, y: btn.y + 10.0 }, draw, on)
+    assert layout_of(s).first_lane == 1
+    step(mut w, mut sh, s)
+    w.input_with(mut s, ui.Input.Wheel { x: 60.0, y: 210.0, dx: 0.0, dy: -45.0, precise: true }, draw, on)
+    assert layout_of(s).first_lane == 0
+    step(mut w, mut sh, s)
+    s.focus = .Some(lane_button_id(6))
+    apply_focus(mut w, mut s)
+    step(mut w, mut sh, s)
+    w.input_with(mut s, ui.Input.Key { key: .Down }, draw, on)
+    step(mut w, mut sh, s)
+    assert layout_of(s).shows(7)
+    assert w.focused() == lane_button_id(7)
+    w.input_with(mut s, ui.Input.Wheel { x: 450.0, y: 210.0, dx: 0.0, dy: 400.0, precise: true }, draw, on)
+    step(mut w, mut sh, s)
+    let l = layout_of(s)
+    assert l.first_lane > 0 && l.after_lane == 11
+    assert w.rect_of(lane_button_id(0)).is_none()
+    assert curve_top(s, 2, 0).is_none()
+    let .Some(lower) = w.rect_of(main.child("lower")) else { assert false; return }
+    for lane in l.first_lane..l.after_lane {
+        let .Some(track) = w.rect_of(cols.child("time").child("content").child("lanes").index(lane)) else { assert false; return }
+        let .Some(header) = w.rect_of(lane_button_id(lane)) else { assert false; return }
+        assert header.y >= track.y && header.y + header.h <= track.y + track.h
+        assert track.y + track.h <= lower.y && track.h >= 32.0
+        drag_lane(mut s, lane, 0.1, 0.7)
+        assert s.select is .Some(sel) && sel.lane == .Some(lane)
+    }
+    update(mut s, Msg.FocusLane { lane: 0 })
+    assert layout_of(s).first_lane == 0 && s.focus == .Some(lane_button_id(0))
+    assert mark_button_at(s, layout_of(s), Select { start: 0.1, end: 0.7, lane: .Some(10) }).is_none()
+    update(mut s, Msg.ClickLane { lane: 2, shift: false })
+    assert layout_of(s).after_lane == 11 && layout_of(s).first_lane == 0
+}
+
+test "compact tracks always leave room for their automation with master and MIDI learn open" {
+    let n = retake.mixer.MAX_LANES
+    let s = crowded(n)
+    s.win_w = MIN_W
+    s.win_h = MIN_H
+    s.master_open = true
+    s.midi_learn = true
+    for lane in 0..n {
+        update(mut s, Msg.ClickLane { lane, shift: true })
+        let l = layout_of(s)
+        let heights = strip_heights(s)
+        assert l.shows(lane)
+        assert lane_top(l, heights, lane) + l.row_h + CURVE_H <= l.body_h - l.lower_h - 1.0
+        assert lane_top(l, heights, n) <= l.body_h - l.lower_h - 1.0
+        assert curve_top(s, lane, 0).is_some()
+    }
+    s.win_h = 1800.0
+    assert layout_of(s).first_lane == 0 && layout_of(s).after_lane == n
+}

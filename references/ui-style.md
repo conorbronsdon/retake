@@ -5,12 +5,23 @@ The user looked at the first window and asked for a much cleaner screen with les
 
 **Principle:** all sliders are hidden by default (user decision). At rest the screen shows the song. One click opens the sliders of one sound.
 
+## Native studio and replay
+
+These refinements take precedence over the earlier visual notes below.
+
+- Keep the Retake glyph, song title, folder link and take details together in the header. Reserve space for the native window controls. Use the same cool panels, rounded controls and orange highlights across the timeline, console and mark cards.
+- Use fine vertical peaks for the mix waveform. Preserve the high point of each column through zoom changes.
+- Dim muted tracks and tracks excluded by solo. Keep note shapes, marks and selection outlines legible. When space runs out, show a scrollable range of whole tracks above the channel strip. Keep the range and arrow keys beside Mix.
+- Completed marks have quiet outlines and hollow pins. Hover, focus or opening the mark restores the emphasis. Keep Replay and Remember available directly on kept cards.
+- Replay places each take on a common beat ruler. The top waveform follows the marked tracks, the lower one follows the mix. A shared playhead and the orange mark extent keep comparisons aligned. Show tracks returns the comparison to its compact card. Offer three explicit choices beside Try three and leave the original live until the person chooses.
+- Keep Love beside Mark on the selection. Store references and named examples in the Rules panel. Draw energy uses the full width and shows a bar-aligned target above the mix and arrangement. Send makes whole-song scope explicit.
+
 ## Light on dark glass (user decision of 2026-12-27: "it should look like the future")
 This section wins over the sections below where they differ. The layout, the controls and the jobs of the colors stay.
 - **Surfaces:** a deep blue-black background (cool white in the light theme). Bars and side panel are one step lighter. Menus, the mark field and the drag label float: a soft gradient, a thin edge, a shadow (`glass` in `app/theme.blood`).
 - **Clips:** the lane hue falls from the top to the bottom of a clip. 7 pt corners. A track header is flat: only its 4 pt bar at the left has the hue (user decision of 2026-12-27).
 - **Notes:** an upper edge that catches the light, and a glow of 6 pt in the hue of the note. A selected note glows more. The notes of a chord glow less, so their gaps stay visible.
-- **Waveform:** bright in the middle, quiet at the edges. It stays neutral.
+- **Waveform:** fine columns on the neutral mix row. Keep individual transients visible.
 - **Playhead:** a clean 1 pt line in the text color. No glow, no trail (user decision of 2026-12-27).
 - **Transport:** a light play disc, the position in 28 pt light digits, and "Hold to mark" in orange, because it makes a mark. Below 1040 pt the display drops tempo and meter.
 - **Groups of choices** (tabs, Now and Before): a groove with a raised key for the present choice. No square brackets.
@@ -23,7 +34,7 @@ This section wins over the sections below where they differ. The layout, the con
 ## Studio layout (user decision of 2026-12-27: "a little bit more like Cubase or Logic")
 This section wins over the sections below where they differ.
 - **Top rows:** Sections (arrangement boxes, 24 pt), Bars (ruler with numbers and ticks, 24 pt), Marks (28 pt), Mix (72 pt). Their names stand in the track column.
-- **Track header:** panel color, 4 pt color bar, track number, name with meter, Mute and Solo as keys. The open track is brighter.
+- **Track header:** panel color, 4 pt color bar, track number, name with meter, then the keys (Arm or `+`, Mute, Solo). A key at rest has a quiet face and no outline. The name is level with the keys. The open track is brighter.
 - **Clips:** a rounded box in the lane hue with a 15 pt name bar. The name loses the lane name. Notes stay below the name bar. A row under 44 pt has no name bar.
 - **Grid:** bars and beats behind the notes. The step follows the zoom: at least 18 pt between lines.
 - **Automation lanes:** the curves of an open track stand directly below it, 44 pt each, with a faint fill. The timeline and the playhead run through them.
@@ -119,6 +130,7 @@ This section wins over "Select first, then mark" for a drag on a note.
 - Give Moment a line for the title and code only when there is a selection. Leave the remaining space to the tracks.
 
 ## Side panel, bars
+- Keep Marks, Takes, Rules and Code in one row, including in the narrow drawer. In Takes, keep playback and restore controls above the scrolling list. Label the current take and the preview separately. Selecting a take only previews it. Require a separate confirmation to restore the song or one named track.
 - Active tab in text color, the others muted. No tab boxes.
 - A mark card is words plus one state line. Buttons show only on the open card. Only the card that needs a decision gets a tint.
 - With no marks, one muted sentence.
@@ -135,18 +147,28 @@ User decision: clips show what drives the code. See "Parameter curves" in CONTRA
 User decision: more color, with good practice. Color has three jobs, and each hue has only one of them.
 
 **1. Lane identity.** Each lane has one hue, in this fixed order, never by rank or by what is visible:
-| Lane | Hue | Dark (on #16171a) | Light (on #fafaf9) |
+| Lane | Hue | Dark (on #0a0d13) | Light (on #f6f8fc) |
 |---|---|---|---|
 | 1 | blue | #338ced | #257de0 |
 | 2 | aqua | #00a888 | #008f79 |
 | 3 | violet | #9887ef | #6a4ce2 |
 | 4 | magenta | #e24d8b | #d1487f |
 | 5 | green | #0aac23 | #3d8a00 |
-| 6 and more | neutral | #8a90a0 | #6f7480 |
+| 6 | cyan | #00b9d9 | #0081a1 |
+| 7 | orchid | #c77dec | #9b44b6 |
+| 8 | olive | #b1ba3a | #7c8200 |
+| 9 | periwinkle | #7f9bff | #4a5ebd |
+| 10 | mint | #43d6a4 | #00734a |
+| 11 | rose | #f8779b | #ab2252 |
+| 12 | sky | #6ac2f9 | #22699f |
+| 13 | lilac | #de9bf1 | #914989 |
+| 14 | lime | #89d15e | #296e25 |
+| 15 | slate | #97c6c8 | #4a6f76 |
+| 16 | lavender | #c5bef9 | #775fa7 |
 
 The order is tested for contrast (3:1 or more) and color blindness between neighbors. Do not change one value alone; test the whole set again.
-- Uses the lane hue: notes, a 3 pt bar left of the lane name, the level meter, the curves of the open lane, the clip area (8% dark, 6% light).
-- Shade inside a note stays in its hue. Dark theme: from 75% hue on the background up to the hue mixed with 25% white. Light theme: from the hue to the hue mixed with 35% black. Every step keeps 3:1.
+- Uses the lane hue: notes, a 4 pt bar left of the lane name, the level meter, the curves of the open lane, the clip area (15% to 7.5% dark, 9% to 4.5% light).
+- Shade inside a note stays in its hue. Dark theme: from 80% hue on the background up to the hue mixed with 36% white. Light theme: from the hue to the hue mixed with 35% black. Every step keeps 3:1.
 
 **2. Accent orange** (#ff9f43 dark, #a84a00 light): a mark, or a value that you locked. It is never a lane color. Yellow and red are too close to it, so no lane uses them. A plain selection does not use it.
 - The app also uses orange for a suggested value, for a lost sound device and for the name of an older take that plays.

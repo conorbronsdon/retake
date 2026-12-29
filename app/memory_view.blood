@@ -1,0 +1,104 @@
+namespace retake.app
+
+/// Keep Mark at the end of the range. Leave space for Unlock on a hand edit.
+fn love_button(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, x: f32, y: f32) {
+    let width: f32 = 58.0
+    let extra = if picked_locked(s) { UNLOCK_W + 4.0 } else { 0.0 }
+    let right = x + MARK_BTN_W + 4.0 + if x - extra < lay.time_x { extra } else { 0.0 }
+    let left = if right + width <= strip_width(lay, s.drawer) { right } else { x - extra - width - 4.0 }
+    if left < lay.time_x { return }
+    let at = v.style(ui.Style { pad: ui.Insets { left, top: y, right: 0.0, bottom: 0.0 } })
+    v.col("love_at", ui.Box { w: .Fixed { pt: left + width }, style: at }) { mut v =>
+        let st = v.style(ui.Style {
+            font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(p.accent), bg: .Some(p.fill),
+            hover_bg: .Some(p.track), border: .Some(p.track), border_w: 1.0, radius: 7.0,
+            text_align: .Some(ui.TextAlign.Center), pad: ui.Insets.zero(), focus_for: v.scope_id().child("love"),
+        })
+        v.button_box("love", "♥ Love", .Fixed { pt: width }, .Fixed { pt: 24.0 }, st, Msg.Memory { action: .Love })
+    }
+}
+
+fn remember_button(mut v: ui.View<Msg>, s: State, p: Palette, m: retake.song.Mark) {
+    for e in s.memory.examples {
+        if e.mark == m.id && e.before_take == m.take && m.offered_take == .Some(e.after_take) {
+            text_button(mut v, "forget", "Forget", 68.0, p.muted, p, Msg.Memory { action: .Forget { mark: m.id } })
+            return
+        }
+    }
+    if s.naming is .Some(n) && n.mark == m.id { return }
+    small_button(mut v, "remember", "Remember", p, Msg.Memory { action: .Remember { mark: m.id } })
+}
+
+fn example_name_id(s: State, mark: u64) -> ui.Id {
+    card_id(layout_of(s).side_inline, mark).child("name_example").child("name")
+}
+
+fn example_name(mut v: ui.View<Msg>, s: State, p: Palette, m: retake.song.Mark) {
+    let .Some(n) = s.naming else { return }
+    if n.mark != m.id { return }
+    v.col("name_example", ui.Box { w: .Fixed { pt: 296.0 }, gap: 6.0 }) { mut v =>
+        v.text("title", "Name this before and after", text_st(mut v, 13.0, p.text))
+        v.field("name", "Example name", n.name, ui.FieldSpec { w: .Fill }, { move text => Msg.Memory { action: .Type { text } } })
+        v.on_key(.Enter, ui.Mods {}, Msg.Memory { action: .Save })
+        v.on_key(.Escape, ui.Mods {}, Msg.Memory { action: .CancelName })
+        v.row("buttons", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            if !n.name.trim().is_empty() { small_button(mut v, "save", "Save", p, Msg.Memory { action: .Save }) }
+            text_button(mut v, "cancel", "Cancel", 60.0, p.muted, p, Msg.Memory { action: .CancelName })
+        }
+    }
+}
+
+priv fn moment_handle(mut v: ui.View<Msg>, p: Palette, index: u64, source: retake.song.Moment) {
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(p.text), bg: .Some(p.tint),
+        hover_bg: .Some(p.track), radius: 8.0, text_align: .Some(ui.TextAlign.Left),
+        pad: ui.Insets.all(10.0), focus_for: v.scope_id().child("moment"),
+    })
+    v.button_box("moment", "♥  ${moment_label(source)}", .Fixed { pt: 246.0 }, .Hug, st, Msg.Memory { action: .Use { index } })
+    v.on_input(|move ev: ui.InputEvent| -> ui.Reply<Msg> {
+        let x = ev.rect.x + ev.x
+        let y = ev.rect.y + ev.y
+        match ev.kind {
+            .Down { .. } => .Send(Msg.Memory { action: .Down { index, x, y } }),
+            .Move => .Send(Msg.Memory { action: .Move { x, y } }),
+            .Up { .. } => .Send(Msg.Memory { action: .Up { x, y } }),
+            .Cancel => .Send(Msg.Memory { action: .CancelDrag }),
+            _ => .Pass,
+        }
+    })
+}
+
+fn memory_panel(mut v: ui.View<Msg>, s: State, p: Palette) {
+    let heading = v.style(ui.Style { font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD), color: .Some(p.text) })
+    v.col("moments", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+        v.text("title", "More like this", heading)
+        let hint = if s.memory.moments.is_empty() { "Select a passage and click Love to save it here." }
+            else { "Drag a reference onto a track, or select a passage and click a reference." }
+        line(mut v, "hint", hint, 13.0, p.muted, 320.0)
+        for k in 0..s.memory.moments.len() {
+            let index = s.memory.moments.len() - k - 1
+            v.row_ix(index, ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                moment_handle(mut v, p, index, s.memory.moments[index])
+                text_button(mut v, "remove", "Remove", 72.0, p.muted, p, Msg.Memory { action: .Remove { index } })
+            }
+        }
+    }
+    hline(mut v, "split", p)
+    v.col("examples", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+        v.text("title", "Musical memory", heading)
+        line(mut v, "hint", "Click Remember on a kept mark to guide future edits in this song.", 13.0, p.muted, 320.0)
+        for e in s.memory.examples {
+            let active = mark_index(s, e.mark) is .Some(i) && e.active(s.marks[i])
+            v.row_ix(e.mark, ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                v.col("example", ui.Box { w: .Fixed { pt: 246.0 }, gap: 3.0 }) { mut v =>
+                    line(mut v, "name", e.name, 14.0, p.text, 246.0)
+                    let suffix = if active { "" } else { "  ·  Inactive" }
+                    line(mut v, "where", "Mark ${e.mark}  ·  Take ${e.before_take} → ${e.after_take}${suffix}", 12.0, p.muted, 246.0)
+                }
+                text_button(mut v, "forget", "Forget", 72.0, p.muted, p, Msg.Memory { action: .Forget { mark: e.mark } })
+            }
+        }
+    }
+    hline(mut v, "end", p)
+    v.text("song_rules", "Song rules", heading)
+}

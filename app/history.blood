@@ -1,0 +1,114 @@
+namespace retake.app
+
+@derive(Copy, Eq)
+pub enum HistoryMode { Browse, Song, Tracks, Rebuild }
+
+pub struct History {
+    mode: HistoryMode = .Browse
+    base: u64 = 0
+    source: u64 = 0
+    lane: Option<u64> = .None
+    busy: bool = false
+    opening: u64 = 0
+    error: str = ""
+}
+
+@derive(Copy)
+pub enum HistoryAction {
+    Play { take: u64 }
+    Prepare { mode: HistoryMode, source: u64 }
+    Select { lane: u64 }
+    Confirm
+    Cancel
+}
+
+fn history_busy(s: State, msg: Msg) -> bool {
+    if !s.history.busy { return false }
+    match msg {
+        .TogglePlay | .Rewind | .DismissNotice | .Continue | .Devices { .. } |
+        .Midi { .. } | .MidiAt { .. } | .MidiDevices { .. } | .PrepUpdateStatus { .. } => false,
+        _ => true,
+    }
+}
+
+fn history_matches(s: State) -> bool {
+    if !(s.cur is .Some(t) && t.take == s.history.base) { return false }
+    if s.history.mode == .Rebuild { return true }
+    s.viewing == s.history.source && s.offer is .Some(o) && o.take == s.viewing
+}
+
+fn history_action(mut s: State, action: HistoryAction) {
+    if s.history.busy || s.history.opening != 0 { return }
+    match action {
+        .Play { take } => {
+            if s.recording.is_some() { return }
+            let switch = heard(s) != .Some(take)
+            if s.cur is .Some(c) && c.take == take { s.b_on = false }
+            else if s.offer is .Some(o) && o.take == take { s.b_on = true }
+            else { return }
+            if !switch || !s.playing { update(mut s, Msg.TogglePlay) }
+        },
+        .Cancel => s.history = History {},
+        .Prepare { mode, source } => {
+            let .Some(t) = s.cur else { return }
+            if source == t.take || source == 0 { return }
+            s.history = History { mode, source, base: t.take }
+            if !history_matches(s) { s.history = History {} }
+        },
+        .Select { lane } => {
+            if s.history.mode == .Tracks && s.offer is .Some(o) && lane < o.lane_ids.len() {
+                s.history.lane = .Some(lane)
+            }
+        },
+        .Confirm => {
+            let mode = s.history.mode
+            if mode == .Browse { return }
+            if !history_matches(s) {
+                s.history = History {}
+                s.notice = "The take changed. Choose a take again."
+                return
+            }
+            if s.recording.is_some() || !s.pending.is_empty() || !s.clip_pending.is_empty() ||
+                !s.shuffle_pending.is_empty() || !s.track_pending.is_empty() || !s.rec_patterns.is_empty() ||
+                s.note_drag.is_some() || s.clip_drag.is_some() {
+                s.notice = "Finish your current edit before switching takes."
+                return
+            }
+            let lane = ""
+            if mode == .Tracks {
+                let .Some(o) = s.offer else { return }
+                let .Some(i) = s.history.lane else { return }
+                if i >= o.lane_ids.len() || o.lane_ids[i].is_empty() { return }
+                lane = o.lane_ids[i].clone()
+            }
+            s.b_on = false
+            s.take_menu = false
+            s.history.busy = true
+            let job = HistoryJob { base: s.history.base, source: s.history.source, lane, rebuild: mode == .Rebuild }
+            s.out.push(.Io { cmd: .History { job } })
+        },
+    }
+}
+
+fn history_done(mut s: State, error: str) {
+    let source = s.history.source
+    let mode = s.history.mode
+    s.history = History {}
+    s.out.push(.Io { cmd: .ListTakes })
+    if !error.is_empty() {
+        s.notice = error.clone()
+        s.history.error = error.clone()
+        return
+    }
+    // Route a rebuilt render through normal preview selection. Its levels may arrive later.
+    if mode == .Rebuild { update(mut s, Msg.OpenTake { n: source }); return }
+    // Hand edits refer to the old arrangement. Mixer history is independent.
+    let i: u64 = 0
+    while i < s.undo.len() {
+        match s.undo[i] {
+            .Mix { .. } | .Band { .. } | .Chain { .. } => i += 1,
+            _ => if (try s.undo.remove(i)).is_err() { s.undo = [] },
+        }
+    }
+    s.notice = if mode == .Song { "Take ${source} is current." } else { "Restored one track from take ${source} in a new take." }
+}

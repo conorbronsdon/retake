@@ -221,7 +221,7 @@ test "songs declaring load_band receive the song folder and fingerprint samples/
     let band_src = "namespace song.sam\npub fn load_band(song_dir: str) -> Band { Band {} }\n"
     assert has_load_band(band_src)
     let loaded = program("song.sam", false, true)
-    assert loaded.contains("load_band(if args.len() == 3 { args[2] } else { args[0] })?")
+    assert loaded.contains("load_band(if args.len() >= 3 { args[2] } else { args[0] })?")
     assert loaded.contains("render_song(kit, args[0], args[1])")
     assert loaded.contains("WithBuiltins.for_sounds(load_band(args[1])?,")
 

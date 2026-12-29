@@ -1,0 +1,26 @@
+namespace retake.app
+
+test "export uses only matching dry audio, with current controls and the full tail" {
+    provide { std.sys.Host } {
+        let dir = temp()
+        defer drop_dir(dir)
+        song_fixture(dir)
+        let mix = retake.mixer.default_state(lane_names_fixture().view_of())
+        let loaded = load_take(dir, 1, mix)?
+        mix.set_by_hand("bass", .Pan, 35.0)
+        let expected = retake.mixer.render_mix(loaded.set, mix, loaded.view.lane_ids.view_of(), loaded.view.tempo, 48000)
+        let slots: Vec<MeasureSlot> = [MeasureSlot { take: 1, stamp: 10, set: loaded.set, ids: loaded.view.lane_ids, tempo: loaded.view.tempo, valid: true }]
+        assert expected.len() == 2 * (192000 + 48000)
+        let disk = export_samples(dir, 1, 0, mix, [])?
+        assert disk == expected
+        // The matching slot remains usable even with no PCM on disk.
+        std.sys.Fs.remove(std.path.join(retake.song.cache_dir(dir, 1), "bass.f32"))?
+        let cached = export_samples(dir, 1, 10, mix, slots)?
+        assert cached == expected
+        let stale = try { let _ = export_samples(dir, 1, 11, mix, slots)?; true } catch { _ => false }
+        assert !stale
+        slots[0].set.trim_db = -3.0
+        let trimmed = try { let _ = export_samples(dir, 1, 10, mix, slots)?; true } catch { _ => false }
+        assert !trimmed
+    }
+}

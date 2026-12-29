@@ -1,0 +1,194 @@
+namespace retake.app
+
+test "replay reads just the marked passage, matches levels, and leaves the song untouched" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = temp()
+        defer drop_dir(dir)
+        song_fixture(dir)
+        render(dir,2,0.07)
+        let mix = retake.mixer.default_state(lane_names_fixture().view_of())
+        mix.set_by_hand("bass",.Mute,1.0)
+        let job = ReplayJob { ticket: 4, takes: [1,2], lanes: ["bass"], start: 1.0, end: 1.5, mix }
+        let (view,audio) = prepare_replay(dir,job)?
+        assert view.frames == 72000 && view.rows.len() == 2 && view.rows[0].notes.len() == 1
+        assert audio.samples.len() == 4 && audio.samples[0].len() == 144000
+        assert job.mix.value("bass",.Mute) == 1.0 && audio.samples[1][12002].abs() > 0.001
+        assert audio.samples[0][0] == 0.0 && audio.samples[2][143999] == 0.0
+        assert (audio.samples[1][12002]-audio.samples[3][12002]).abs() < 0.001
+        assert !retake.song.file_exists(std.path.join(dir,"mixer.json"))
+        job.takes[1] = 77
+        assert (try prepare_replay(dir,job)).is_err()
+    }
+}
+
+test "replay switches in time and loops the pair without touching transport" {
+    let a = ReplayBuffers { ticket: 3, frames: 500, samples: [
+        Vec.filled(1000u64,0.1f32),Vec.filled(1000u64,0.2f32),Vec.filled(1000u64,0.3f32),Vec.filled(1000u64,0.4f32),
+    ] }
+    let player = ReplayPlayer { buffers: a }
+    let out = Vec.filled<f32>(600,0.0)
+    let cmd = ReplayControl { ticket: 3,run: 1,repeat: true }
+    player.set(cmd)
+    assert player.fill(mut out.items.slice_mut(0,600))
+    assert player.frame == 300 && out[0] == 0.1
+    assert player.fill(mut out.items.slice_mut(0,600))
+    assert out[398] == 0.1 && out[400] == 0.3 && player.frame == 100
+    cmd.solo = true
+    cmd.switch += 1
+    player.set(cmd)
+    assert player.fill(mut out.items.slice_mut(0,600))
+    assert player.side == 0 && player.frame == 400 && out[590] == 0.2
+    for _ in 0..3u64 { assert player.fill(mut out.items.slice_mut(0,600)) }
+    assert player.side == 0 && player.frame == 300
+    cmd.repeat = false
+    player.set(cmd)
+    for _ in 0..3u64 { assert player.fill(mut out.items.slice_mut(0,600)) }
+    assert player.done == 1 && out[598] == 0.0 && !player.fill(mut out.items.slice_mut(0,600))
+}
+
+test "replay of an older mark ignores late results and preserves playhead, loop and take" {
+    let s = loaded()
+    let m = retake.song.Mark { id: 8,state: .Kept,take: 44,offered_take: .Some(45),words: "earlier",lanes: ["bass"],range: retake.song.MarkRange { from: "1.1.1",to: "1.2.1",seconds: [retake.song.Seconds { s: 0.0 },retake.song.Seconds { s: 0.5 }] },measured: Map.new(),question: .None,reply: .None,summary: .None }
+    s.marks = [m]
+    s.pos = 2.5
+    s.loop_on = .Some(Select { start: 1.0,end: 3.0,lane: .None })
+    s.out = []
+    update(mut s,.Preview { action: .Open { id: 8 } })
+    assert s.out.len() == 1 && s.out[0] is .LoadReplay { job } && job.takes == [44u64,45u64]
+    let ticket = s.replay.cmd.ticket
+    update(mut s,.Close)
+    apply_event(mut s,.ReplayReady { ticket,view: ReplayView { error: "missing" } })
+    assert s.replay.id == 0 && s.replay.view.error.is_empty()
+    assert s.cur is .Some(t) && t.take == 1 && s.pos == 2.5 && s.loop_on is .Some(r) && r.start == 1.0
+}
+
+test "native replay button, worker, producer and return keep the same song loaded" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = temp()
+        defer drop_dir(dir)
+        song_fixture(dir)
+        render(dir,2,0.07)
+        let m = retake.song.create_mark(dir,retake.song.NewMark {
+            start: retake.song.Seconds { s: 1.0 },end: retake.song.Seconds { s: 1.5 },lanes: ["bass"],words: "A shorter note",
+        })?
+        m.take = 1
+        m.state = .Kept
+        m.offered_take = .Some(2)
+        let s = loaded()
+        s.marks = [m]
+        s.pos = 0.75
+        let w = ui.Scene.open<Msg>(64,1440.0,900.0)
+        w.prefer(ui.MotionPref.Instant)
+        let sh = ui.FakeShell {}
+        step(mut w,mut sh,s)
+        let .Some(box) = w.rect_of(card_id(true,1).child("review").child("play")) else { assert false; return }
+        w.input_with(mut s,ui.Input.Down { x: box.x+10.0,y: box.y+10.0 },draw,on)
+        w.input_with(mut s,ui.Input.Up { x: box.x+10.0,y: box.y+10.0 },draw,on)
+        assert s.replay.id == 1 && s.out.len() == 1
+        let .LoadReplay { job } = s.out[0] else { assert false; return }
+        let bus = ReplayPipe.new()
+        let events = std.sync.Channel<IoEvent>.new(0)
+        bus.submit(job)
+        scope {
+            let worker = fork { replay_worker(dir,bus,events) }
+            if (try events.recv()) is .Ok(ev) { apply_event(mut s,move ev) }
+            let _ = bus.jobs.try_send(.None)
+            std.tasks.Task.join_ok(move worker)
+        }
+        let cmd = ReplayControl {}
+        let player = ReplayPlayer {}
+        let block: [f32; 512] = [0.0; 512]
+        let _ = sync_replay(mut s,bus,mut cmd)
+        assert replay_block(mut player,bus,mut block) && block[510].abs() > 0.001
+        assert player.side == 0 && player.frame == 256
+        step(mut w,mut sh,s)
+        let stage = ui.key("root").child("body").child("row").child("main").child("listen")
+        let .Some(side) = w.rect_of(stage.index(1).child("hit")) else { assert false; return }
+        w.input_with(mut s,ui.Input.Down { x: side.x+50.0,y: side.y+30.0 },draw,on)
+        w.input_with(mut s,ui.Input.Up { x: side.x+50.0,y: side.y+30.0 },draw,on)
+        let _ = sync_replay(mut s,bus,mut cmd)
+        assert replay_block(mut player,bus,mut block) && player.side == 1 && player.frame == 512
+        update(mut s,.Close)
+        let _ = sync_replay(mut s,bus,mut cmd)
+        assert !replay_block(mut player,bus,mut block)
+        assert player.buffers.samples.is_empty() && player.buffers.ticket == 0
+        assert s.pos == 0.75 && heard(s) == .Some(1)
+        std.sync.Channel.close_drain(move events) { move item => let _ = item }
+        ReplayPipe.close(move bus)
+    }
+}
+
+test "replay can hear one draft and reach the last beat of a long mark" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = temp()
+        defer drop_dir(dir)
+        song_fixture(dir)
+        let _ = retake.song.ensure_first_take(dir)?
+        let m = retake.song.create_mark(dir,retake.song.NewMark {
+            start: retake.song.Seconds { s: 0.0 },end: retake.song.Seconds { s: 3.0 },words: "Snapshot",
+        })?
+        let s = loaded()
+        s.marks = [m]
+        update(mut s,.Preview { action: .Open { id: 1 } })
+        let .LoadReplay { job } = s.out[0] else { assert false; return }
+        assert job.takes == [1u64]
+        let (one,_) = prepare_replay(dir,job)?
+        assert one.rows.len() == 1 && one.unchanged == 0
+        let cache = retake.song.cache_dir(dir,1)
+        let info = retake.song.load_render(cache)?
+        info.frames = 17*48000
+        retake.song.write_json(retake.song.render_info_path(cache),info)?
+        let data = Vec.filled<f32>(2*info.frames,0.0)
+        data[16*96000+2400] = 0.5
+        for lane in info.lanes { retake.song.write_f32(std.path.join(cache,lane.file),data.view_of())? }
+        let last = job.clone()
+        last.end = 17.0
+        last.page = 1
+        let (view,_) = prepare_replay(dir,last)?
+        assert view.page == 1 && view.pages == 2 && view.frames == 48000
+        assert view.first_beat == 32 && view.left == 0.0 && view.right == 1.0
+        assert view.rows[0].peaks[12] > 0.0
+        last.page = 2
+        assert (try prepare_replay(dir,last)).is_err()
+        apply_event(mut s,.Marks { marks: [] })
+        assert s.replay.id == 0
+    }
+}
+
+test "parallel replay batches preserve order, level matching, duplicate modes and cancellation" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = temp()
+        defer drop_dir(dir)
+        song_fixture(dir)
+        render(dir,2,0.07)
+        let mix = retake.mixer.default_state(lane_names_fixture().view_of())
+        let job = ReplayJob { ticket: 5, takes: [1,2], lanes: ["bass"], start: 1.0, end: 1.25, mix }
+        let (pair,reference) = prepare_replay(dir,job)?
+        job.takes = [1,2,2,1]
+        let (view,audio) = prepare_replay(dir,job)?
+        assert view.rows.len() == 4 && view.unchanged == 0 && audio.samples.len() == 8
+        for i in 0..4u64 {
+            let from = if i < 2 { i } else { 3-i }
+            assert view.rows[i].take == job.takes[i]
+            assert view.rows[i].peaks == pair.rows[from].peaks && view.rows[i].context == pair.rows[from].context
+            assert audio.samples[i*2] == reference.samples[from*2]
+            assert audio.samples[i*2+1] == reference.samples[from*2+1]
+        }
+        job.lanes = []
+        job.takes = [1,1]
+        let (whole,stereo) = prepare_replay(dir,job)?
+        assert whole.unchanged == 2 && whole.rows[0].context == whole.rows[0].peaks
+        assert stereo.samples.len() == 4 && stereo.samples[0] == stereo.samples[1] && stereo.samples[0] == stereo.samples[3]
+        let bus = ReplayPipe.new()
+        bus.submit(job)
+        let old = job.clone()
+        job.ticket += 1
+        bus.submit(job)
+        assert (try prepare_replay_current(dir,old,bus.wanted)).is_err()
+        let closed = loaded()
+        let last = ReplayControl { ticket: job.ticket }
+        let _ = sync_replay(mut closed,bus,mut last)
+        assert bus.wanted.load(std.sync.Ordering.Acquire) == 0
+        ReplayPipe.close(move bus)
+    }
+}

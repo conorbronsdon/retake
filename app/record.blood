@@ -119,6 +119,10 @@ pub fn toggle_record(mut s: State) {
     }
     let .Some(_) = s.cur else { return }
     if lane_count(s) == 0 { return }
+    if s.b_on || s.history.opening != 0 {
+        s.notice = "Return to the current take before recording."
+        return
+    }
     // Arm the already-armed lane, else the open strip, else the selected lane, else lane 0.
     let lane: u64 = if s.armed is .Some(l) && l < lane_count(s) {
         l

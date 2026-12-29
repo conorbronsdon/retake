@@ -3,6 +3,7 @@
 namespace retake.app
 
 pub enum Action {
+    LoadReplay { job: ReplayJob }
     UpdateRetake { request: str }
     RestartRetake
     Io { cmd: IoCmd }
@@ -58,9 +59,14 @@ pub enum Pointer {
 }
 
 @derive(Copy, Eq)
-pub enum Tab { Marks, Rules, Code }
+pub enum Tab { Marks, Takes, Rules, Code }
 
 pub enum Msg {
+    History { action: HistoryAction }
+    Memory { action: MemoryAction }
+    Energy { action: EnergyAction }
+    Preview { action: ReplayAction }
+    Variant { action: VariantAction }
     TogglePlay
     /// Arrow keys: a beat, or a bar with Shift.
     Arrow { dir: i32, bar: bool }
@@ -88,6 +94,8 @@ pub enum Msg {
     ChooseSound { sound: str }
     PrepUpdateStatus { status: PrepStatus }
     TrackMenu
+    DeleteMenu
+    DeleteFromMenu { take: u64, id: str }
     AudioClip { lane: Option<u64>, note: Option<u64> }
     AddTrack { id: str, name: str, sounds: Vec<str> }
     DeleteTrack { lane: u64 }
@@ -118,6 +126,7 @@ pub enum Msg {
     /// A pointer press on a lane name. Shift keeps other lanes open.
     ClickLane { lane: u64, shift: bool }
     FocusLane { lane: u64 }
+    ScrollLanes { dy: f32, precise: bool }
     OpenMaster
     Mixer
     MixPage { page: u64 }
@@ -230,7 +239,14 @@ pub struct Field { pub mark: MarkRef, pub words: str, pub sel: Select }
 pub struct Typing { pub inst: u64 = 0, pub lane: u64, pub control: retake.mixer.Control, pub text: str }
 
 pub struct State {
+    pub memory: retake.song.Memory = retake.song.Memory {}
+    pub naming: Option<Naming> = .None
+    pub moment_drag: Option<MomentDrag> = .None
+    pub energy: Energy = Energy {}
+    pub replay: Replay = Replay {}
+    pub replay_seq: u64 = 0
     pub takes: Vec<TakeItem> = []
+    pub history: History = History {}
     pub take_menu: bool = false
     /// The macOS menu bar has Settings, Export, the takes and the side panel. The folder link stays below the window drag area.
     pub native_menu: bool = false
@@ -275,6 +291,7 @@ pub struct State {
     pub armed_sound: Map<str, str> = Map.new()
     pub sound_menu: bool = false
     pub track_menu: bool = false
+    pub track_deleting: bool = false
     pub midi_learn: bool = false
     pub learn_target: Option<LearnTarget> = .None
     pub midi_map_open: bool = false
@@ -314,6 +331,11 @@ pub struct State {
     pub windows: Vec<WindowTarget> = []
     pub window_serial: u64 = 0
     pub last_open: u64 = 0
+    pub lane_start: u64 = 0
+    pub lane_anchor: u64 = 0
+    pub wheel_y: f32 = 0.0
+    pub mark_focus: Option<u64> = .None
+    pub last_focus: ui.Id = ui.Id.none()
     pub typing: Option<Typing> = .None
     pub span: Span = Span { t0: 0.0, dur: 1.0 }
     pub playing: bool = false
@@ -409,6 +431,15 @@ pub fn lane_name(s: State, lane: u64) -> str {
     ""
 }
 
+/// Same mute and solo rule as the live mixer, including multiple simultaneous solos.
+fn lane_audible(s: State, lane: u64) -> bool {
+    let .Some(t) = s.cur else { return false }
+    if lane >= t.lane_ids.len() || s.mix.value(t.lane_ids[lane], .Mute) >= 0.5 { return false }
+    if s.mix.value(t.lane_ids[lane], .Solo) >= 0.5 { return true }
+    for id in t.lane_ids { if s.mix.value(id, .Solo) >= 0.5 { return false } }
+    true
+}
+
 pub fn song_seconds(s: State) -> f32 {
     match s.cur { .Some(v) => v.seconds(), .None => 0.0 }
 }
@@ -417,7 +448,7 @@ pub fn song_seconds(s: State) -> f32 {
 pub fn curve_rows(s: State, lane: u64) -> u64 {
     let .Some(t) = s.cur else { return 0 }
     if lane >= t.info.len() || t.info[lane].params.is_empty() { return 0 }
-    let lower: f32 = if s.master_open { 208.0 } else { 152.0 }
+    let lower: f32 = CLOSED_LOWER_H + CHANNEL_H + if s.master_open { LINE_STRIP_H } else { 0.0 } + if s.midi_learn { 36.0 } else { 0.0 }
     let strips = std.num.max(open_strips(s), 1).to_f32()
     let room = s.win_h - 48.0 - 72.0 - 1.0 - lower - 148.0 - lane_count(s).to_f32() * 32.0
     let fit = std.num.clamp(std.f32.floor(room / (strips * 44.0)), 1.0, 4.0).to_u64()
@@ -443,9 +474,34 @@ pub fn open_strips(s: State) -> u64 {
 }
 
 pub fn layout_of(s: State) -> Layout {
+    let heights = strip_heights(s)
     let total: f32 = 0.0
-    for h in strip_heights(s) { total = total + h }
-    layout(s.win_w, s.win_h, lane_count(s), total, if s.master_open { 1 } else { 0 }, strip_lane(s).is_some(), s.midi_learn)
+    for h in heights { total = total + h }
+    let l = layout(s.win_w, s.win_h, lane_count(s), total, if s.master_open { 1 } else { 0 }, strip_lane(s).is_some(), s.midi_learn)
+    fit_lanes(l, heights, s.lane_start, s.lane_anchor)
+}
+
+fn reveal_lane(mut s: State, lane: u64) {
+    if lane >= lane_count(s) { return }
+    s.lane_start = layout_of(s).first_lane
+    s.lane_anchor = lane
+    s.wheel_y = 0.0
+}
+
+priv fn scroll_lanes(mut s: State, dy: f32, precise: bool) {
+    if dy == 0.0 || s.drag.is_some() || s.clip_drag.is_some() || s.note_drag.is_some() || s.curve_drag.is_some() { return }
+    let l = layout_of(s)
+    if l.after_lane == 0 || (l.first_lane == 0 && l.after_lane == lane_count(s)) { return }
+    if !precise || s.wheel_y * dy < 0.0 { s.wheel_y = 0.0 }
+    s.wheel_y = s.wheel_y + if precise { dy } else if dy < 0.0 { -l.row_h } else { l.row_h }
+    let steps = (s.wheel_y.abs() / l.row_h).to_u64()
+    if steps == 0 { return }
+    let first = if dy > 0.0 { std.num.min(l.first_lane + steps, lane_count(s) - 1) } else { l.first_lane - std.num.min(l.first_lane, steps) }
+    s.wheel_y = s.wheel_y - steps.to_f32() * l.row_h * if dy > 0.0 { 1.0 } else { -1.0 }
+    s.lane_start = first
+    s.lane_anchor = first
+    s.hover = .None
+    point_at_mark(mut s, .None)
 }
 
 /// A fitted view always shows the whole take, including on narrow screens.
@@ -782,6 +838,7 @@ pub fn release_mark(select: Option<Select>, field_open: bool, held_ns: u64, star
 
 /// The range on screen, and whether it is a mark now because its field is open.
 pub fn shown_select(s: State) -> Option<(Select, bool)> {
+    if s.moment_drag is .Some(d) && d.target is .Some(sel) { return .Some((sel, true)) }
     if s.field is .Some(f) { return .Some((f.sel, true)) }
     match s.select { .Some(sel) => .Some((sel, false)), .None => .None }
 }
@@ -802,16 +859,27 @@ priv fn discard_field(mut s: State) {
 }
 
 /// A new draft for the selection, with the field open. Playback goes on.
-pub fn open_field(mut s: State, sel: Select) {
+pub fn open_field(mut s: State, sel: Select, reference: Option<retake.song.Moment> = .None) {
     leave_field(mut s)
-    let end = std.f32.max(sel.end, sel.start + 0.1)
+    let end = if reference.is_some() && sel.end > sel.start { sel.end } else { std.f32.max(sel.end, sel.start + 0.1) }
     let range = Select { start: sel.start, end, lane: sel.lane, param: sel.param }
     s.ticket += 1
     let lanes: Vec<str> = []
     if range.lane is .Some(l) { lanes.push(lane_id(s, l)) }
-    s.out.push(.Io { cmd: .NewMark { ticket: s.ticket, start: range.start, end: range.end, lanes, param: mark_param(s, range) } })
+    let words = ""
+    if reference is .Some(source) {
+        words = "More like bar ${source.range.from} in take ${source.take}"
+        let new = retake.song.NewMark {
+            start: retake.song.Seconds { s: range.start.to_f64() },
+            end: retake.song.Seconds { s: range.end.to_f64() },
+            reference: reference.clone(), words: words.clone(), lanes, param: mark_param(s, range),
+        }
+        s.out.push(.Io { cmd: .ReferenceDraft { ticket: s.ticket, new } })
+    } else {
+        s.out.push(.Io { cmd: .NewMark { ticket: s.ticket, start: range.start, end: range.end, lanes, param: mark_param(s, range) } })
+    }
     s.select = .Some(range)
-    s.field = .Some(Field { mark: .Ticket { n: s.ticket }, words: "", sel: range })
+    s.field = .Some(Field { mark: .Ticket { n: s.ticket }, words, sel: range })
     s.open_mark = .None
     s.focus = .Some(field_id())
     refresh_source(mut s)
@@ -870,11 +938,14 @@ priv fn timeline_pointer(mut s: State, p: Pointer) {
             let lane: Option<u64> = .None
             let in_lane = false
             if y >= 148.0 {
-                for i in 0..lane_count(s) {
-                    let top = lane_top(lay, strip_heights(s), i)
+                let heights = strip_heights(s)
+                for i in lay.first_lane..lay.after_lane {
+                    let top = lane_top(lay, heights, i)
                     if y >= top && y < top + lay.row_h {
                         lane = .Some(i)
                         in_lane = true
+                        reveal_lane(mut s, i)
+                        break
                     }
                 }
                 if !in_lane {
@@ -962,7 +1033,7 @@ priv fn hover_at(mut s: State, lay: Layout, span: Span, x: f32, y: f32, w: f32) 
     let .Some(v) = s.cur else { return }
     let t = span.time(x, w)
     let heights = strip_heights(s)
-    for lane in 0..v.clips.len() {
+    for lane in lay.first_lane..std.num.min(v.clips.len(), lay.after_lane) {
         let top = lane_top(lay, heights, lane)
         if y < top || y >= top + lay.row_h { continue }
         for i in 0..v.clips[lane].len() {
@@ -1054,9 +1125,9 @@ pub fn follow(mut s: State, was: f32) -> bool {
 }
 
 /// Where each pin stands. Pins closer than 24 pt become one with a count, matching `mark_rail`.
-pub struct Pin { pub x: f32, pub first: u64, pub count: u64 }
+pub struct Pin { pub x: f32, pub first: u64, pub count: u64, pub faded: bool }
 
-pub fn pins(s: State, w: f32) -> Vec<Pin> {
+pub fn pins(s: State, w: f32, look: Option<u64> = .None) -> Vec<Pin> {
     let span = shown_span(s)
     let at: Vec<(f32, u64)> = []
     let max_x = std.f32.max(w - 24.0, 0.0)
@@ -1070,16 +1141,27 @@ pub fn pins(s: State, w: f32) -> Vec<Pin> {
     at.sort_by { a, b => (a.0 * 16.0).to_u64().cmp((b.0 * 16.0).to_u64()) }
     let out: Vec<Pin> = []
     for p in at {
+        let faded = faded_mark(s, s.marks[p.1], look)
         if out.len() > 0 && p.0 - out[out.len() - 1].x < 24.0 {
             out[out.len() - 1].count += 1
+            // A cluster stays bright while any of its marks needs attention.
+            if !faded { out[out.len() - 1].faded = false }
         } else {
-            out.push(Pin { x: p.0, first: p.1, count: 1 })
+            out.push(Pin { x: p.0, first: p.1, count: 1, faded })
         }
     }
     out
 }
 
 priv fn open_mark(mut s: State, id: u64) {
+    if mark_index(s, id) is .Some(i) && s.cur is .Some(t) {
+        for lane in 0..t.lane_ids.len() {
+            if s.marks[i].lanes.contains(t.lane_ids[lane]) {
+                reveal_lane(mut s, lane)
+                break
+            }
+        }
+    }
     s.open_mark = .Some(id)
     s.reveal = .Some(id)
     s.tab = .Marks
@@ -1099,6 +1181,7 @@ priv fn pin_at(mut s: State, x: f32, w: f32) {
 
 priv fn toggle_lane(mut s: State, lane: u64, keep: bool) {
     if lane >= s.open.len() { return }
+    reveal_lane(mut s, lane)
     if s.open[lane] {
         s.open[lane] = false
         return
@@ -1137,7 +1220,7 @@ priv fn leaves_scope_menu(msg: Msg) -> bool {
         .TogglePlay | .ToggleLoop | .Shuffle { .. } | .Rewind | .TakeMenu | .ZoomStep { .. } | .ZoomFit | .WholeSong | .Listen { .. } | .ToggleB |
         .OpenSongFolder | .Export | .Drawer | .ShowTab { .. } | .OpenMark { .. } | .StepMark { .. } | .MarkDown | .MarkPress { .. } |
         .Undo | .UndoLast | .UndoMark { .. } | .DismissNotice | .DeleteNote | .CopyClips | .CutClips |
-        .PasteClips | .DuplicateClips | .SplitClips | .SelectAll | .Arm { .. } | .ToggleRecord | .Settings | .TrackMenu | .MidiLearn | .MidiMapMenu => true,
+        .PasteClips | .DuplicateClips | .SplitClips | .SelectAll | .Arm { .. } | .ToggleRecord | .Settings | .TrackMenu | .DeleteMenu | .MidiLearn | .MidiMapMenu => true,
         _ => false,
     }
 }
@@ -1146,8 +1229,25 @@ priv fn leaves_scope_menu(msg: Msg) -> bool {
 pub fn next_command(s: State) -> str { "build/retake next --song ${s.dir}" }
 
 pub fn update(mut s: State, move msg: Msg) {
+    if history_busy(s, msg) { return }
     if leaves_scope_menu(msg) { s.scope_menu = .None }
+    if s.energy.take != 0 && route_energy(mut s, msg) { return }
+    if s.replay.id != 0 && route_replay(mut s, msg) { return }
+    if s.track_menu && s.track_deleting {
+        // An edit shortcut must never act on the selection behind the picker.
+        match msg {
+            .Close | .TrackMenu | .DeleteMenu | .DeleteActiveTrack => { s.track_menu = false; return },
+            .DeleteFromMenu { .. } | .TogglePlay | .Rewind | .Devices { .. } |
+            .Midi { .. } | .MidiAt { .. } | .MidiDevices { .. } | .PrepUpdateStatus { .. } => {},
+            _ => return,
+        }
+    }
     match move msg {
+        .History { action } => history_action(mut s, action),
+        .Energy { action } => energy_action(mut s, action),
+        .Memory { action } => memory_action(mut s, move action),
+        .Preview { action } => replay_action(mut s, action),
+        .Variant { action } => variant_action(mut s, action),
         .ScopeMenu { id } => {
             s.take_menu = false
             let choices = scope_choices(s, id)
@@ -1187,14 +1287,14 @@ pub fn update(mut s: State, move msg: Msg) {
             }
         },
         .ToggleLoop => toggle_loop(mut s),
-        .ToggleB => if s.offer is .Some(_) { s.b_on = !s.b_on },
-        .Listen { b } => if s.offer is .Some(_) { s.b_on = b },
+        .ToggleB => if s.recording.is_none() && s.offer is .Some(_) { s.b_on = !s.b_on },
+        .Listen { b } => if s.recording.is_none() && s.offer is .Some(_) { s.b_on = b },
         .UndoLast => if live_mark(s) is .Some(i) { undo_mark(mut s, s.marks[i].id) },
         .UndoMark { id } => undo_mark(mut s, id),
         .Drop { id } => s.out.push(.Io { cmd: .Drop { id } }),
         .Mute { lane } => if s.midi_learn { midi_learn_pick(mut s, lane, .Mute) } else { toggle(mut s, lane, .Mute) },
         .Solo { lane } => if s.midi_learn { midi_learn_pick(mut s, lane, .Solo) } else { toggle(mut s, lane, .Solo) },
-        .Arm { lane } => arm_lane(mut s, lane),
+        .Arm { lane } => { arm_lane(mut s, lane); reveal_lane(mut s, lane) },
         .ToggleRecord => toggle_record(mut s),
         .Midi { msg } => on_midi_event(mut s, msg),
         .MidiAt { msg, at_s } => on_midi_event_at(mut s, msg, at_s, false),
@@ -1226,13 +1326,9 @@ pub fn update(mut s: State, move msg: Msg) {
                 _ => s.shuffle_drag = .None,
             }
         },
-        .TrackMenu => {
-            s.track_menu = !s.track_menu
-            s.take_menu = false
-            s.settings_open = false
-            s.sound_menu = false
-            s.midi_map_open = false
-        },
+        .TrackMenu => toggle_track_sheet(mut s, false),
+        .DeleteMenu => toggle_track_sheet(mut s, true),
+        .DeleteFromMenu { take, id } => delete_from_menu(mut s, take, id),
         .AudioClip { lane, note } => {
             s.track_menu = false
             if s.recording.is_none() { s.out.push(.AudioClip { lane, note }) }
@@ -1328,7 +1424,8 @@ pub fn update(mut s: State, move msg: Msg) {
             if lane < s.open.len() && s.open[lane] { s.focus = .Some(lane_slider_id(lane, 0)) }
         },
         .ClickLane { lane, shift } => toggle_lane(mut s, lane, shift),
-        .FocusLane { lane } => s.focus = .Some(lane_button_id(lane)),
+        .FocusLane { lane } => { reveal_lane(mut s, lane); s.focus = .Some(lane_button_id(lane)) },
+        .ScrollLanes { dy, precise } => scroll_lanes(mut s, dy, precise),
         .OpenMaster => {
             s.master_open = !s.master_open
         },
@@ -1398,6 +1495,7 @@ pub fn update(mut s: State, move msg: Msg) {
         },
         .FxToggle { lane, control, inst } => if s.midi_learn { midi_learn_pick(mut s, lane, control,inst) } else { toggle(mut s, lane, control,inst) },
         .Close => {
+            if s.tab == .Takes && s.history.mode != .Browse { s.history = History {}; return }
             if s.insert_menu.is_some() || s.insert_drag.is_some() { insert_action(mut s,.Cancel); return }
             if s.console && !s.settings_open && !s.midi_learn && !s.midi_map_open && !s.take_menu && !s.track_menu { update(mut s,Msg.Mixer); return }
             if s.loop_drag.is_some() { cancel_loop_drag(mut s); return }
@@ -1463,7 +1561,11 @@ pub fn update(mut s: State, move msg: Msg) {
             s.select = .None
             s.picked = .None
             s.open_mark = .None
-            if had { s.focus = .Some(lane_button_id(s.last_open)) }
+            if had {
+                let lane = s.last_open
+                reveal_lane(mut s, lane)
+                s.focus = .Some(lane_button_id(lane))
+            }
         },
         .Slide { lane, control, ev, inst } => {
             if s.midi_learn {
@@ -1612,6 +1714,8 @@ pub fn update(mut s: State, move msg: Msg) {
             s.notice = "Copied"
         },
         .ShowTab { tab } => {
+            s.history = History { opening: s.history.opening }
+            if tab == .Takes { s.out.push(.Io { cmd: .ListTakes }) }
             s.tab = tab
             s.drawer = true
         },
@@ -1658,22 +1762,33 @@ pub fn update(mut s: State, move msg: Msg) {
             if s.take_menu { s.out.push(.Io { cmd: .ListTakes }) }
         },
         .OpenTake { n } => {
+            if s.recording.is_some() { s.notice = "Finish recording before previewing a take."; return }
+            s.history = History {}
             let current: u64 = match s.cur { .Some(v) => v.take, .None => 0 }
+            if n != 0 && n == s.viewing && s.offer is .Some(o) && o.take == n {
+                s.b_on = true
+                s.take_menu = false
+                s.out.push(.Io { cmd: .ViewTake { take: n } })
+                return
+            }
+            if current != n { s.history.opening = n } else { s.viewing = 0 }
             // Back to A first, so that the slot that changes is not the one in the ears.
             s.b_on = false
             s.take_menu = false
             s.out.push(.Io { cmd: .ViewTake { take: if n == current { 0 } else { n } } })
         },
         .ReturnTake => {
+            s.viewing = 0
+            s.history = History {}
             s.b_on = false
             s.take_menu = false
             s.out.push(.Io { cmd: .ViewTake { take: 0 } })
         },
         .MakeCurrent => {
             if s.viewing != 0 {
-                s.b_on = false
-                s.take_menu = false
-                s.out.push(.Io { cmd: .MakeCurrent { take: s.viewing } })
+                let source = s.viewing
+                history_action(mut s, .Prepare { mode: .Song, source })
+                history_action(mut s, .Confirm)
             }
         },
         .Nothing => {},
@@ -1843,6 +1958,7 @@ priv fn remap_note_indexed(idx: NoteRemapIndex, prev: TakeView, next: TakeView, 
 /// What the io task found.
 pub fn apply_event(mut s: State, move ev: IoEvent) {
     match move ev {
+        .ReplayReady { ticket, view } => replay_ready(mut s, ticket, move view),
         .Mix { mix } => {
             s.mix = move mix
             changed(mut s)
@@ -1861,13 +1977,40 @@ pub fn apply_event(mut s: State, move ev: IoEvent) {
             let prev_ids: Vec<str> = match prev { .Some(v) => [x.clone() for x in v.lane_ids], .None => [] }
             let was_offer: u64 = match s.offer { .Some(v) => v.take, .None => 0 }
             s.cur = move cur
+            if s.track_menu && s.track_deleting {
+                if !(prev is .Some(old) && s.cur is .Some(now) && old.take == now.take && prev_ids == now.lane_ids) {
+                    s.track_menu = false
+                    s.notice = "The song changed. Choose the track again."
+                }
+            }
+            if s.energy.take != 0 && heard(s) != .Some(s.energy.take) {
+                s.energy = Energy {}
+                s.notice = "The take changed. Reopen Energy to draw on the new arrangement."
+            }
+            // A late B response cannot override Back, a newer selection or a recording.
+            let requested = s.history.opening == viewing || s.viewing == viewing ||
+                (s.history.busy && s.history.mode == .Rebuild && s.history.source == viewing)
+            if viewing != 0 && (!requested || s.recording.is_some()) {
+                viewing = 0
+                offer = .None
+            }
             s.offer = move offer
             mark_cc_filter_dirty(mut s)
             let now_offer: u64 = match s.offer { .Some(v) => v.take, .None => 0 }
             if now_offer == 0 || now_offer != was_offer { s.b_on = false }
             // An opened take plays at once.
+            let opening = viewing != s.viewing || was_offer != viewing || s.history.opening == viewing
+            if s.viewing != 0 && viewing == 0 { s.b_on = false }
             s.viewing = viewing
-            if viewing != 0 && now_offer == viewing && was_offer != viewing { s.b_on = true }
+            if viewing != 0 && now_offer == viewing && opening && (s.history.opening == 0 || s.history.opening == viewing) {
+                s.b_on = true
+                s.history.opening = 0
+            }
+            if s.cur is .Some(c) && c.take == s.history.opening { s.history.opening = 0 }
+            if !s.history.busy && s.history.mode != .Browse && !history_matches(s) {
+                s.history = History {}
+                s.notice = "The take changed. Choose a take again."
+            }
             let n = lane_count(s)
             if s.open.len() != n { s.open = [false for _ in 0..n] }
             // Re-resolve lane- and note-indexed state against previous take so deletions/reorders never point at the wrong track or note.
@@ -1999,6 +2142,7 @@ pub fn apply_event(mut s: State, move ev: IoEvent) {
                     if v.lane_ids[li] == want_id {
                         s.auto_arm_lane = .None
                         s.armed = .Some(li)
+                        reveal_lane(mut s, li)
                         break
                     }
                 }
@@ -2011,19 +2155,19 @@ pub fn apply_event(mut s: State, move ev: IoEvent) {
             }
             if fitted || s.span.dur >= dur { whole_song(mut s) }
             else { s.span = pan_by(s.span, 0.0, dur) }
-            changed(mut s)
             follow_note(mut s)
             // The Take menu is always ready.
-            if s.native_menu { s.out.push(.Io { cmd: .ListTakes }) }
+            if s.native_menu || s.tab == .Takes { s.out.push(.Io { cmd: .ListTakes }) }
             // If an agent changed instruments while a lane is armed, refresh prepared notes.
             if s.armed is .Some(_) { request_prepare(mut s) }
         },
         .Peaks { take, peaks, lufs } => {
-            if s.cur is .Some(v) && v.take == take {
-                let next = v.clone()
-                next.peaks = move peaks
-                next.lufs = lufs
-                s.cur = .Some(next)
+            if s.cur.take() is .Some(v) {
+                if v.take == take {
+                    v.peaks = move peaks
+                    v.lufs = lufs
+                }
+                s.cur = .Some(move v)
             }
         },
         .Marks { marks } => {
@@ -2041,14 +2185,27 @@ pub fn apply_event(mut s: State, move ev: IoEvent) {
                 }
             }
             s.marks = move marks
+            if s.replay.id != 0 {
+                let active = false
+                if mark_index(s,s.replay.id) is .Some(i) {
+                    let m = s.marks[i]
+                    let takes = s.replay.takes
+                    if takes.len() == 1 { active = m.take == takes[0] && m.offered_take.is_none() && !retake.song.awaiting_choice(m) }
+                    if takes.len() == 2 { active = m.take == takes[0] && m.offered_take == .Some(takes[1]) }
+                    if takes.len() == 4 { active = m.take == takes[0] && retake.song.awaiting_choice(m) }
+                }
+                if !active { s.replay = Replay {} }
+            }
             if s.scope_menu is .Some(id) && scope_choices(s, id).is_empty() { s.scope_menu = .None }
             // A card that needs an answer opens by itself.
             if !was && question_mark(s) is .Some(i) {
                 s.open_mark = .Some(s.marks[i].id)
+                s.reveal = s.open_mark
                 s.drawer = true
                 s.tab = .Marks
             }
         },
+        .Memory { book } => { s.memory = move book; s.moment_drag = .None },
         .Rules { rules } => s.rules = move rules,
         .Proposals { proposals } => {
             // The one way an agent changes the mixer. A held value stays.
@@ -2057,6 +2214,13 @@ pub fn apply_event(mut s: State, move ev: IoEvent) {
         },
         .Theme { dark } => s.dark = dark,
         .Source { lines } => s.source = move lines,
+        .HistoryDone { error } => history_done(mut s, error),
+        .Unavailable { take } => {
+            if s.history.opening == take {
+                s.history = History { error: "Could not open take ${take}. Check its saved audio." }
+                s.out.push(.Io { cmd: .ListTakes })
+            }
+        },
         .TakeList { items } => s.takes = move items,
         .Software { result } => s.software = move result,
         .Notice { text } => s.notice = move text,

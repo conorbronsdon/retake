@@ -1,0 +1,83 @@
+namespace retake.app
+
+test "audio installs before analysis and only matching measurements reach the view and cache" {
+    provide { std.sys.Host } {
+        let dir = temp()
+        defer drop_dir(dir)
+        two_takes(dir)
+        let sets = std.sync.Channel<SetMsg>.new(0)
+        let events = std.sync.Channel<IoEvent>.new(0)
+        let jobs = std.sync.Channel<MeasureCmd>.new(0)
+        let rev = std.sync.Atomic.new(0u64)
+        let io = Io {
+            dir: dir.clone(),
+            mix: retake.mixer.default_state(lane_names_fixture().view_of()),
+            slots: [Slot {}, Slot {}],
+            views: [.None, .None],
+            tickets: Map.new(),
+            viewing: 1,
+        }
+        io.sync_takes([], sets, events, jobs, rev)
+        let at = io.slots[0].stamp
+        let now = rev.load(std.sync.Ordering.Acquire)
+        assert sets.try_recv() is .Ok(SetMsg { slot: 0, .. })
+        assert sets.try_recv() is .Err(_)
+        assert io.unmeasured && !io.slots[0].measured
+        assert io.views[0] is .Some(v) && v.peaks.is_empty()
+        assert io.known_levels(2, at).is_none()
+        assert events.try_recv() is .Ok(.Takes { cur: .Some(_), offer: .None, viewing: 0 })
+        io.apply_measurement(MeasureResult { take: 2, stamp: at, rev: now - 1, peaks: [1.0], lufs: -2.0 }, now, events)
+        io.apply_measurement(MeasureResult { take: 2, stamp: at - 1, rev: now, peaks: [1.0], lufs: -2.0 }, now, events)
+        io.apply_measurement(MeasureResult { take: 1, stamp: at, rev: now, peaks: [1.0], lufs: -2.0 }, now, events)
+        assert events.try_recv() is .Err(_) && io.known_levels(2, at).is_none()
+        assert !io.slots[0].measured
+        // The comparison may finish first. Its trim must wait for the real current LUFS.
+        let offer_at = match io.offer_request { .Some(pair) => pair.1, .None => 0 }
+        assert offer_at != 0
+        io.prepared_offer = .Some(prepare_offer(dir, OfferJob { take: 1, stamp: offer_at, rev: now, mix: io.mix.clone(), known: .Some(([0.5], -12.0)) }, rev))
+        io.takes_sig = ""
+        io.sync_takes([], sets, events, jobs, rev)
+        assert sets.try_recv() is .Err(_) && io.offer_slot.is_none()
+        io.apply_measurement(MeasureResult { take: 2, stamp: at, rev: now, peaks: [0.2], lufs: -18.0 }, now, events)
+        assert io.known_levels(2, at) is .Some(k) && k.1 == -18.0 && k.0 == [0.2f32]
+        assert io.known_levels(2, at - 1).is_none() && io.known_levels(14, at).is_none()
+        io.sync_takes([], sets, events, jobs, rev)
+        assert sets.try_recv() is .Ok(SetMsg { slot: 1, set, .. }) && set.trim_db == -6.0
+        assert io.offer_slot == .Some(1u64) && io.offer_request.is_none()
+        assert io.known_levels(1, offer_at) is .Some(k) && k.1 == -12.0
+        std.sync.Channel.close_drain(move jobs) { move item => let _ = item }
+        std.sync.Channel.close_drain(move events) { move item => let _ = item }
+        std.sync.Channel.close_drain(move sets) { move item => let _ = item }
+    }
+}
+
+test "rebuilding a missing take keeps its preview request alive while matching levels" {
+    let s = loaded()
+    update(mut s, .History { action: .Prepare { mode: .Rebuild, source: 7 } })
+    update(mut s, .History { action: .Confirm })
+    apply_event(mut s, .HistoryDone { error: "" })
+    assert s.history.opening == 7 && !s.history.busy
+    let cur = s.cur.clone()
+    apply_event(mut s, .Takes { cur: cur.clone(), offer: .None, viewing: 0 })
+    assert s.history.opening == 7
+    let old = cur.clone()
+    if old is .Some(t) {
+        let offer = t.clone()
+        offer.take = 7
+        offer.slot = 1
+        apply_event(mut s, .Takes { cur, offer: .Some(offer), viewing: 7 })
+    }
+    assert heard(s) == .Some(7) && s.history.opening == 0
+}
+
+test "superseded take loads stop before reading the next stem even on a levels cache hit" {
+    provide { std.sys.Host } {
+        let dir = temp()
+        defer drop_dir(dir)
+        song_fixture(dir)
+        let rev = std.sync.Atomic.new(2u64)
+        let mix = retake.mixer.default_state(lane_names_fixture().view_of())
+        let old = prepare_offer(dir, OfferJob { take: 1, stamp: 10, rev: 1, mix, known: .Some(([0.5], -10.0)) }, rev)
+        assert old.loaded.is_none() && old.error.contains("Take selection changed")
+    }
+}

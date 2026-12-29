@@ -1,0 +1,113 @@
+namespace retake.app
+
+/// A replay is local to the mark. Its clock and preview mix never replace
+/// song data, even when the song now has different tracks or a different tempo.
+fn replay_card(mut v: ui.View<Msg>, s: State, p: Palette, m: retake.song.Mark) {
+    let r = s.replay
+    let cmd = r.cmd
+    let busy = cmd.run != 0
+    v.col("replay", ui.Box { gap: 6.0, w: .Fixed { pt: 296.0 } }) { mut v =>
+        if r.view.rows.is_empty() {
+            let waiting = r.view.error.is_empty()
+            line(mut v,"status",if waiting { "Preparing replay…" } else { r.view.error.clone() },13.0,p.muted,296.0)
+            v.row("recover",ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                if r.view.missing { small_button(mut v,"rebuild","Rebuild audio",p,Msg.Preview { action: .Rebuild }) }
+                text_button(mut v,"dismiss",if waiting { "Cancel" } else { "Close" },64.0,p.text,p,Msg.Preview { action: .Close })
+            }
+            return
+        }
+        if r.view.pages > 1 {
+            v.row("pages",ui.Box { w: .Fill,align: .Center }) { mut v =>
+                text_button(mut v,"prev","Previous",76.0,if r.view.page == 0 { p.muted } else { p.text },p,Msg.Preview { action: .Page { next: false } })
+                v.spacer("a",.Fill,.Hug)
+                v.text("at","Part ${r.view.page+1} of ${r.view.pages}",text_st(mut v,12.0,p.text))
+                v.spacer("b",.Fill,.Hug)
+                text_button(mut v,"next","Next",56.0,if r.view.page+1 == r.view.pages { p.muted } else { p.text },p,Msg.Preview { action: .Page { next: true } })
+            }
+        }
+        let large = replay_expanded(s)
+        if !large {
+            let most: f32 = 0.0001
+            for row in r.view.rows { for x in row.peaks { most = std.f32.max(most,x) } }
+            for i in 0..r.view.rows.len() {
+                let row = r.view.rows[i]
+                let active = busy && r.side == i
+                let name = if r.view.rows.len() == 1 { "Marked" } else if i == 0 { "Before" } else if r.view.rows.len() == 2 { "After" } else { "Option ${i}" }
+                let ink = if active { p.text } else { p.muted }
+                let hue = lane_hue(p,0)
+                let bg = if active { ui.Color.mix_srgb(p.panel,hue,0.18) } else { p.bg }
+                let label = if active { "Stop" } else { "Play" }
+                v.stack_ix(i,ui.Box { w: .Fill,h: .Fixed { pt: 52.0 } }) { mut v =>
+                    let st = v.style(ui.Style { bg: .Some(bg),hover_bg: .Some(p.track),border: .Some(if active { hue } else { p.track }),border_w: 1.0,radius: 8.0,
+                        pad: ui.Insets.zero(),color: .Some(ui.Color.clear()),font: ui.Font.sized(0.0,0u8),focus_for: v.scope_id().child("hit") })
+                    v.button_box("hit","${label} ${name}, take ${row.take}",.Fill,.Fill,st,Msg.Preview { action: .Play { side: .Some(i) } })
+                    v.row("content",ui.Box { w: .Fill,h: .Fill,align: .Center }) { mut v =>
+                        v.decorative()
+                        v.spacer("pad",.Fixed { pt: 9.0 },.Hug)
+                        v.text_box("play",if active { "■" } else { "▶" },.Fixed { pt: 16.0 },.Hug,text_st(mut v,10.0,ink))
+                        v.col("take",ui.Box { w: .Fixed { pt: 69.0 },gap: 2.0 }) { mut v =>
+                            v.text("name",name,v.style(ui.Style { font: ui.Font.sized(13.0,ui.FACE_SEMIBOLD),color: .Some(p.text) }))
+                            v.text("number","Take ${row.take}",text_st(mut v,11.0,p.muted))
+                        }
+                        v.col("wave",ui.Box { w: .Fixed { pt: 196.0 },h: .Fixed { pt: 48.0 } }) { mut v =>
+                            let span = Span { t0: 0.0,dur: r.view.frames.to_f32()/RATE_F }
+                            let tris = peak_bars(row.peaks,span,196.0,24.0,18.0,1.0/most,ui.Color.mix_srgb(hue,p.text,0.34),s.join)
+                            quad(mut tris,0.0,0.0,48.0,1.0,0.0,48.0,p.track)
+                            quad(mut tris,r.view.left*196.0,0.0,2.0,r.view.right*196.0,0.0,2.0,p.accent)
+                            if active {
+                                let x = r.progress*195.0
+                                quad(mut tris,x,0.0,48.0,x+1.0,0.0,48.0,p.text)
+                            }
+                            v.rect("size",ui.Box.fill())
+                            v.tris(tris.view_of())
+                        }
+                    }
+                }
+            }
+            v.row("controls",ui.Box { w: .Fill,align: .Center,gap: 4.0 }) { mut v =>
+                segment(mut v,"play",if busy { "Stop" } else if r.view.rows.len() == 1 { "Play" } else if r.view.rows.len() == 2 { "Play both" } else { "Play all" },76.0,true,p,Msg.Preview { action: .Play { side: .None } })
+                segment(mut v,"loop","Loop",48.0,cmd.repeat,p,Msg.Preview { action: .Loop })
+                if !m.lanes.is_empty() {
+                    let solo = if m.lanes.len() == 1 && m.lanes[0].len() <= 10 { "Solo ${m.lanes[0]}" } else { "Solo marked" }
+                    segment(mut v,"solo",solo,108.0,cmd.solo,p,Msg.Preview { action: .Solo })
+                }
+                v.spacer("sp",.Fill,.Hug)
+                text_button(mut v,"done","Done",46.0,p.text,p,Msg.Preview { action: .Close })
+            }
+        }
+        v.row("proof",ui.Box { align: .Center }) { mut v =>
+            if large { text_button(mut v,"close","Done",52.0,p.text,p,Msg.Preview { action: .Close }) }
+            else { small_button(mut v,"size","Expand replay",p,Msg.Preview { action: .Size }) }
+            v.spacer("sp",.Fill,.Hug)
+            text_button(mut v,"toggle",if r.notes { "Hide notes" } else { "Note events" },88.0,p.text,p,Msg.Preview { action: .Notes })
+        }
+        if r.notes {
+            for i in 0..r.view.rows.len() {
+                let row = r.view.rows[i]
+                v.col_ix(100+i,ui.Box { gap: 4.0 }) { mut v =>
+                    v.text("name","Take ${row.take}",text_st(mut v,13.0,p.text))
+                    if row.notes.is_empty() { v.text("empty","No note starts in this passage.",text_st(mut v,12.0,p.muted)) }
+                    for j in 0..row.notes.len() { line(mut v,"note${j}",row.notes[j],12.0,p.muted,296.0) }
+                }
+            }
+        }
+    }
+}
+
+fn replay_transport(mut v: ui.View<Msg>, s: State, p: Palette) {
+    let r = s.replay
+    let playing = r.cmd.run != 0
+    play_button(mut v,playing,p)
+    v.text("replaying","Mark ${r.id}",v.style(ui.Style { font: ui.Font.sized(15.0,ui.FACE_SEMIBOLD),color: .Some(p.accent) }))
+    if r.side < r.view.rows.len() {
+        let n = r.view.rows[r.side].take
+        v.text("current","Take ${n}",text_st(mut v,14.0,p.text))
+        v.spacer("space",.Fill,.Hug)
+        let keys = if r.view.rows.len() > 1 { "B  Switch     " } else { "" }
+        keys.push("L  Loop     ")
+        if mark_index(s,r.id) is .Some(i) && !s.marks[i].lanes.is_empty() { keys.push("V  Solo     ") }
+        keys.push("Esc  Return")
+        v.text("hint",keys,text_st(mut v,13.0,p.muted))
+    } else { v.spacer("space",.Fill,.Hug) }
+    small_button(mut v,"done","Back to song",p,Msg.Preview { action: .Close })
+}

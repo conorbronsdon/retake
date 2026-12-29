@@ -161,8 +161,9 @@ pub fn produce(o: retake.audio.Output, controls: retake.mixer.Controls, link: Li
     midi_live: std.sync.Channel<LiveMidi>, reconfig: std.sync.Channel<AudioReconfig>,
     cc_filters: std.sync.Channel<CcFilter>,
     prep_in: std.sync.Channel<PrepUpdate>, prep_retired: std.sync.Channel<RetiredBuf>,
-    prep_urgent: std.sync.Channel<u8>,
+    prep_urgent: std.sync.Channel<u8>, replay: ReplayPipe,
 ) needs { retake.audio.Device, MidiInput, std.tasks.Tasks } {
+    let player = ReplayPlayer {}
     let mixer = retake.mixer.Mixer.new(retake.mixer.LaneSet.empty())
     let synth = MonitorSynth.new()
     let cc_filter = CcFilter {}
@@ -252,6 +253,10 @@ pub fn produce(o: retake.audio.Output, controls: retake.mixer.Controls, link: Li
             .Some(armed)
         } else {
             .None
+        }
+        if replay_block(mut player, replay, mut block.items.slice_mut(0,frames*2)) {
+            let _ = o.write(block.view_of()[0..frames*2])
+            continue
         }
         retake.mixer.process_with_live(mut mixer, controls, live_lane, live_buf.view_of(), mut block.items.slice_mut(0, frames * 2))
 

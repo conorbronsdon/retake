@@ -1,0 +1,79 @@
+namespace retake.app
+
+test "energy interpolates missed bars backwards, clamps the ends and separates strokes" {
+    let e = Energy { take: 7, levels: Vec.filled(5, 50) }
+    e.paint(1.5, 1.5)
+    e.paint(-1.0, -0.5)
+    assert e.levels == [0u64, 25u64, 50u64, 75u64, 100u64]
+    e.drawing = false
+    e.paint(0.90, 0.7)
+    assert e.levels[3] == 75 && e.levels[4] == 70
+    e.paint(0.40, 0.5)
+    assert e.levels[2] == 50 && e.levels[3] == 60
+}
+
+test "energy edits are local until whole song send, which makes one persistent working mark" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = temp()
+        defer drop_dir(dir)
+        song_fixture(dir)
+        let done = session(dir) { s, _events, _cmds =>
+            update(mut s, Msg.Energy { action: .Open })
+            update(mut s, Msg.Energy { action: .Start { x: 0.0, amount: 0.12 } })
+            update(mut s, Msg.Energy { action: .Paint { x: 1.0, amount: 0.92 } })
+            update(mut s, Msg.Energy { action: .End })
+            update(mut s, Msg.Energy { action: .Reset })
+            update(mut s, Msg.Undo)
+            update(mut s, Msg.Energy { action: .Send })
+            update(mut s, Msg.Energy { action: .Send })
+        }
+        assert done.energy.take == 0 && done.marks.len() == 1
+        let mark = retake.song.load_mark(dir,1)?
+        assert mark.state == .Working && mark.scope == .Some(.Song) && mark.scope_by_person
+        assert mark.energy_by_bar == [12u64,92u64]
+        assert mark.range.seconds[0].s == 0.0 && mark.range.seconds[1].s == 4.0
+        assert (try send_energy(dir, 2, [10,100])).is_err()
+        assert (try send_energy(dir, 1, [10])).is_err()
+        assert retake.song.list_marks(dir).marks.len() == 1
+    }
+}
+
+test "energy keyboard adjustment and cancel leave no requests" {
+    let s = loaded()
+    s.out = []
+    s.energy = Energy { take: 1, seconds: 4.0, levels: [50, 50] }
+    update(mut s, Msg.Arrow { dir: 1, bar: false })
+    update(mut s, Msg.Energy { action: .Adjust { up: true } })
+    assert s.energy.levels == [50u64,55u64]
+    update(mut s, Msg.Close)
+    assert s.energy.take == 0 && s.out.is_empty()
+}
+
+test "the native energy canvas receives a stroke at both window sizes" {
+    for (width,height) in [(1440.0f32,900.0f32),(860.0f32,600.0f32)] {
+        let w = ui.Scene.open<Msg>(64,width,height)
+        w.prefer(ui.MotionPref.Instant)
+        let sh = ui.FakeShell {}
+        let s = loaded()
+        s.win_w = width
+        s.win_h = height
+        step(mut w,mut sh,s)
+        w.input_with(mut s, ui.Input.Down { x: 136.0, y: 108.0 }, draw, on)
+        w.input_with(mut s, ui.Input.Up { x: 136.0, y: 108.0 }, draw, on)
+        assert s.energy.take == 1
+        step(mut w,mut sh,s)
+        let editor = ui.key("root").child("body").child("energy")
+        let chart = editor.child("editor").child("chart").child("layers").child("paint")
+        let .Some(box) = w.rect_of(chart) else { assert false; return }
+        assert box.w > 600.0 && box.h > 140.0
+        w.input_with(mut s, ui.Input.Down { x: box.x+8.0, y: box.y+box.h-6.0 }, draw, on)
+        w.input_with(mut s, ui.Input.Move { x: box.x+box.w-8.0, y: box.y+6.0 }, draw, on)
+        w.input_with(mut s, ui.Input.Up { x: box.x+box.w-8.0, y: box.y+6.0 }, draw, on)
+        assert s.energy.levels == [0u64,100u64] && !s.energy.drawing
+        step(mut w,mut sh,s)
+        let .Some(send) = w.rect_of(editor.child("bottom").child("send")) else { assert false; return }
+        w.input_with(mut s, ui.Input.Down { x: send.x+10.0, y: send.y+10.0 }, draw, on)
+        w.input_with(mut s, ui.Input.Up { x: send.x+10.0, y: send.y+10.0 }, draw, on)
+        assert s.energy.take == 0 && s.out.len() == 1 && s.out[0] is .Io { cmd: .SendEnergy { levels, .. } } && levels == [0u64,100u64]
+    }
+}

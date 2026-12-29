@@ -339,11 +339,17 @@ fn contrast(a: ui.Color, b: ui.Color) -> f32 {
 test "every lane hue and both ends of its shade stand 3:1 from the background" {
     for dark in [true, false] {
         let p = palette(dark)
-        for lane in 0..6u64 {
+        for lane in 0..retake.mixer.MAX_LANES {
             let (quiet, strong) = lane_shades(p, lane)
             assert contrast(lane_hue(p, lane), p.bg) >= 3.0
             assert contrast(quiet, p.bg) >= 3.0
             assert contrast(strong, p.bg) >= 3.0
+            let hue = lane_hue(p, lane)
+            for other in 0..lane {
+                let prev = lane_hue(p, other)
+                assert (hue.r - prev.r).abs() + (hue.g - prev.g).abs() + (hue.b - prev.b).abs() > 0.05
+            }
+            assert (hue.r - p.accent.r).abs() + (hue.g - p.accent.g).abs() + (hue.b - p.accent.b).abs() > 0.1
         }
     }
     // The measure itself: black on white is 21:1.
@@ -623,7 +629,7 @@ test "the grid gets finer with the zoom; clip names lose the lane and stay reada
     assert clip_label("bass trap", "bass", 200.0) == "trap" && clip_label("bass trap", "bass", 20.0) == ""
     for dark in [true, false] {
         let p = palette(dark)
-        for lane in 0..6u64 {
+        for lane in 0..retake.mixer.MAX_LANES {
             assert contrast(p.text, lane_head(p, lane)) >= 4.5
             let (quiet, strong) = lane_shades(p, lane)
             assert contrast(quiet, lane_area(p, lane)) >= 2.5 && contrast(strong, lane_area(p, lane)) >= 3.0
@@ -1808,11 +1814,12 @@ test "load_into and sync_takes evict measurement slot on trim_of != 0 and measur
         }
 
         // 1. Direct load_into: current take (trim_of == 0) sends Cache; offer (trim_of != 0) sends Clear.
-        assert io.load_into(0, 1, 0, .None, sets, events, jobs, rev)
+        assert io.load_into(0, 1, 0, .None, sets, events, jobs)
         assert jobs.try_recv() is .Ok(.Cache { slot: 0, take: 1, .. })
         assert jobs.try_recv() is .Err(_)
 
-        assert io.load_into(0, 1, 2, .Some(-18.0), sets, events, jobs, rev)
+        io.prepared_offer = .Some(prepare_offer(dir, OfferJob { take: 1, stamp: io.slots[0].stamp, rev: 0, mix: io.mix.clone(), known: .None }, rev))
+        assert io.load_into(0, 1, 2, .Some(-18.0), sets, events, jobs)
         assert jobs.try_recv() is .Ok(.Clear { slot: 0 })
         assert jobs.try_recv() is .Err(_)
 
@@ -1833,6 +1840,12 @@ test "load_into and sync_takes evict measurement slot on trim_of != 0 and measur
         assert jobs.try_recv() is .Err(_) // slot 0 still listening, offer deferred
         io2.listening = 1
         io2.sync_takes(io2.marks_cache, sets, events, jobs, rev)
+        assert io2.offer_request == .Some((1u64, io2.slots[0].stamp)) && io2.offer_slot.is_none()
+        let current_rev = rev.load(std.sync.Ordering.Acquire)
+        io2.prepared_offer = .Some(prepare_offer(dir, OfferJob { take: 1, stamp: io2.slots[0].stamp, rev: current_rev, mix: io2.mix.clone(), known: .None }, rev))
+        io2.apply_measurement(MeasureResult { take: 2, stamp: io2.slots[1].stamp, rev: current_rev, peaks: [0.1], lufs: -18.0 }, current_rev, events)
+        io2.sync_takes(io2.marks_cache, sets, events, jobs, rev)
+        assert io2.offer_slot == .Some(0u64)
         assert jobs.try_recv() is .Ok(.Clear { slot: 0 })
         assert jobs.try_recv() is .Err(_)
 
@@ -1850,7 +1863,7 @@ test "load_into and sync_takes evict measurement slot on trim_of != 0 and measur
         let got2 = false
         let unexpected_after_clear = false
         scope {
-            let worker = fork { measure_task(m_jobs, m_done, m_rev) }
+            let worker = fork { measure_task(m_jobs, m_done, m_rev, events) }
             let _ = m_jobs.try_send(.Cache { slot: 0, take: 1, stamp: 10, set: move set0, ids: ids.clone(), tempo: 120.0 })
             let _ = m_jobs.try_send(.Run { slot: 0, take: 1, stamp: 10, rev: 1, mix: mix.clone() })
             try {

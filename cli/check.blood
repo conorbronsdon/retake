@@ -103,6 +103,7 @@ priv fn check_render(mut r: Report, song: str, claim: Claim, mark: retake.song.M
     }
     check_lost(mut r, mark, before, after, events)
     check_reach(mut r, song, claim.take, mark, before, after, old, events)?
+    if mark.try_three.is_some() { check_variant(mut r, song, mark, before, after)? }
 }
 
 fn check_command(song: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
@@ -141,7 +142,12 @@ fn check_command(song: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.E
         retake.song.write_json(check_path(song), Checked { mark: mark.id, fingerprint, passed, failures, scope: scope_word(mark) })?
     } catch { e => { fail stop(one_line(e)) } }
     if passed {
-        say("All checks passed. Make it live: retake offer ${mark.id} --summary \"what changed\"")
+        if mark.try_three.is_some() {
+            let next = retake.song.variants_for(mark).saved.len() + 1
+            say("All checks passed. Save option ${next} of 3 with retake offer ${mark.id} --summary \"short distinct label\"")
+        } else {
+            say("All checks passed. Make it live: retake offer ${mark.id} --summary \"what changed\"")
+        }
         0
     } else {
         if unconfirmed_only {

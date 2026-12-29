@@ -1,0 +1,153 @@
+namespace retake.app
+
+@derive(Copy)
+pub enum ReplayAction {
+    Open { id: u64 }
+    Rebuild
+    Page { next: bool }
+    Play { side: Option<u64> }
+    Switch
+    Loop
+    Solo
+    Notes
+    Size
+    Close
+}
+
+pub struct Replay {
+    pub id: u64 = 0
+    pub takes: Vec<u64> = []
+    pub view: ReplayView = ReplayView {}
+    pub cmd: ReplayControl = ReplayControl {}
+    pub side: u64 = 0
+    pub progress: f32 = 0.0
+    pub notes: bool = false
+    pub compact: bool = false
+}
+
+fn start_comparison(mut s: State, m: retake.song.Mark, move takes: Vec<u64>, page: u64 = 0, rebuild: bool = false) {
+    if m.range.seconds.len() != 2 || s.recording.is_some() || s.lost.is_some() {
+        s.notice = if s.recording.is_some() { "Finish recording before replay." } else { "Cannot preview this mark now." }
+        return
+    }
+    // Keep an empty, still-open draft intact while its author listens.
+    if s.field is .Some(f) && !f.words.is_empty() { leave_field(mut s) }
+    s.console = false
+    s.open_mark = .Some(m.id)
+    s.reveal = .Some(m.id)
+    s.drawer = true
+    s.tab = .Marks
+    s.scope_menu = .None
+    s.replay_seq += 1
+    let keep = s.replay.id == m.id
+    let cmd = ReplayControl { ticket: s.replay_seq, solo: keep && s.replay.cmd.solo, repeat: keep && s.replay.cmd.repeat }
+    s.replay = Replay { id: m.id, takes: takes.clone(), cmd, compact: keep && s.replay.compact }
+    s.out.push(.LoadReplay { job: ReplayJob {
+        ticket: s.replay_seq, takes, page, rebuild, lanes: m.lanes.clone(),
+        start: m.range.seconds[0].s, end: m.range.seconds[1].s, mix: s.mix.clone(),
+    } })
+}
+
+fn replay_action(mut s: State, action: ReplayAction) {
+    match action {
+        .Open { id } => {
+            let .Some(i) = mark_index(s,id) else { return }
+            let m = s.marks[i].clone()
+            if retake.song.awaiting_choice(m) { return }
+            if m.offered_take is .Some(n) { start_comparison(mut s, m, [m.take,n]) }
+            else { start_comparison(mut s, m, [m.take]) }
+        },
+        .Page { .. } | .Rebuild => {
+            let .Some(i) = mark_index(s,s.replay.id) else { return }
+            let m = s.marks[i].clone()
+            let page = s.replay.view.page
+            if action is .Page { next } {
+                if next && page+1 < s.replay.view.pages { page += 1 }
+                else if !next && page > 0 { page -= 1 }
+                else { return }
+            }
+            let takes = s.replay.takes.clone()
+            start_comparison(mut s,m,move takes,page,action is .Rebuild)
+        },
+        .Play { side } => {
+            if s.replay.cmd.run != 0 && (side.is_none() || side == .Some(s.replay.side)) {
+                s.replay.cmd.run = 0
+                return
+            }
+            if (side ?? 0) >= s.replay.view.rows.len() { return }
+            if s.replay.cmd.run != 0 && side is .Some(i) {
+                s.replay.cmd.all = false
+                s.replay.cmd.first = i
+                s.replay.cmd.target = .Some(i)
+                s.replay.cmd.switch += 1
+                return
+            }
+            s.replay_seq += 1
+            s.replay.cmd.run = s.replay_seq
+            s.replay.cmd.all = side.is_none()
+            s.replay.cmd.target = .None
+            s.replay.cmd.first = side ?? 0
+            s.replay.side = side ?? 0
+            s.replay.progress = 0.0
+        },
+        .Switch => {
+            let count = s.replay.view.rows.len()
+            if count < 2 { return }
+            if s.replay.cmd.run == 0 { replay_action(mut s, .Play { side: .Some((s.replay.side+1)%count) }) }
+            else { s.replay.cmd.target = .None; s.replay.cmd.switch += 1 }
+        },
+        .Loop => s.replay.cmd.repeat = !s.replay.cmd.repeat,
+        .Solo => s.replay.cmd.solo = !s.replay.cmd.solo,
+        .Size => s.replay.compact = !s.replay.compact,
+        .Notes => s.replay.notes = !s.replay.notes,
+        .Close => s.replay = Replay {},
+    }
+}
+
+fn replay_ready(mut s: State, ticket: u64, move view: ReplayView) {
+    if ticket != s.replay.cmd.ticket || s.replay.id == 0 { return }
+    s.replay.view = move view
+    s.reveal = .Some(s.replay.id)
+    replay_action(mut s,.Play { side: .None })
+}
+
+fn route_replay(mut s: State, msg: Msg) -> bool {
+    match msg {
+        .TogglePlay => replay_action(mut s,.Play { side: .None }),
+        .ToggleB => replay_action(mut s,.Switch),
+        .ToggleLoop => replay_action(mut s,.Loop),
+        .Close => if s.scope_menu.is_none() { s.replay = Replay {} } else { return false },
+        .Timeline { p: .Down { .. } } | .TimelineKeys { p: .Down { .. }, .. } |
+        .Energy { .. } |
+        .OpenMark { .. } | .Drawer | .StepMark { .. } | .ShowTab { .. } |
+        .Undo | .UndoMark { .. } | .UndoLast | .ChooseScope { .. } | .MarkDown | .MarkPress { .. } |
+        .MarkSelection | .ToggleRecord | .TakeMenu | .Mixer | .Settings | .TrackMenu | .DeleteMenu |
+        .Listen { .. } | .OpenTake { .. } | .Rewind | .Arrow { .. } => { s.replay = Replay {}; return false },
+        _ => return false,
+    }
+    true
+}
+
+fn sync_replay(mut s: State, bus: ReplayPipe, mut last: ReplayControl) -> bool {
+    let run = s.replay.cmd.run
+    let dirty = false
+    if run != 0 && bus.ended.load(std.sync.Ordering.Acquire) == run {
+        s.replay.cmd.run = 0
+        dirty = true
+    } else if run != 0 && last.run == run {
+        let pos = bus.position.load(std.sync.Ordering.Acquire)
+        let side = pos >> 32
+        let ratio = (pos & 0xffffffffu64).to_f32() / std.num.max(1u64,s.replay.view.frames).to_f32()
+        if side < s.replay.view.rows.len() && (side != s.replay.side || (s.replay.progress - ratio).abs() >= 0.004) {
+            s.replay.side = side
+            s.replay.progress = ratio
+            dirty = true
+        }
+    }
+    if s.replay.id == 0 && bus.wanted.load(std.sync.Ordering.Relaxed) != 0 { bus.wanted.store(0u64,std.sync.Ordering.Release) }
+    if last != s.replay.cmd {
+        last = s.replay.cmd
+        let _ = bus.commands.try_send(last)
+    }
+    dirty
+}

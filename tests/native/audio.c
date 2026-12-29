@@ -42,6 +42,26 @@ int main(void) {
     assert(rt_audio_write(a, data, 2176 * 2) == 2176);
     assert(rt_audio_wait(a, 64, 3001000) == 0 && atomic_load(&a->lost));
     rt_audio_close(a);
+    // A new period after negotiation grows the queue only when necessary.
+    a = rt_audio_open(192, 64, 1, 0);
+    atomic_store(&a->target, 192);
+    assert(rt_audio_capture_start(a, 1024) == 0);
+    assert(rt_audio_start(a) == 0);
+    assert(rt_audio_wait(a, 64, 0) == 192);
+    clock_ns += 500000;
+    rt_audio_write(a, data, 128);
+    device_callback(a, out, 64, clock_ns, clock_ns);
+    assert(rt_audio_wait(a, 64, 0) == 192);
+    clock_ns += 1400000;
+    rt_audio_write(a, data, 128);
+    device_callback(a, out, 512, clock_ns, clock_ns);
+    assert(rt_audio_wait(a, 64, 0) == 1152);
+    rt_stats st = {0};
+    rt_audio_stats(a, &st);
+    assert(st.producer_blocks == 2 && st.producer_late == 1 && st.producer_max_ns == 1400000);
+    assert(st.underruns == 1 && st.underrun_frames == 448);
+    rt_audio_close(a);
+    puts("ok   producer deadlines and queue growth after a device period change");
     puts("ok   large callbacks, slow device start, disconnect and unresponsive replacement");
     return 0;
 }

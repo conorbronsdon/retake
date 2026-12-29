@@ -64,6 +64,9 @@ pub struct Stats {
     lost: u64 = 0
     running: u64 = 0
     device_latency_ns: u64 = 0
+    producer_blocks: u64 = 0
+    producer_late: u64 = 0
+    producer_max_ns: u64 = 0
 }
 
 @derive(Copy, Show)

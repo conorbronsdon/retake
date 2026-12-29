@@ -1,0 +1,170 @@
+namespace retake.app
+
+priv fn history_title(mut v: ui.View<Msg>, label: str, p: Palette) {
+    v.text("title",label,v.style(ui.Style { font: ui.Font.sized(17.0,ui.FACE_SEMIBOLD),color: .Some(p.text) }))
+}
+
+priv fn history_button(mut v: ui.View<Msg>, key: str, label: str, primary: bool, p: Palette, move msg: Msg) {
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(13.0,ui.FACE_MEDIUM), text_align: .Some(ui.TextAlign.Center),
+        color: .Some(if primary { p.bg } else { p.text }),
+        bg: .Some(if primary { p.text } else { p.fill }),
+        hover_bg: .Some(if primary { ui.Color.mix_srgb(p.text,p.bg,0.12) } else { p.track }),
+        pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 6.0 },radius: 8.0,focus_for: v.scope_id().child(key),
+    })
+    v.button_box(key,label,.Fill,.Fixed { pt: 32.0 },st,msg)
+}
+
+priv fn history_hit(mut v: ui.View<Msg>, label: str, active: bool, p: Palette, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(if active { p.fill } else { ui.Color.clear() }),
+        hover_bg: .Some(p.track), radius: 9.0,
+        border: .Some(if active { p.track } else { ui.Color.clear() }), border_w: 1.0,
+        pad: ui.Insets.zero(),color: .Some(ui.Color.clear()),font: ui.Font.sized(0.0,0u8),
+        focus_for: v.scope_id().child("hit"),
+    })
+    v.button_box("hit",label,.Fill,.Fill,st,msg)
+}
+
+/// A preview keeps the main timeline editable on the current take. The
+/// waveform here follows the selected snapshot, including its own duration.
+priv fn history_player(mut v: ui.View<Msg>, s: State, p: Palette, t: TakeView) {
+    let playing = heard(s) == .Some(t.take) && s.playing
+    let label = if playing { "Pause" } else { "Play" }
+    v.stack("player",ui.Box { w: .Fill,h: .Fixed { pt: 46.0 } }) { mut v =>
+        history_hit(mut v,"${label} take ${t.take}",true,p,Msg.History { action: .Play { take: t.take } })
+        v.row("body",ui.Box { w: .Fill,h: .Fill,align: .Center,gap: 10.0 }) { mut v =>
+            v.decorative()
+            v.spacer("indent",.Fixed { pt: 4.0 },.Hug)
+            v.text_box("toggle",if playing { "Ⅱ" } else { "▶" },.Fixed { pt: 16.0 },.Hug,text_st(mut v,13.0,p.text))
+            v.col("wave",ui.Box { w: .Fixed { pt: 222.0 },h: .Fixed { pt: 42.0 } }) { mut v =>
+                let span = Span { t0: 0.0,dur: std.f32.max(t.seconds(),0.01) }
+                let most: f32 = 0.002
+                for x in t.peaks { most = std.num.max(most,x) }
+                let tris = peak_bars(t.peaks,span,222.0,21.0,15.0,1.0/most,p.wave,s.join)
+                let x = std.f32.clamp(span.x(s.pos,222.0),0.0,220.0)
+                quad(mut tris,x,3.0,39.0,x+1.5,3.0,39.0,p.text)
+                v.rect("size",ui.Box.fill())
+                v.tris(tris.view_of())
+            }
+            v.text("time",clock_text(t.seconds()),text_st(mut v,12.0,p.muted))
+        }
+    }
+}
+
+priv fn history_row(mut v: ui.View<Msg>, s: State, p: Palette, t: TakeItem) {
+    let n = t.number
+    let current = s.cur is .Some(c) && c.take == n
+    let preview = s.viewing == n
+    let active = heard(s) == .Some(n)
+    let available = t.rendered || current || preview
+    let action = if available { Msg.OpenTake { n } } else { Msg.History { action: .Prepare { mode: .Rebuild, source: n } } }
+    let status = if s.history.opening == n { "Opening…" } else if current { "Current" } else if preview { "Preview" } else if !available { "Rebuild…" } else { "" }
+    let note = if t.note.is_empty() { "Saved take" } else { t.note.replace("\n"," ") }
+    v.stack_ix(n,ui.Box { w: .Fill,h: .Fixed { pt: 60.0 } }) { mut v =>
+        history_hit(mut v,"Take ${n}, ${status}, ${note}",active,p,move action)
+        let pad = v.style(ui.Style { pad: ui.Insets { left: 12.0,top: 0.0,right: 12.0,bottom: 0.0 } })
+        v.col("body",ui.Box { w: .Fill,h: .Fill,gap: 4.0,justify: .Center,style: pad }) { mut v =>
+            v.decorative()
+            v.row("top",ui.Box { w: .Fill,align: .Center,gap: 8.0 }) { mut v =>
+                if active { v.rect("dot",ui.Box { w: .Fixed { pt: 7.0 },h: .Fixed { pt: 7.0 },style: v.style(ui.Style { corners: .Circle,bg: .Some(p.text) }) }) }
+                v.text("number","Take ${n}",v.style(ui.Style { font: ui.Font { tabular_digits: true,..ui.Font.sized(14.0,ui.FACE_SEMIBOLD) },color: .Some(p.text) }))
+                if t.mark is .Some(id) { v.text("mark","Mark ${id}",text_st(mut v,12.0,p.muted)) }
+                v.spacer("space",.Fill,.Hug)
+                v.text("status",status,text_st(mut v,12.0,if active { p.text } else { p.muted }))
+            }
+            v.text("note",fit_replay(note,350.0,12.0),text_st(mut v,12.0,p.muted))
+        }
+    }
+}
+
+priv fn history_tracks(mut v: ui.View<Msg>, s: State, p: Palette, old: TakeView, cur: TakeView) {
+    v.scroll("lanes",ui.Box { w: .Fill,h: .Fill,gap: 3.0 }) { mut v =>
+        for i in 0..old.lane_ids.len() {
+            let name = old.lane_names[i]
+            let active = s.history.lane == .Some(i)
+            let deleted = !cur.lane_ids.contains(old.lane_ids[i])
+            let count = if i < old.clips.len() { old.clips[i].len() } else { 0 }
+            let sub = if deleted { "Bring back" } else if count == 1 { "1 clip" } else { "${count} clips" }
+            v.stack_ix(i,ui.Box { w: .Fill,h: .Fixed { pt: 40.0 } }) { mut v =>
+                history_hit(mut v,"${name}, ${sub}",active,p,Msg.History { action: .Select { lane: i } })
+                v.row("body",ui.Box { w: .Fill,h: .Fill,gap: 10.0,align: .Center }) { mut v =>
+                    v.decorative()
+                    v.spacer("left",.Fixed { pt: 2.0 },.Hug)
+                    v.rect("color",ui.Box { w: .Fixed { pt: 4.0 },h: .Fixed { pt: 18.0 },style: v.style(ui.Style { radius: 2.0,bg: .Some(lane_hue(p,i)) }) })
+                    v.text("track",fit_replay(name,170.0,14.0),v.style(ui.Style { font: ui.Font.sized(14.0,ui.FACE_MEDIUM),color: .Some(p.text) }))
+                    v.spacer("space",.Fill,.Hug)
+                    v.text("sub",sub,text_st(mut v,12.0,p.muted))
+                    v.text_box("check",if active { "✓" } else { "" },.Fixed { pt: 20.0 },.Hug,text_st(mut v,14.0,p.text))
+                }
+            }
+        }
+    }
+}
+
+priv fn history_prompt(mut v: ui.View<Msg>, s: State, p: Palette, cur: TakeView) {
+    let n = s.history.source
+    let mode = s.history.mode
+    let tracks = mode == .Tracks
+    let rebuild = mode == .Rebuild
+    if s.history.busy {
+        history_title(mut v,if tracks { "Restoring track…" } else if rebuild { "Rebuilding take ${n}…" } else { "Restoring take ${n}…" },p)
+        return
+    }
+    history_title(mut v,if tracks { "Track from take ${n}" } else if rebuild { "Rebuild take ${n}?" } else { "Revert to take ${n}?" },p)
+    let detail = if tracks { "Restore notes, clips and automation in a new take. Keep the current mix, tempo and instrument code." }
+        else if rebuild { "This take needs audio. Render its saved instruments to preview it." }
+        else { "Restore the song and instruments. Your mix stays the same and take ${cur.take} stays available." }
+    line(mut v,"detail",detail,13.0,p.muted,316.0)
+    v.row("actions",ui.Box { w: .Fill,gap: 8.0 }) { mut v =>
+        history_button(mut v,"cancel","Cancel",false,p,Msg.History { action: .Cancel })
+        if tracks && s.history.lane.is_none() {
+            v.spacer("space",.Fill,.Hug)
+        } else {
+            let label = if tracks { "Restore track" } else if rebuild { "Rebuild audio" } else { "Revert song" }
+            history_button(mut v,"confirm",label,true,p,Msg.History { action: .Confirm })
+        }
+    }
+    if tracks && s.offer is .Some(old) { history_tracks(mut v,s,p,old,cur) }
+}
+
+fn takes_panel(mut v: ui.View<Msg>, s: State, p: Palette) {
+    let .Some(cur) = s.cur else { line(mut v,"empty","Waiting for the first take…",13.0,p.muted,314.0); return }
+    if s.history.mode != .Browse { history_prompt(mut v,s,p,cur); return }
+    let source = s.viewing
+    if s.history.opening != 0 {
+        history_title(mut v,"Opening take ${s.history.opening}…",p)
+        history_player(mut v,s,p,cur)
+        v.row("return",ui.Box { w: .Fill,h: .Fixed { pt: 32.0 },align: .Center }) { mut v =>
+            text_button(mut v,"back","Back to take ${cur.take}",120.0,p.text,p,Msg.ReturnTake)
+        }
+    } else if source != 0 {
+        v.row("preview",ui.Box { w: .Fill,align: .Center }) { mut v =>
+            history_title(mut v,"Take ${source}",p)
+            v.spacer("space",.Fill,.Hug)
+            text_button(mut v,"back","Back to take ${cur.take}",120.0,p.text,p,Msg.ReturnTake)
+        }
+        if s.offer is .Some(old) { history_player(mut v,s,p,old) }
+        v.row("restore",ui.Box { w: .Fill,gap: 8.0 }) { mut v =>
+            history_button(mut v,"song","Revert song…",false,p,Msg.History { action: .Prepare { mode: .Song,source } })
+            history_button(mut v,"track","Restore track…",false,p,Msg.History { action: .Prepare { mode: .Tracks,source } })
+        }
+    } else {
+        v.row("summary",ui.Box { w: .Fill,align: .Center }) { mut v =>
+            history_title(mut v,"Take ${cur.take}",p)
+            v.spacer("space",.Fill,.Hug)
+            v.text("current","Current",text_st(mut v,13.0,p.muted))
+        }
+        history_player(mut v,s,p,cur)
+        v.row("hint",ui.Box { w: .Fill,h: .Fixed { pt: 32.0 },align: .Center }) { mut v =>
+            line(mut v,"help","Choose a take to preview or restore it.",13.0,p.muted,316.0)
+        }
+    }
+    if !s.history.error.is_empty() {
+        line(mut v,"error",fit_replay(s.history.error,840.0,13.0),13.0,p.red,316.0)
+    }
+    hline(mut v,"rule",p)
+    v.scroll("history",ui.Box { w: .Fill,h: .Fill,gap: 2.0 }) { mut v =>
+        for t in s.takes { history_row(mut v,s,p,t) }
+    }
+}

@@ -1,0 +1,16 @@
+namespace retake.cli
+
+/// Only explicitly saved comparisons inform subsequent marks. An unreadable
+/// library is reported without stranding a claim or changing its allowed scope.
+fn musical_memory(dir: str) -> Vec<retake.song.Example> needs { std.sys.Fs, std.sys.Stdio } {
+    let book = try { retake.song.load_memory(dir)? } catch { e => {
+        note("retake: skipped musical memory. ${one_line(e)}")
+        return []
+    } }
+    let out: Vec<retake.song.Example> = []
+    for e in book.examples {
+        let m = try { retake.song.load_mark(dir, e.mark)? } catch { retake.song.SongError { .. } => { continue } }
+        if e.active(m) { out.push(e.clone()) }
+    }
+    out
+}

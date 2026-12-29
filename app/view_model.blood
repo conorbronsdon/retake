@@ -96,7 +96,7 @@ pub struct TakeItem {
     pub number: u64
     pub note: str
     pub mark: Option<u64>
-    /// Without a render it cannot be heard; the app never renders.
+    /// Missing audio can be rebuilt explicitly for a trusted song.
     pub rendered: bool
     pub current: bool
 }
@@ -194,6 +194,8 @@ pub struct Layout {
     pub lower_h: f32
     pub row_h: f32
     pub body_h: f32
+    pub first_lane: u64 = 0
+    pub after_lane: u64
 }
 
 /// `strips` is the total height of the open curve rows. `channel`: the slider strip shows.
@@ -212,14 +214,53 @@ pub fn layout(win_w: f32, win_h: f32, lanes: u64, strips: f32, lower_open: u64, 
         lower_h,
         row_h: std.num.clamp(std.f32.floor(room / n), 32.0, 96.0),
         body_h,
+        after_lane: lanes,
     }
 }
 
+pub fn Layout.shows(l: Layout, lane: u64) -> bool { lane >= l.first_lane && lane < l.after_lane }
+
+/// Keep whole rows and their automation together. The anchor stays on screen as a channel,
+/// master or learn strip opens. At the end, fill spare room with preceding tracks.
+fn fit_lanes(l: Layout, heights: Vec<f32>, start: u64, anchor: u64) -> Layout {
+    let n = heights.len()
+    if n == 0 { return l }
+    let room = l.body_h - 1.0 - l.lower_h - LANES_TOP
+    let target = std.num.min(anchor, n - 1)
+    let first = std.num.min(start, target)
+    let after = first
+    let used: f32 = 0.0
+    while after < n {
+        let next = l.row_h + heights[after]
+        if used + next > room && after > target { break }
+        used = used + next
+        while used > room && first < after {
+            used = used - l.row_h - heights[first]
+            first += 1
+        }
+        after += 1
+    }
+    if after == n {
+        while first > 0 && used + l.row_h + heights[first - 1] <= room {
+            first -= 1
+            used = used + l.row_h + heights[first]
+        }
+    }
+    // Share the last few points across the visible rows without introducing clip headers
+    // on only some scroll positions. The next layout always fits from the same minimum.
+    let spare = std.f32.max(room - used, 0.0)
+    let row = if first == 0 && after == n { l.row_h } else { std.f32.min(l.row_h + std.f32.floor(spare / (after - first).to_f32()), 43.0) }
+    Layout { first_lane: first, after_lane: after, row_h: row, ..l }
+}
+
 /// Top of a lane's row. `heights` is the strip height of each lane, 0 when closed.
+/// Passing the lane count returns the bottom of the visible tracks.
 pub fn lane_top(l: Layout, heights: Vec<f32>, lane: u64) -> f32 {
-    let before: f32 = 0.0
-    for i in 0..std.num.min(lane, heights.len()) { before = before + heights[i] }
-    148.0 + lane.to_f32() * l.row_h + before
+    let top = LANES_TOP
+    for i in l.first_lane..std.num.min(lane, l.after_lane) {
+        top = top + l.row_h + if i < heights.len() { heights[i] } else { 0.0 }
+    }
+    top
 }
 
 /// Width the strips may use: an open drawer covers the right side.

@@ -98,10 +98,14 @@ priv struct Handout {
     take: u64,
     range: retake.song.MarkRange,
     words: str,
+    @std.Json(omit_empty)
+    try_three: Option<VariantRequest>,
     lanes: Vec<str>,
     /// The person marked this curve, in this range of values.
     @std.Json(omit_empty)
     param: Option<retake.song.MarkParam>,
+    @std.Json(omit_empty)
+    energy_by_bar: Vec<u64>,
     events: Vec<EventLine>,
     measured: Map<str, f64>,
     /// "moment", "sound" or "song", and in words what may sound different now.
@@ -118,6 +122,11 @@ priv struct Handout {
     reply: Option<str>,
     /// Mixer values a person set. Leave them as they are.
     held: Vec<str>,
+    /// Guidance only. The editable passage is still the target above.
+    @std.Json(omit_empty)
+    reference: Option<retake.song.Moment>,
+    @std.Json(omit_empty)
+    memory: Vec<retake.song.Example>,
     /// The last changes that the person took back.
     @std.Json(omit_empty)
     undone: Vec<Undone>,
@@ -173,6 +182,8 @@ priv fn held_words(state: retake.mixer.MixerState) -> Vec<str> {
 /// The mark to hand out: one already in work, else the oldest one waiting.
 priv fn waiting_mark(song: str) -> Option<retake.song.Mark> needs { std.sys.Fs } {
     let all = retake.song.list_marks(song)
+    // Let the person decide against this base before the next agent edits it.
+    for m in all.marks { if retake.song.awaiting_choice(m) { return .None } }
     for m in all.marks {
         if m.state == .Working && m.claimed {
             return try { .Some(retake.song.load_mark(song, m.id)?) } catch { _ => .None }
@@ -215,6 +226,7 @@ priv fn hand_out(song: str, id: u64) needs { std.sys.Fs, std.sys.Process, std.sy
         if mark.param is .Some(_) { mark.events = on_curve(mark, events, curves) }
         keep_sounds(mut mark)
         mark.take = take
+        if mark.try_three.is_some() { mark.try_three = .Some(retake.song.variants_for(mark)) }
         mark.claimed = true
         mark.measured = measure(mark, lanes, events)
         let old = load_claim(song)?
@@ -248,8 +260,10 @@ priv fn hand_out(song: str, id: u64) needs { std.sys.Fs, std.sys.Process, std.sy
             take,
             range: retake.song.MarkRange { from: mark.range.from.clone(), to: mark.range.to.clone(), seconds: mark.range.seconds.clone() },
             words: mark.words.clone(),
+            try_three: variant_request(mark),
             lanes: mark.lanes.clone(),
             param: mark.param.clone(),
+            energy_by_bar: mark.energy_by_bar.clone(),
             events: shown,
             measured: mark.measured.clone(),
             scope: scope_word(mark),
@@ -261,6 +275,8 @@ priv fn hand_out(song: str, id: u64) needs { std.sys.Fs, std.sys.Process, std.sy
             question: mark.question.clone(),
             reply: mark.reply.clone(),
             held,
+            reference: mark.reference.clone(),
+            memory: musical_memory(song),
             undone: undone_changes(song),
         }
         say(retake.song.pretty_json(std.json.encode(out)).trim())
@@ -279,6 +295,10 @@ fn next_command(song: str, seconds: u64) -> u8 needs { std.sys.Fs, std.sys.Proce
     while true {
         refuse_links(song)?
         if waiting_mark(song) is .Some(m) {
+            if m.try_three is .Some(v) && v.restoring.is_some() {
+                require_trust(song)?
+                if resume_variant(song, m)? { continue }
+            }
             hand_out(song, m.id)?
             return 0
         }

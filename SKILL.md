@@ -55,12 +55,19 @@ The person expects you to start the moment they leave a mark, and to hear the ch
 3. Set the scope directly after `next`: `build/retake scope MARK moment "You want this snare shorter." --song SONG`. The sentence tells the person how you understood the mark. See "The scope" below.
 4. Edit `SONG/song.json` and `SONG/instruments/*.blood`. Change the smallest thing that does what the mark asks. Stay inside `allowed`.
 5. `build/retake check --song SONG` builds, renders and checks. Fix each `FAIL` line and run it again.
-6. `build/retake offer MARK --song SONG --summary "Shortened the snare tail"`. The take is live at once: the window crossfades to it while the song plays. Offer only what you would stand behind.
+6. `build/retake offer MARK --song SONG --summary "Shortened the snare tail"`. For a regular mark the window crossfades to the new take as the song plays. For `try_three`, follow the comparison steps below. Offer only what you would stand behind.
 7. Go to step 1 immediately. More marks may wait already. Do not ask the person for a decision.
 
 The person can compare with the take from before (`B`) and undo it (`X`). If `reply` says "Undo this change", take back only that mark's change, keep later ones, then check and offer.
 
 If the mark is unclear, ask one question: `build/retake ask MARK "Which snare?" --answer "In the drop" --answer "All of them" --song SONG`. The next `next` returns the `reply`.
+
+### Special requests in the mark JSON
+
+- **`try_three`** asks for three musically distinct variations of the same request. Read `next` and `saved` to resume at the correct option. Keep the scope and original take fixed. For each remaining option, edit the song, run `build/retake check --song SONG`, then `build/retake offer MARK --song SONG --summary "Short label"`. The CLI restores the same base after each offer. It rejects duplicate audio in the marked passage. After the third offer return to `next`. The person chooses in the window. Never make a choice for them.
+- **`reference`** identifies a loved moment by take, time range and lanes. Read the corresponding take snapshot and rendered events for musical context. Interpret the requested qualities in the target passage. The mark’s `allowed` field still sets the limits of the edit.
+- **`memory`** contains named before-and-after examples the person saved for this song. Use their words, summaries, lanes and take pairs as guidance where relevant. The current request takes priority. A memory never widens scope or overrides rules or locked notes.
+- **`energy_by_bar`** gives a target for each bar starting at bar 1, from 0 (sparse) to 100 (full). Shape the arrangement through instrumentation, note density, register, accents and dynamics. Preserve held mixer values and locked notes. The explicit whole-song send sets `scope_by_person`. Confirm the supplied scope with `build/retake scope MARK song "Brief interpretation" --song SONG` when it is `song`. If the person later narrowed it, respect the new scope.
 
 ## The scope
 

@@ -1,0 +1,25 @@
+namespace retake.cli
+
+test "musical memory hands out only the named kept pair and pauses it on undo" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let m = retake.song.Mark {
+            id: 1, take: 2, offered_take: .Some(3), state: .Kept, words: "Make room for the bass",
+            range: retake.song.MarkRange { from: "1.1.1", to: "2.1.1", seconds: [retake.song.Seconds { s: 0.0 }, retake.song.Seconds { s: 2.0 }] },
+            lanes: ["kick"], measured: Map.new(), question: .None, reply: .None, summary: .Some("Shorter kick decay"),
+        }
+        retake.song.save_mark("s", m)?
+        assert musical_memory("s").is_empty()
+        assert (try retake.song.edit_memory("s", .Save { mark: 1, before: 2, after: 4, name: "Stale" })).is_err()
+        retake.song.edit_memory("s", .Save { mark: 1, before: 2, after: 3, name: "Punch" })?
+        let out = musical_memory("s")
+        assert out.len() == 1 && out[0].name == "Punch" && out[0].mark == m.id
+        assert out[0].before_take == 2 && out[0].after_take == 3 && out[0].lanes == m.lanes
+        assert out[0].words == m.words && out[0].summary == m.summary
+        m.state = .Rejected
+        retake.song.save_mark("s", m)?
+        assert musical_memory("s").is_empty()
+        assert (try retake.song.edit_memory("s", .Save { mark: 1, before: 2, after: 3, name: "Undone" })).is_err()
+        retake.song.atomic_write_text(retake.song.memory_path("s"), "{")?
+        assert musical_memory("s").is_empty()
+    }
+}

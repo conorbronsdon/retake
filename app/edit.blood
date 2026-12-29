@@ -980,7 +980,7 @@ pub fn note_cursor(s: State, x: f32, y: f32, w: f32) -> (ui.PointerCursor, Grab)
     if s.keys.shift || y < LANES_TOP { return (.Default, .Cross) }
     let lay = layout_of(s)
     let heights = strip_heights(s)
-    for lane in 0..lane_count(s) {
+    for lane in lay.first_lane..lay.after_lane {
         let top = lane_top(lay, heights, lane)
         if y < top || y >= top + lay.row_h { continue }
         if s.cur is .Some(t) && clip_at(s, t, lane, x, y - top, w, lay.row_h) is .Some((_, zone, head)) && head {

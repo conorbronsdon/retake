@@ -1,0 +1,100 @@
+/// Personal examples belong to this song, outside the take history.
+namespace retake.song
+
+/// The source of a "More like this" mark. A mark stores a copy, so removing
+/// the bookmark cannot change a draft or an agent's work in progress.
+@derive(std.Json)
+pub struct Moment {
+    pub take: u64,
+    pub range: MarkRange,
+    pub lanes: Vec<str>,
+}
+
+pub fn Moment.same(a: Moment, b: Moment) -> bool {
+    if a.take != b.take || a.lanes.len() != b.lanes.len() { return false }
+    for i in 0..a.lanes.len() { if a.lanes[i] != b.lanes[i] { return false } }
+    a.range.seconds.len() == 2 && b.range.seconds.len() == 2 &&
+        a.range.seconds[0].s == b.range.seconds[0].s && a.range.seconds[1].s == b.range.seconds[1].s
+}
+
+/// Snapshot the pair the person chose, even if the mark's scope changes later.
+@derive(std.Json)
+pub struct Example {
+    pub name: str,
+    pub mark: u64,
+    pub before_take: u64,
+    pub after_take: u64,
+    pub range: MarkRange,
+    pub lanes: Vec<str>,
+    pub words: str,
+    @std.Json(omit_empty)
+    pub summary: Option<str> = .None,
+}
+
+@derive(std.Json)
+pub struct Memory {
+    pub moments: Vec<Moment> = [],
+    pub examples: Vec<Example> = [],
+}
+
+pub enum MemoryEdit {
+    Love { moment: Moment }
+    Remove { moment: Moment }
+    Save { mark: u64, before: u64, after: u64, name: str }
+    Forget { mark: u64 }
+}
+
+pub fn memory_path(dir: str) -> str { std.path.join(dir, ".retake/memory.json") }
+
+priv fn check_moment(path: str, m: Moment) fails { SongError } {
+    if m.take == 0 || m.range.seconds.len() != 2 || m.range.seconds[0].s < 0.0 || m.range.seconds[1].s <= m.range.seconds[0].s {
+        fail problem(path, "moments", "a reference needs a take, a start and a later end")
+    }
+}
+
+pub fn load_memory(dir: str) -> Memory needs { std.sys.Fs } fails { SongError } {
+    let path = memory_path(dir)
+    if !file_exists(path) { return Memory {} }
+    let book = read_json<Memory>(path)?
+    for m in book.moments { check_moment(path, m)? }
+    book
+}
+
+/// Read, edit and write on the window's file task. Never replace an unreadable library.
+pub fn edit_memory(dir: str, edit: MemoryEdit) needs { std.sys.Fs } fails { SongError } {
+    let book = load_memory(dir)?
+    let path = memory_path(dir)
+    match edit {
+        .Love { moment } => {
+            check_moment(path, moment)?
+            for m in book.moments { if m.same(moment) { return } }
+            book.moments.push(moment.clone())
+        },
+        .Remove { moment } => book.moments = [m.clone() for m in book.moments if !m.same(moment)],
+        .Forget { mark } => book.examples = [e.clone() for e in book.examples if e.mark != mark],
+        .Save { mark, before, after, name } => {
+            let m = load_mark(dir, mark)?
+            if m.state != .Kept || m.take != before || m.offered_take != .Some(after) {
+                fail problem(path, "examples", "mark ${mark} changed. Choose a kept change again.")
+            }
+            if name.trim().is_empty() { fail problem(path, "examples", "give this change a name") }
+            book.examples = [e.clone() for e in book.examples if e.mark != mark]
+            book.examples.push(Example {
+                name: name.trim(), mark, before_take: before, after_take: after,
+                range: m.range.clone(), lanes: m.lanes.clone(), words: m.words.clone(), summary: m.summary.clone(),
+            })
+        },
+    }
+    write_json(path, book)?
+}
+
+/// An undone change stops informing future edits. A still-kept earlier
+/// version of a mark remains a useful example after widening its scope.
+pub fn Example.active(e: Example, m: Mark) -> bool {
+    if m.id != e.mark || m.state == .Rejected { return false }
+    if m.state == .Kept && m.take == e.before_take && m.offered_take == .Some(e.after_take) { return true }
+    for part in m.earlier {
+        if part.take == e.before_take && part.offered_take == e.after_take { return true }
+    }
+    false
+}

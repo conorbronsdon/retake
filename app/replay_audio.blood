@@ -1,0 +1,171 @@
+/// The worker builds the preview, the producer consumes it. The two live song
+/// slots, transport and mixer remain exactly where they were for the audition.
+namespace retake.app
+
+@derive(Copy, Eq)
+pub struct ReplayControl {
+    pub ticket: u64 = 0
+    pub run: u64 = 0
+    pub first: u64 = 0
+    pub all: bool = true
+    pub solo: bool = false
+    pub repeat: bool = false
+    pub switch: u64 = 0
+    pub target: Option<u64> = .None
+}
+
+pub struct ReplayPipe {
+    jobs: std.sync.Channel<Option<ReplayJob>>
+    buffers: std.sync.Channel<ReplayBuffers>
+    retired: std.sync.Channel<ReplayBuffers>
+    commands: std.sync.Channel<ReplayControl>
+    wanted: std.sync.Atomic<u64>
+    ended: std.sync.Atomic<u64>
+    position: std.sync.Atomic<u64>
+}
+
+fn ReplayPipe.new() -> ReplayPipe {
+    ReplayPipe {
+        jobs: std.sync.Channel<Option<ReplayJob>>.new(0),
+        buffers: std.sync.Channel<ReplayBuffers>.new(0),
+        retired: std.sync.Channel<ReplayBuffers>.new(0),
+        commands: std.sync.Channel<ReplayControl>.new(0),
+        wanted: std.sync.Atomic.new(0u64),
+        ended: std.sync.Atomic.new(0u64), position: std.sync.Atomic.new(0u64),
+    }
+}
+
+fn ReplayPipe.submit(bus: ReplayPipe, job: ReplayJob) {
+    bus.wanted.store(job.ticket,std.sync.Ordering.Release)
+    let _ = bus.jobs.try_send(.Some(job.clone()))
+}
+
+fn ReplayPipe.close(move bus: ReplayPipe) {
+    std.sync.Channel.close_drain(move bus.jobs) { move item => let _ = item }
+    std.sync.Channel.close_drain(move bus.buffers) { move item => let _ = item }
+    std.sync.Channel.close_drain(move bus.retired) { move item => let _ = item }
+    std.sync.Channel.close_drain(move bus.commands) { move item => let _ = item }
+}
+
+/// Only an explicit click may start a render. The CLI applies the same trust
+/// and link checks as the other commands that run instrument code.
+fn rebuild_audio(dir: str, n: u64) -> str needs { std.sys.Fs, std.sys.Process } {
+    let program = retake_program()
+    if !retake.song.file_exists(program) { return "Build the Retake CLI to restore audio." }
+    let cmd = std.sys.command(program)
+    cmd.args = ["rebuild",dir.clone(),"${n}"]
+    cmd.timeout_ns = 120000000000
+    try {
+        let done = std.sys.Process.run_status(cmd)?
+        if done.status == (std.sys.Exit.Code { code: 0 }) { return "" }
+        if done.stderr.contains("not trusted") { return "Only trusted songs can rebuild audio." }
+    } catch { std.sys.IoError { .. } => return "The renderer did not finish." }
+    "Could not render take ${n}."
+}
+
+fn replay_worker(dir: str, bus: ReplayPipe, events: std.sync.Channel<IoEvent>) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    while true {
+        let .Ok(job) = (try bus.jobs.recv()) else { return }
+        while bus.jobs.try_recv() is .Ok(next) { job = move next }
+        let .Some(request) = move job else { return }
+        let ticket = request.ticket
+        let error = ""
+        for n in request.takes {
+            if bus.wanted.load(std.sync.Ordering.Acquire) != ticket { break }
+            if !retake.song.playable_cache(retake.song.cache_dir(dir,n),true) {
+                error = if request.rebuild { rebuild_audio(dir,n) } else { "Take ${n} has no cached audio." }
+                if !error.is_empty() { break }
+            }
+        }
+        if bus.wanted.load(std.sync.Ordering.Acquire) != ticket { continue }
+        let view = if !error.is_empty() {
+            ReplayView { error, missing: !request.rebuild, page: request.page }
+        } else {
+            try {
+                let (v, audio) = prepare_replay_current(dir,request,bus.wanted)?
+                if bus.wanted.load(std.sync.Ordering.Acquire) != ticket { continue }
+                let _ = bus.buffers.try_send(move audio)
+                v
+            } catch { e => ReplayView { error: if e.problems.is_empty() { "Replay unavailable." } else { e.problems[0].what.clone() } } }
+        }
+        if bus.wanted.load(std.sync.Ordering.Acquire) != ticket { continue }
+        let _ = events.try_send(.ReplayReady { ticket, view })
+    }
+}
+
+pub struct ReplayPlayer {
+    pub buffers: ReplayBuffers = ReplayBuffers {}
+    pub cmd: ReplayControl = ReplayControl {}
+    pub side: u64 = 0
+    pub frame: u64 = 0
+    pub done: u64 = 0
+    prev: u64 = 0
+    fade: u64 = 0
+}
+
+fn ReplayPlayer.set(mut player: ReplayPlayer, cmd: ReplayControl) {
+    let n = player.buffers.samples.len()/2
+    let old = player.side*2 + if player.cmd.solo { 1u64 } else { 0 }
+    if cmd.run != player.cmd.run || cmd.ticket != player.cmd.ticket {
+        player.side = if cmd.first < n { cmd.first } else { 0 }
+        player.fade = 0
+        player.frame = 0
+    } else if n > 0 && cmd.run != 0 && (cmd.switch != player.cmd.switch || cmd.solo != player.cmd.solo) {
+        if cmd.switch != player.cmd.switch { player.side = (cmd.target ?? (player.side+1))%n }
+        player.prev = old
+        player.fade = 240
+    }
+    player.cmd = cmd
+}
+
+/// No allocation, locks, file access or per-sample control traffic here.
+fn ReplayPlayer.fill(mut player: ReplayPlayer, mut block: [f32]) -> bool {
+    let cmd = player.cmd
+    let n = player.buffers.samples.len()/2
+    let frames = player.buffers.frames
+    if cmd.run == 0 || cmd.run == player.done || player.buffers.ticket != cmd.ticket || frames == 0 || player.side >= n { return false }
+    for i in 0..(block.len()/2) {
+        if player.frame >= frames {
+            if cmd.all && player.side+1 < n { player.side += 1 }
+            else if cmd.repeat { if cmd.all { player.side = cmd.first } }
+            else {
+                player.done = cmd.run
+                for k in (i*2)..block.len() { block[k] = 0.0 }
+                break
+            }
+            player.frame = 0
+            player.fade = 0
+        }
+        let index = 2*player.side + if cmd.solo { 1u64 } else { 0 }
+        for channel in 0..2u64 {
+            let j = player.frame*2+channel
+            let x = player.buffers.samples[index][j]
+            if player.fade > 0 {
+                let other = player.buffers.samples[player.prev][j]
+                x += (other-x)*player.fade.to_f32()/240.0
+            }
+            block[i*2+channel] = x
+        }
+        if player.fade > 0 { player.fade -= 1 }
+        player.frame += 1
+    }
+    true
+}
+
+fn replay_block(mut player: ReplayPlayer, bus: ReplayPipe, mut block: [f32]) -> bool {
+    while bus.buffers.try_recv() is .Ok(audio) {
+        let old = std.mem.replace(mut player.buffers, move audio)
+        let _ = bus.retired.try_send(move old)
+    }
+    // Give obsolete passages back to the UI for destruction, even if a
+    // worker finished just as its ticket was closed or superseded.
+    if player.buffers.ticket != 0 && player.buffers.ticket != bus.wanted.load(std.sync.Ordering.Acquire) {
+        let old = std.mem.replace(mut player.buffers, ReplayBuffers {})
+        let _ = bus.retired.try_send(move old)
+    }
+    while bus.commands.try_recv() is .Ok(cmd) { player.set(cmd) }
+    if !player.fill(mut block) { return false }
+    bus.position.store((player.side << 32) | player.frame,std.sync.Ordering.Release)
+    if player.done == player.cmd.run { bus.ended.store(player.done,std.sync.Ordering.Release) }
+    true
+}

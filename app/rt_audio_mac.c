@@ -278,8 +278,11 @@ int32_t rt_audio_realtime_thread(uint32_t period_frames) {
     double ticks_per_ns = (double)timebase.denom / timebase.numer;
     double period = period_frames * 1e9 / RT_RATE * ticks_per_ns;
     thread_time_constraint_policy_data_t p = {(uint32_t)period, (uint32_t)(period * 0.5), (uint32_t)period, 1};
-    return thread_policy_set(mach_thread_self(), THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&p,
-                             THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+    mach_port_t self = mach_thread_self();
+    kern_return_t result = thread_policy_set(self, THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&p,
+                                             THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+    mach_port_deallocate(mach_task_self(), self);
+    return result;
 }
 
 // UTF-8 name of the device in use, without a terminator. Returns the bytes written.

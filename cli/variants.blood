@@ -1,0 +1,142 @@
+namespace retake.cli
+
+@derive(std.Json)
+struct VariantRequest {
+    next: u64,
+    total: u64,
+    saved: Vec<retake.song.Variant>,
+    instructions: str,
+}
+
+fn variant_request(m: retake.song.Mark) -> Option<VariantRequest> {
+    let .Some(v) = m.try_three else { return .None }
+    .Some(VariantRequest {
+        next: v.saved.len() + 1, total: 3, saved: v.saved.clone(),
+        instructions: "Make three different versions of the marked passage. Edit, run retake check and retake offer ${m.id} --summary \"short distinct label\" for each. Each offer restores take ${m.take}. Run retake next after the third. Only the person chooses which version goes live.",
+    })
+}
+
+/// A source edit alone does not count. Compare the sound in the marked area.
+fn same_passage(mark: retake.song.Mark, before: Vec<LaneAudio>, after: Vec<LaneAudio>) -> bool {
+    if mark.range.seconds.len() != 2 { return true }
+    let from = mark.range.seconds[0].frames() * 2
+    let to = mark.range.seconds[1].frames() * 2
+    for a in before {
+        if !mark.lanes.is_empty() && !mark.lanes.contains(a.id) { continue }
+        let .Some(k) = find_lane(after, a.id) else { return false }
+        let b = after[k]
+        let end = std.num.min(to, a.samples.len())
+        if end != std.num.min(to, b.samples.len()) { return false }
+        for i in from..end {
+            if (a.samples[i] - b.samples[i]).abs() > 0.00001 { return false }
+        }
+    }
+    for b in after {
+        if !mark.lanes.is_empty() && !mark.lanes.contains(b.id) { continue }
+        if find_lane(before,b.id).is_none() { return false }
+    }
+    true
+}
+
+fn check_variant(mut r: Report, song: str, m: retake.song.Mark, before: Vec<LaneAudio>, after: Vec<LaneAudio>)
+    needs { std.sys.Fs } fails { Stop }
+{
+    if same_passage(m, before, after) {
+        r.add("options", false, "The marked passage still sounds like the original. Change the sound there.")
+        return
+    }
+    let options = retake.song.variants_for(m)
+    for v in options.saved {
+        if same_passage(m, load_lanes(retake.song.cache_dir(song,v.take))?, after) {
+            r.add("options", false, "This sounds the same as take ${v.take} in the marked passage. Try a different change.")
+            return
+        }
+    }
+    r.add("options", true, "Option ${options.saved.len()+1} differs from the original and the other options.")
+}
+
+fn validate_variant(song: str, m: retake.song.Mark, base: u64, text: str)
+    needs { std.sys.Fs } fails { Stop, retake.song.SongError }
+{
+    if m.take != base || retake.song.current_take(song)? != base {
+        fail stop("the starting take changed. Run retake next and check again")
+    }
+    let options = retake.song.variants_for(m)
+    if options.saved.len() >= 3 { fail stop("all three options are already saved") }
+    for v in options.saved {
+        if v.summary == text { fail stop("give each option a different short summary") }
+        if !retake.song.differs_from_take(song, v.take)? { fail stop("this option is already saved as take ${v.take}") }
+    }
+}
+
+/// A checked offer is a sibling of the other options, never their parent.
+/// Leave the existing claim in place until the third render is ready.
+fn save_variant(song: str, m: retake.song.Mark, take: u64, text: str)
+    needs { std.sys.Fs, std.sys.Stdio } fails { Stop, retake.song.SongError }
+{
+    if retake.song.current_take(song)? != m.take || retake.song.differs_from_take(song,take)? {
+        fail stop("the song changed during the offer. Run retake check again")
+    }
+    let options = retake.song.variants_for(m)
+    options.restoring = .Some(retake.song.Variant { take, summary: text.clone() })
+    let count = options.saved.len()+1
+    let staged = m.clone()
+    staged.try_three = .Some(options)
+    retake.song.save_mark(song, staged)?
+    finish_variant(song,staged)?
+    if count == 3 {
+        say("All three options are ready. Take ${m.take} is still live. Run retake next while the person chooses.")
+    } else {
+        say("Saved option ${count} as take ${take}. Restored take ${m.take}. Edit option ${count+1}, run retake check, then retake offer ${m.id} --summary \"short distinct label\".")
+    }
+}
+
+/// A crash can land on either side of restoring the working files. The staged
+/// option already has its own render. Never overwrite an unrelated newer edit.
+fn resume_variant(song: str, m: retake.song.Mark) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { Stop } {
+    if !m.claimed || m.scope_unconfirmed || m.try_three.is_none() { return false }
+    let .Some(v) = retake.song.variants_for(m).restoring else { return false }
+    let .Some(check) = load_checked(song) else { return false }
+    if !check.passed || check.mark != m.id || check.scope != scope_word(m) || require_claim(song,m.id)?.take != m.take { return false }
+    try {
+        if retake.song.differs_from_take(song,m.take)? && retake.song.differs_from_take(song,v.take)? { return false }
+        finish_variant(song,m)?
+    } catch { retake.song.SongError { problems } => fail stop(one_line(retake.song.SongError { problems: problems.clone() })), _ => ? }
+    note("retake: recovered the checked option in take ${v.take}. Run retake next.")
+    true
+}
+
+priv fn finish_variant(song: str, staged: retake.song.Mark) needs { std.sys.Fs, std.sys.Stdio } fails { Stop, retake.song.SongError } {
+    let .Some(v) = retake.song.variants_for(staged).restoring else { fail stop("this option is no longer available") }
+    if !retake.song.file_exists(retake.song.render_info_path(retake.song.cache_dir(song,v.take))) ||
+        retake.song.current_take(song)? != staged.take { fail stop("the song changed. Run retake check again") }
+    if retake.song.differs_from_take(song,staged.take)? {
+        if retake.song.differs_from_take(song,v.take)? { fail stop("the song changed. Run retake check again") }
+        retake.song.restore_take(song,staged.take)?
+    }
+    let now = retake.song.load_mark(song,staged.id)?
+    let options = retake.song.variants_for(now)
+    let same = options.restoring is .Some(pending) && pending.take == v.take
+    if now.state != .Working || !now.claimed || now.scope_unconfirmed || !same {
+        fail stop("the mark changed during the offer. Run retake next")
+    }
+    options.saved.push(v.clone())
+    options.restoring = .None
+    let complete = options.saved.len() == 3
+    now.try_three = .Some(options)
+    if complete {
+        now.state = .Question
+        now.question = .None
+        now.answers = []
+        now.reply = .None
+        now.claimed = false
+    }
+    retake.song.save_mark(song,now)?
+    if complete {
+        drop_work(song)
+    } else {
+        try { std.sys.Fs.remove_tree(check_path(song))? } catch {
+            std.sys.IoError { kind, .. } => note("retake: option saved. Cannot clear .retake/check.json (${kind}). Run retake check before your next offer.")
+        }
+    }
+}

@@ -310,5 +310,29 @@ def hand_clips(c):
     check(read(c.path("cache/001/snare.f32")) == read(c.path("cache/002/snare.f32")), "the snare changed")
 
 
-SCENARIOS = {"hand_clips": hand_clips, "hand_group": hand_group, "hand_takes": hand_takes, "hand_during_mark": hand_during_mark, "hand_keeps_late_save": hand_keeps_late_save,
+def hand_incremental(c):
+    """Cold and warm hand renders agree byte for byte with a clean render."""
+    name, note = bass_note(c)
+    hand(c, [change(name, note, pitch="G1")])
+    check(os.path.isfile(c.path("cache/002/voice.reuse")), "missing hand metadata")
+    # Same-size damage and a missing stem must both trigger synthesis.
+    with open(c.path("cache/002/voice.f32"), "r+b") as f:
+        f.write(b"oops")
+    os.remove(c.path("cache/002/kick.f32"))
+    name, note = bass_note(c)
+    hand(c, [change(name, note, pitch="A1")])
+    warm = c.path("cache/003")
+    clean = c.path("cache/clean")
+    work = os.path.join(c.root, "build", "work")
+    exe = "render.exe" if os.name == "nt" else "render"
+    programs = [os.path.join(work, d, exe) for d in os.listdir(work)
+                if os.path.isfile(os.path.join(work, d, exe))]
+    check(len(programs) == 1, programs)
+    subprocess.run([programs[0], c.song, clean], env=c.env, check=True, timeout=120)
+    for filename in os.listdir(clean):
+        check(read(os.path.join(clean, filename)) == read(os.path.join(warm, filename)),
+              "incremental output differs from clean render for " + filename)
+
+
+SCENARIOS = {"hand_incremental": hand_incremental, "hand_clips": hand_clips, "hand_group": hand_group, "hand_takes": hand_takes, "hand_during_mark": hand_during_mark, "hand_keeps_late_save": hand_keeps_late_save,
              "hand_over_agent": hand_over_agent, "locked": locked, "hand_cleanup": hand_cleanup}

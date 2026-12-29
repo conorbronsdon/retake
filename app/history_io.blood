@@ -1,0 +1,68 @@
+namespace retake.app
+
+pub struct HistoryJob {
+    base: u64
+    source: u64
+    lane: str = ""
+    rebuild: bool = false
+}
+
+struct HistoryResult { job: HistoryJob, error: str }
+
+priv fn restore_song(dir: str, job: HistoryJob) -> str needs { std.sys.Fs } {
+    try {
+        if retake.song.current_take(dir)? != job.base { return "The current take changed. Choose a take again." }
+        let marks = retake.song.list_marks(dir).marks
+        for m in marks {
+            if m.claimed && (m.state == .Working || m.state == .Question) {
+                return "Take ${job.source} cannot become current while your agent works on mark ${m.id}."
+            }
+        }
+        if !retake.song.playable_cache(retake.song.cache_dir(dir,job.source),true) {
+            return "Rebuild the audio for take ${job.source} first."
+        }
+        for m in marks {
+            if retake.song.awaiting_choice(m) && m.try_three is .Some(options) {
+                for option in options.saved {
+                    if option.take == job.source {
+                        retake.song.choose_variant(dir,m.id,job.source)?
+                        return ""
+                    }
+                }
+            }
+        }
+        // The existing restore path saves any unsnapshotted files as a take first.
+        retake.song.restore_take(dir, job.source)?
+        ""
+    } catch { e => e.message() }
+}
+
+priv fn restore_track(dir: str, job: HistoryJob) -> str needs { std.sys.Fs, std.sys.Process } {
+    let program = retake_program()
+    if !retake.song.file_exists(program) { return "Build the Retake CLI to restore a track." }
+    let cmd = std.sys.command(program)
+    cmd.args = ["restore-track", dir.clone(), "${job.base}", "${job.source}", job.lane.clone()]
+    cmd.timeout_ns = 180000000000
+    try {
+        let done = std.sys.Process.run_status(cmd)?
+        if done.status == (std.sys.Exit.Code { code: 0 }) { return "" }
+        if done.stderr.contains("not trusted") { return "Only trusted songs can render a restored track." }
+        let reason = done.stderr.trim().replace("retake: ", "")
+        if !reason.is_empty() { return reason }
+    } catch { std.sys.IoError { .. } => return "The track renderer did not finish." }
+    "The track renderer did not finish."
+}
+
+/// Rendering can take seconds. Never block playback or mixer saves on it.
+fn history_worker(dir: str, jobs: std.sync.Channel<Option<HistoryJob>>, done: std.sync.Channel<HistoryResult>)
+    needs { std.sys.Fs, std.sys.Process }
+{
+    while true {
+        let .Ok(request) = (try jobs.recv()) else { return }
+        let .Some(job) = move request else { return }
+        let error = if job.rebuild { rebuild_audio(dir, job.source) }
+            else if job.lane.is_empty() { restore_song(dir, job) }
+            else { restore_track(dir, job) }
+        let _ = done.try_send(HistoryResult { job, error })
+    }
+}

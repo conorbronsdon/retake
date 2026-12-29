@@ -127,6 +127,13 @@ pub fn show_live(mut fb: ui.engine.FrameBuffers, mut values: [ui.LiveBox]) -> bo
 
 /// Live box 0 is the playhead, 1.. are the lane meters.
 pub fn live_values(s: State, p: Palette, controls: retake.mixer.Controls, mut out: [ui.LiveBox]) -> u64 {
+    if replay_expanded(s) { return 0 }
+    if s.energy.take != 0 {
+        let w = s.win_w - 201.0
+        let x = std.f32.clamp(s.pos * w / s.energy.seconds, 0.0, w - 1.0)
+        out[0] = ui.LiveBox { fill: p.text, rect: .Some(ui.Rect.new(x, 0.0, 1.0, layout_of(s).body_h - 112.0)) }
+        return 1
+    }
     if s.console { return console_live(s,p,controls,mut out) }
     let lay = layout_of(s)
     let span = shown_span(s)
@@ -215,8 +222,9 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
     midi_live: std.sync.Channel<LiveMidi>, reconfig: std.sync.Channel<AudioReconfig>,
     cc_filters: std.sync.Channel<CcFilter>,
     prep_cmds: std.sync.Channel<PrepCmd>, prep_status: std.sync.Channel<PrepStatus>,
-    updates: std.sync.Channel<Option<str>>, initial_settings: AudioMidiSettings, mut sh: ui.Window,
+    updates: std.sync.Channel<Option<str>>, replay: ReplayPipe, initial_settings: AudioMidiSettings, mut sh: ui.Window,
 ) -> u8 needs { ui.WindowHost, Background, Gestures, Menus, MidiInput, retake.audio.Device, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } {
+    let last_replay = ReplayControl {}
     let s = new_state(o.dir)
     s.launcher = o.launcher
     s.settings = settings_copy(initial_settings)
@@ -278,7 +286,7 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
             }
             // M held. A field that takes text keeps its M.
             if key_fact(e, 109) is .Some(fact) {
-                let typing = s.field is .Some(_) || s.typing is .Some(_) || (s.open_mark is .Some(id) && mark_index(s, id) is .Some(k) && s.marks[k].state == .Question)
+                let typing = s.field is .Some(_) || s.typing is .Some(_) || (s.naming is .Some(naming) && w.eph.focus == example_name_id(s, naming.mark)) || (s.open_mark is .Some(id) && mark_index(s, id) is .Some(k) && s.marks[k].state == .Question)
                 let release = match fact { .Down { .. } => false, _ => true }
                 if release || (!typing && (e.mods & 15u32) == 0) {
                     match hold_step(mut hold, fact, e.t_ns) {
@@ -344,6 +352,8 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
         }
 
         while events.try_recv() is .Ok(item) {
+            // Reapply routing without saving unchanged mixer values or flushing preview measurements.
+            if item is .Takes { .. } { mix_due = true }
             let reopened = item is .Reopened
             apply_event(mut s, move item)
             if reopened {
@@ -459,6 +469,7 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
         }
         for action in forward(mut s, cmds) {
             match action {
+                .LoadReplay { job } => replay.submit(job),
                 .Io { cmd: _ } => {},
                 .AudioClip { lane, note } => {
                     choose_audio_clip(mut s, o.dir, lane, note)
@@ -512,6 +523,8 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
             link.tempo_x100.store((t.tempo * 100.0).round().to_u64(), std.sync.Ordering.Release)
             link.bpb.store(std.num.max(t.beats_per_bar, 1), std.sync.Ordering.Release)
         }
+        while replay.retired.try_recv() is .Ok(old) { let _ = old }
+        if sync_replay(mut s, replay, mut last_replay) { w.invalidate() }
         // Listen to the wanted slot once its audio is installed.
         let installed = link.installed.load(std.sync.Ordering.Acquire)
         let wanted: Option<(u32, u64, f32)> = if s.b_on && s.offer is .Some(t) {
@@ -545,6 +558,7 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
         let was = s.pos
         s.pos = controls.position().to_f32() / 48000.0
         if follow(mut s, was) { w.invalidate() }
+        if sync_mark_focus(mut s, w.focused()) { w.invalidate() }
         let running = controls.is_playing()
         if s.playing != running {
             if !running && s.recording is .Some(_) {
@@ -555,6 +569,7 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
         }
         if link.lost.load(std.sync.Ordering.Acquire) && !link.reopen.load(std.sync.Ordering.Acquire) && s.lost is .None {
             let name = out.device_name()
+            s.replay = Replay {}
             s.lost = .Some(if name.is_empty() { "the output device" } else { name })
             if s.recording is .Some(_) {
                 finish_recording(mut s)
@@ -645,6 +660,7 @@ priv fn run(o: Options, out: retake.audio.Output, controls: retake.mixer.Control
             let samples: Vec<f32> = Vec.filled(CAPTURE_FRAMES * 2, 0.0f32)
             let count = out.capture_read(0, mut samples.items.slice_mut(0, CAPTURE_FRAMES * 2))
             say("captured=${count} transport=${controls.position()} callbacks=${st.callbacks} lost=${st.lost} running=${st.running}")
+            say("producer_blocks=${st.producer_blocks} producer_late=${st.producer_late} producer_max_us=${st.producer_max_ns / 1000}")
             say("max_request=${st.max_request} max_gap_us=${st.max_gap_ns / 1000} late_callbacks=${st.late_callbacks}")
             try { retake.song.write_f32(o.probe_capture, samples.view_of()[0..count * 2])? }
             catch { _ => { say("probe: cannot save callback audio"); return 1u8 } }
@@ -711,14 +727,18 @@ priv fn start(o: Options, reopen: str) -> u8 needs { ui.WindowHost, Background, 
     let prep_retired = std.sync.Channel<RetiredBuf>.new(0)
     let prep_status = std.sync.Channel<PrepStatus>.new(0)
     let updates = std.sync.Channel<Option<str>>.new(0)
+    let replay = ReplayPipe.new()
     let code: u8 = 0
     scope {
         let updater = fork { update_worker(updates, events) }
-        let audio = fork { produce(out, controls, link, sets, retired, midi_live, reconfig, cc_filters, prep_to_audio, prep_retired, prep_urgent) }
+        let previews = fork { replay_worker(o.dir, replay, events) }
+        let audio = fork { produce(out, controls, link, sets, retired, midi_live, reconfig, cc_filters, prep_to_audio, prep_retired, prep_urgent, replay) }
         let files = fork { io_task(o.dir, cmds, events, sets, retired, o.dark is .None, reopen) }
         let prep = fork { prep_task(prep_cmds, prep_urgent, prep_to_audio, prep_retired, prep_status) }
-        code = run(o, out, controls, link, cmds, events, midi_live, reconfig, cc_filters, prep_cmds, prep_status, updates, saved, mut sh)
+        code = run(o, out, controls, link, cmds, events, midi_live, reconfig, cc_filters, prep_cmds, prep_status, updates, replay, saved, mut sh)
         let _ = updates.try_send(.None)
+        replay.wanted.store(0u64, std.sync.Ordering.Release)
+        let _ = replay.jobs.try_send(.None)
         let _ = cmds.try_send(.Quit)
         let _ = prep_cmds.try_send(.Stop)
         std.tasks.Task.join_ok(move files)
@@ -726,7 +746,9 @@ priv fn start(o: Options, reopen: str) -> u8 needs { ui.WindowHost, Background, 
         std.tasks.Task.join_ok(move audio)
         std.tasks.Task.join_ok(move prep)
         std.tasks.Task.join_ok(move updater)
+        std.tasks.Task.join_ok(move previews)
     }
+    ReplayPipe.close(move replay)
     std.sync.Channel.close_drain(move updates) { move item => let _ = item }
     MidiInput.close()
     std.sync.Channel.close_drain(move cmds) { move item => let _ = item }

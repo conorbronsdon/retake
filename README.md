@@ -182,6 +182,41 @@ Click **Loop** or press **L** to toggle playback looping. A selection or open ma
 - Or drag to select a part, or click a note. Then tap `M` or click the Mark button. A drag alone makes no mark.
 - Press `Esc` to discard the open mark. Press `Esc` again to clear the selection.
 
+## Browse and restore takes
+
+You can play the current take while Retake calculates its waveform and loudness. Comparisons wait for both loudness readings so switching takes keeps the levels matched.
+
+Open **Takes** in the sidebar. Choose any saved take to preview it at the current playhead. The sidebar player shows that take’s waveform. The main timeline stays on the current arrangement. Press **B** to compare, or choose **Back to take…** to leave the preview. Return to the current take before recording MIDI. If audio is missing or incomplete, choose **Rebuild…** to render it from the saved code for a trusted song.
+
+- **Revert song…** makes the selected take current, including its instrument code. Retake saves any unsaved song files as a take first. The mixer stays as it is. Reverting to a pending **Try three** option also confirms that choice on its mark.
+- **Restore track…** lets you choose one track from the preview, including a deleted track. Confirm to create a new take with its notes, clips, sound choices and controller automation. Recovered tracks go at the end so existing sidechain inputs stay in place. If a newer track reused a deleted track’s ID, Retake keeps both. The current tempo, sections, mixer, shared instrument code and other tracks stay in place. If only the instrument code changed, use **Revert song…** to bring it back.
+- Both choices leave the original takes available. To return to an earlier arrangement, select that take and choose **Revert song…**. Mixer undo stays available after a restore.
+
+## Compare and direct takes
+
+Click **Hear passage** to audition a draft or pending request. Use **Replay** on a kept or undone mark to compare its original and changed takes, even after later edits. The upper waveform follows the marked tracks and the smaller waveform shows the mix. The orange line spans the mark. The ruler uses the original tempo. **Show tracks** shrinks the comparison back into the card.
+
+- Press `Space` to play both or stop. Click a row to hear one version. Switch in time with `B` or click another row. Use `L` to loop, `V` to isolate the marked tracks and `Esc` to return to the song.
+- **Note events** lists sound names, positions and source lines. The identical track count compares the original dry audio in the displayed passage.
+- Long passages have **Previous** and **Next** controls for beat-aligned parts up to 16 seconds. Preview uses a copy of the current mixer with mute and solo cleared, then matches levels by attenuation. It leaves the song, mixer and loop intact.
+- If an older render is missing, **Rebuild audio** runs the saved take’s instrument code for a trusted song. This also works from the terminal with `build/retake rebuild SONG TAKE`. The original snapshot and its audio assets must still exist.
+
+### Try three
+
+Write a mark and choose **Try three** in the field or on a saved draft. Your coding agent makes three checked variations from the same original. **Compare** plays all four in order. **Use 1**, **Use 2** or **Use 3** applies a choice. **Keep original** dismisses them. If you have edited the song in the meantime, Retake protects the newer edits.
+
+### More like this and musical memory
+
+Select a passage and click **Love**. In **Rules → More like this**, drag that reference onto another track or the waveform. You can also select a target passage first and click the reference. Review the draft, describe what you want to carry over and send it. The reference stays attached to the draft even if you remove it from the list.
+
+Use **Remember** on a kept mark to save a named before-and-after example. Subsequent marks send those preferences to your coding agent. Undoing the change pauses the example. **Rules → Musical memory → Forget** removes it. References and examples stay in the song’s `.retake/memory.json`.
+
+### Draw energy
+
+Choose **Draw energy** beside Marks. Drag across the bars to show where the arrangement should feel sparse or full. Each bar starts at 50%. Left and Right select a bar, Up and Down adjust its intensity, and `Cmd+Z` or `Ctrl+Z` undoes a stroke. `Space` plays the current take. **Send · Whole song** gives your coding agent the curve as a whole-song mark to interpret through instrumentation, density and dynamics. **Cancel** or `Esc` discards it.
+
+Replay works locally. New musical edits use your existing agent running `build/retake next --song SONG`.
+
 ## Mix with effects
 
 Open **Mixer** in the transport, press `F3`, or choose **View → Mixer** on macOS. Use the same command to return to the timeline. Page through tracks with **‹** and **›**. The master stays on the right. Hold Shift for fine changes to a fader or knob. Double-click to return to the song default and release the hold.
@@ -228,8 +263,10 @@ The card of a mark shows how your agent understood it, and the scope of the chan
 
 ## See your marks
 
+Each of the 16 tracks has its own hue. Muted tracks and tracks excluded by solo dim. When the rows no longer fit, scroll vertically or use the arrows beside the visible track range near Mix. The channel strip stays below the tracks.
+
 - A mark stays on its object as an orange box: on the notes, on the curve of a parameter, or on the clip. Its badge shows the state: number (waits), `...` (the agent works on it), `?`, `!` or a check mark (done).
-- The box moves with light while the agent works on it.
+- The box moves with light while the agent works on it. Completed marks fade until you hover, focus or open them.
 - Point at a box to find its card. Point at a card to find its box. Click a badge to open the card.
 
 ## Move, trim and edit clips
@@ -251,7 +288,7 @@ A track that is less than 44 points high has no name bar. You can trim its clips
 
 On macOS, choose **File → Export Song…** (`Shift+Cmd+E`). On Windows and Linux, click **Export…** in the top bar. Choose a destination folder or cancel to leave everything untouched. Linux uses Zenity or KDialog for the folder picker.
 
-Retake writes the current take with its mixer settings directly into that folder as a 48 kHz, 32-bit float stereo WAV. The filename includes the song folder and take number, for example `night-train-take-2.wav`. If that file exists, Retake keeps it and writes `night-train-take-2 (2).wav`.
+Retake exports in the background using the mixer settings from when you confirmed the export. It writes the current take directly into that folder as a 48 kHz, 32-bit float stereo WAV. The filename includes the song folder and take number, for example `night-train-take-2.wav`. If that file exists, Retake keeps it and writes `night-train-take-2 (2).wav`.
 
 ## Menus
 
@@ -265,7 +302,8 @@ On macOS, the menu bar has these commands. On Linux and Windows, they are button
 ## Add and delete tracks
 
 - Click **+ Track** in the track header column next to **Mix** (or press `Cmd+Shift+N`) to add a new track with any [built-in instrument](#instruments) or any instrument from the current song. The new track arms automatically for MIDI playing and recording.
-- To delete a track, click its name to open its strip and click **Delete track**, or press `Cmd+Backspace` while the track is open or armed. `Cmd+Z` restores the track along with all of its patterns and clips.
+- Click **Delete…** beside **+ Track** to see the tracks and their clip counts. Click **Delete** next to the track you want to remove. **Cancel** or `Esc` closes the list without changes. `Cmd+Z` restores the track, patterns and clips.
+- You can also use **Delete track** in the open channel strip or `Cmd+Backspace` on an open or armed track. With no active track, the shortcut opens the list.
 
 ## Audio tracks
 
@@ -310,7 +348,7 @@ Retake stores decoded WAVs in the song’s `audio/` folder. Keep it with `song.j
 - Hold `Shift` and drag to select a range over notes.
 - A small note does not move alone. Zoom in first, or select a range with the note in it.
 
-A change applies to the pattern. A note stays inside its pattern, so a group stops when one of its notes is at the edge. All repeats of the pattern change together. The app makes a take, and you hear it in about one second.
+A change applies to the pattern. A note stays inside its pattern, so a group stops when one of its notes is at the edge. All repeats of the pattern change together. The app makes a take and reuses unchanged tracks when their cached audio and instrument code still match.
 
 A note that you changed is locked. It has a small orange dot. The agent cannot change it. To remove the lock, select the note and click `Unlock`.
 
@@ -337,7 +375,7 @@ A song folder contains code that runs on your computer. Retake builds only the e
 ## Limits
 
 - Takes are measured, not heard.
-- The whole song renders after each change.
+- Songs with imported audio, custom sample loaders or concert instruments still render every track after a note edit.
 - There is no rules measurement yet.
 
 ## License

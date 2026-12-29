@@ -91,3 +91,19 @@ pub fn read_f32(path: str) -> Vec<f32> needs { std.sys.Fs } fails { SongError } 
     }
     out
 }
+
+/// A manifest alone cannot establish that the samples survived cache cleanup.
+pub fn playable_cache(cache: str, check_events: bool = false) -> bool needs { std.sys.Fs } {
+    if !file_exists(render_info_path(cache)) { return false }
+    try {
+        let info = load_render(cache)?
+        if info.sample_rate != 48000 || info.frames == 0 || info.lanes.is_empty() { return false }
+        if !file_exists(events_path(cache)) { return false }
+        if check_events { let _ = load_events(cache)? }
+        for lane in info.lanes {
+            let bytes = std.sys.Fs.stat(std.path.join(cache,lane.file))?.len
+            if bytes % 8 != 0 || bytes / 8 != info.frames { return false }
+        }
+        true
+    } catch { std.sys.IoError { .. } => false, SongError { .. } => false }
+}

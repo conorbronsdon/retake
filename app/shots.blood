@@ -238,6 +238,89 @@ priv fn mark_shots(mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>, contro
     s.marks = marks
 }
 
+/// One picture-only request using the current take and three real cached renders.
+priv fn variant_shot(mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>, controls: retake.mixer.Controls, dir: str)
+    needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
+{
+    let .Some(t) = s.cur else { return }
+    let takes = try { retake.song.list_takes(s.dir)? } catch { _ => return }
+    let ids: Vec<u64> = [t.take]
+    let options = retake.song.VariantSet { base: t.take }
+    let labels = ["Shorter attacks", "Syncopated accents", "Longer release"]
+    for i in 0..takes.len() {
+        let n = takes[takes.len()-1-i].number
+        if n == t.take || !retake.song.file_exists(retake.song.render_info_path(retake.song.cache_dir(s.dir,n))) { continue }
+        options.saved.push(retake.song.Variant { take: n, summary: labels[options.saved.len()].clone() })
+        ids.push(n)
+        if ids.len() == 4 { break }
+    }
+    if ids.len() != 4 { return }
+    let start = if t.sections.len() > 1 { t.sections[1].start } else { 0.0 }
+    let end = std.f32.min(start + t.bar_s(), t.seconds())
+    let lanes: Vec<str> = if t.lane_ids.len() > 2 { [t.lane_ids[2].clone()] } else { [] }
+    let job = ReplayJob { ticket: 1, takes: ids, lanes: lanes.clone(), start: start.to_f64(), end: end.to_f64(), mix: s.mix.clone() }
+    let view = try { prepare_replay(s.dir,job)?.0 } catch { _ => return }
+    let previous = std.mem.take(mut s.marks)
+    s.marks = [retake.song.Mark {
+        id: 1, state: .Question, take: t.take, words: "Give this more movement", lanes,
+        range: retake.song.MarkRange { from: "${bar_text(t,start)}.1", to: "${bar_text(t,end)}.1",
+            seconds: [retake.song.Seconds { s: job.start }, retake.song.Seconds { s: job.end }] },
+        measured: Map.new(), question: .None, reply: .None, summary: .None, try_three: .Some(options),
+    }]
+    let drawer = s.drawer
+    s.drawer = true
+    s.replay = Replay { id: 1, view, cmd: ReplayControl { ticket: 1, run: 1 }, side: 2, progress: 0.4 }
+    snap(mut s, mut sh, mut w, controls, "${dir}/variants.png")
+    s.replay = Replay {}
+    s.drawer = drawer
+    s.marks = previous
+}
+
+/// A saved reference, a named before/after, and the next passage. No file commands.
+priv fn memory_shots(mut s: State, mut sh: ui.Window, mut w: ui.Scene<Msg>, controls: retake.mixer.Controls, dir: str)
+    needs { ui.WindowHost, std.sys.Stdio }
+{
+    let .Some(t) = s.cur else { return }
+    if t.lane_ids.is_empty() { return }
+    let lane = std.num.min(2u64, t.lane_ids.len()-1)
+    let target = Select { start: t.seconds()*0.32, end: t.seconds()*0.46, lane: .Some(lane) }
+    let first = if lane < t.blocks.len() && !t.blocks[lane].is_empty() { t.blocks[lane][0].start } else { t.bar_s() }
+    let .Some(source) = source_moment(t, Select { start: first, end: first+t.bar_s(), lane: .Some(lane) }, t.lane_ids[lane]) else { return }
+    let memory = std.mem.replace(mut s.memory, retake.song.Memory {})
+    let marks = std.mem.take(mut s.marks)
+    let tab = s.tab
+    let drawer = s.drawer
+    let select = s.select
+    let dark = s.dark
+    s.select = .Some(target)
+    s.drawer = true
+    s.tab = .Rules
+    s.memory.moments.push(source.clone())
+    s.memory.examples.push(retake.song.Example {
+        name: "Keep the pocket", mark: 1, before_take: 1, after_take: 2,
+        range: source.range.clone(), lanes: source.lanes.clone(), words: "Play a little behind the beat",
+    })
+    s.marks.push(retake.song.Mark {
+        id: 1, state: .Kept, take: 1, offered_take: .Some(2), range: source.range.clone(), lanes: source.lanes.clone(),
+        words: "Play a little behind the beat", measured: Map.new(), question: .None, reply: .None, summary: .Some("Moved the accents later."),
+    })
+    for theme in ["dark", "light"] {
+        s.dark = theme == "dark"
+        snap(mut s, mut sh, mut w, controls, "${dir}/memory-${theme}.png")
+    }
+    s.tab = .Marks
+    s.dark = dark
+    s.naming = .Some(Naming { mark: 1, before: 1, after: 2, name: "Keep the pocket" })
+    s.memory.examples = []
+    snap(mut s, mut sh, mut w, controls, "${dir}/remember.png")
+    s.naming = .None
+    s.marks = marks
+    s.memory = memory
+    s.tab = tab
+    s.drawer = drawer
+    s.select = select
+}
+
 /// Shows the state the song folder is in, and variations of it.
 pub fn shots(o: Options, dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } {
     let sh = ui.Window.open(o.width, o.height, "Retake", .Dark, ui.SurfaceMode.Headless {})
@@ -265,11 +348,65 @@ pub fn shots(o: Options, dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.
         if s.cur is .Some(t) { s.pos = t.seconds() * 0.42 }
         s.lufs = -14.2
         snap(mut s, mut sh, mut w, controls, "${dir}/default.png")
+        if lane_count(s) > 1 {
+            update(mut s, Msg.DeleteMenu)
+            snap(mut s, mut sh, mut w, controls, "${dir}/delete-track.png")
+            update(mut s, Msg.Close)
+        }
+        update(mut s, Msg.ShowTab { tab: .Takes })
+        settle(mut s, events, cmds, 200)
+        snap(mut s, mut sh, mut w, controls, "${dir}/takes-sidebar.png")
+        let older = [t.number for t in s.takes if !t.current && t.rendered]
+        if !older.is_empty() {
+            let source = older[0]
+            update(mut s, Msg.OpenTake { n: source })
+            settle(mut s, events, cmds, 400)
+            if s.viewing == source {
+                snap(mut s, mut sh, mut w, controls, "${dir}/takes-preview.png")
+                update(mut s, Msg.History { action: .Prepare { mode: .Tracks, source } })
+                update(mut s, Msg.History { action: .Select { lane: 0 } })
+                snap(mut s, mut sh, mut w, controls, "${dir}/takes-track.png")
+                update(mut s, Msg.History { action: .Cancel })
+            }
+            update(mut s, Msg.ReturnTake)
+            settle(mut s, events, cmds, 300)
+        }
+        update(mut s, Msg.ShowTab { tab: .Marks })
+        s.drawer = false
+        memory_shots(mut s, mut sh, mut w, controls, dir)
+        variant_shot(mut s, mut sh, mut w, controls, dir)
+        update(mut s, Msg.Energy { action: .Open })
+        if s.energy.take != 0 {
+            for (x,y) in [(0.0f32,0.12f32),(0.14,0.42),(0.22,0.35),(0.38,0.76),(0.46,0.68),(0.53,0.25),(0.59,0.22),(0.76,0.82),(0.85,0.98),(0.93,0.75),(1.0,0.26)] {
+                s.energy.paint(x,y)
+            }
+            s.energy.drawing = false
+            s.energy.bar = (s.energy.levels.len()*3)/4
+            snap(mut s, mut sh, mut w, controls, "${dir}/energy.png")
+            update(mut s, Msg.Close)
+        }
         if s.cur is .Some(view) && lane_count(s) > 2 {
             while sets.try_recv() is .Ok(msg) {
                 let SetMsg { slot,gen: _,set } = move msg
                 if slot == view.slot { mixer_shots(s,move set,dir); break }
             }
+        }
+        for i in 0..s.marks.len() {
+            let m = s.marks[s.marks.len()-1-i]
+            if m.state != .Kept || m.offered_take.is_none() || m.range.seconds.len() != 2 { continue }
+            let job = ReplayJob { ticket: 1,takes: [m.take,m.offered_take ?? 0],lanes: m.lanes.clone(),start: m.range.seconds[0].s,end: m.range.seconds[1].s,mix: s.mix.clone() }
+            let view = try { prepare_replay(s.dir,job)?.0 } catch { _ => continue }
+            s.replay = Replay { id: m.id,view,cmd: ReplayControl { ticket: 1,run: 1 },progress: 0.4 }
+            s.drawer = true
+            let was = s.open_mark
+            s.open_mark = .Some(m.id)
+            snap(mut s,mut sh,mut w,controls,"${dir}/replay.png")
+            s.replay.compact = true
+            snap(mut s,mut sh,mut w,controls,"${dir}/replay-compact.png")
+            s.open_mark = was
+            s.drawer = false
+            s.replay = Replay {}
+            break
         }
         // Four bars, from the second section: glides, wobble and vibrato must be visible.
         if s.cur is .Some(t) && t.sections.len() > 1 {

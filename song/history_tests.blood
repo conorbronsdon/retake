@@ -1,0 +1,32 @@
+namespace retake.song
+
+test "restore lane brings back a deleted track and preserves other edits, locks, controllers and timing" {
+    let source = song_text().replace("\"pitch\": \"F1\"", "\"pitch\": \"G1\", \"hand\": true")
+        .replace("\"lane\": \"bass\",", "\"lane\": \"bass\", \"controllers\": [{\"name\":\"cc\", \"cc\":1, \"points\":[{\"beat\":1,\"value\":0.6}]}],")
+    let original = parse_song("song.json",source)?.song
+    let gone = apply_track(source, TrackEdit { add: false, lane: lane_copy(original.lanes[1]) })?.text
+    let now = gone.replace("120", "132").replace("2.50","2.75")
+    let text = restore_lane_text(now, source, "bass")?
+    let restored = parse_song("song.json",text)?.song
+    assert same_song_outside_lane(parse_song("song.json",now)?.song,restored,"bass")
+    assert restored.tempo == 132.0 && text.contains("2.75")
+    assert same_pattern(original.patterns[1],restored.patterns[1])
+    assert same_placement(original.arrangement[1],restored.arrangement[1])
+    assert (try restore_lane_text(text,source,"bass")).is_err()
+    assert (try restore_lane_text(text,gone,"bass")).is_err()
+}
+
+test "restore lane follows identity across renames and replaces just the matching clips" {
+    let source = song_text()
+    let now = source.replace("Bass","New bass").replace("F1","G1").replace("Drums","New drums")
+        .replace("\"times\": 2","\"times\": 1").replace("2.50","2.375")
+    let text = restore_lane_text(now,source,"bass")?
+    let merged = parse_song("song.json",text)?.song
+    assert merged.lanes[1].name == "Bass" && merged.lanes[0].name == "New drums"
+    assert merged.arrangement[1].times == 2 && text.contains("2.375")
+    assert merged.patterns[1].notes[0].pitch == .Some("F1")
+    let crossed = now.replace("\"d\"","\"other\"")
+    assert (try restore_lane_text(crossed,source.replace("\"b\"","\"other\""),"bass")).is_err()
+    let short = now.replace("\"bars\": 4","\"bars\": 2").replace("\"times\": 4","\"times\": 2")
+    assert (try restore_lane_text(short,source,"bass")).is_err()
+}

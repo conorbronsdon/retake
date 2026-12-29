@@ -114,6 +114,40 @@ test "notes of a done clip get an outline only while the person looks at it" {
     assert noted(s, .None, 0).len() == 1 && noted(s, .Some(1), 0).len() == 2 && noted(s, .Some(1), 1).is_empty()
 }
 
+test "completed mark pins, boxes and note outlines respond to hover, keyboard focus and opening" {
+    let s = with_marks([marked(1, .Kept, ["bass"], 1.0, 1.5), marked(2, .Rejected, ["kick"], 2.0, 2.5)])
+    s.show_rejected = true
+    let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
+    w.prefer(ui.MotionPref.Instant)
+    let sh = ui.FakeShell {}
+    frame(mut w, mut sh, s)
+    let wide = layout_of(s).time_w
+    assert pins(s, wide)[0].faded && pins(s, wide)[1].faded
+    assert !pins(s, wide, .Some(1))[0].faded && noted(s, .None, 0).is_empty()
+    let b = mark_boxes(s, wide)[0]
+    assert mark_at(s, b.x0 + 1.0, b.y + 1.0, wide) == .Some(1)
+    point_at_mark(mut s, .Some(1))
+    assert !pins(s, wide)[0].faded && noted(s, .None, 0).len() == 1
+    point_at_mark(mut s, .None)
+    assert w.rect_of(pin_id(2)).is_some()
+    s.focus = .Some(pin_id(2))
+    apply_focus(mut w, mut s)
+    frame(mut w, mut sh, s)
+    assert w.focused() == pin_id(2)
+    let changed = sync_mark_focus(mut s, w.focused())
+    assert changed
+    assert pins(s, wide)[0].faded && !pins(s, wide)[1].faded
+    assert sync_mark_focus(mut s, card_id(true, 1).child("words"))
+    assert !pins(s, wide)[0].faded && noted(s, .None, 0).len() == 1
+    assert sync_mark_focus(mut s, ui.Id.none())
+    assert pins(s, wide)[0].faded
+    update(mut s, Msg.OpenMark { id: 1 })
+    assert !pins(s, wide)[0].faded && noted(s, .None, 0).len() == 1
+    s.open_mark = .None
+    s.marks.push(marked(3, .Working, ["kick"], 1.01, 1.6))
+    assert pins(s, wide)[0].count == 2 && !pins(s, wide)[0].faded
+}
+
 test "the pointer on a mark scrolls its card into view, and a card lights its mark" {
     let many: Vec<retake.song.Mark> = [marked(i, .Kept, ["bass"], 1.0, 2.0) for i in 1..41u64]
     many.push(marked(41, .Kept, ["kick"], 0.0, 1.0))
@@ -184,8 +218,9 @@ test "the box stands around the marked notes, or around the clip if the mark hol
     assert !boxes[1].hug && boxes[1].h == layout_of(s).row_h - 1.0
     // No note in the range: the time itself.
     assert !boxes[2].hug
-    // The marked note has an outline after the change too. A done clip has none.
-    assert noted(s, .None, 0).len() == 2
+    // At rest even a narrow note mark keeps only its box. The outline returns on hover.
+    assert noted(s, .None, 0).is_empty()
+    assert noted(s, .Some(1), 0).len() == 1
 }
 
 test "a mark on a parameter stands on its curve while the lane is open" {
@@ -201,7 +236,8 @@ test "a mark on a parameter stands on its curve while the lane is open" {
         return }
     let b = mark_boxes(s, lay.time_w)[0]
     assert b.curve == .Some(k) && b.y >= row && b.y + b.h <= row + 44.0 && b.h < 40.0
-    assert curve_marks(s, 0, k).len() == 1 && noted(s, .None, 0).is_empty()
+    assert curve_marks(s, 0, k).is_empty() && noted(s, .None, 0).is_empty()
+    assert curve_marks(s, 0, k, .Some(1)).len() == 1
     // The orange part of the curve is only the marked time.
     let span = shown_span(s)
     let part = curve_row(t.blocks[0], t.info[0].params[k], span, lay.time_w, palette(true).accent, .Some((0.6, 0.7)))
@@ -210,6 +246,7 @@ test "a mark on a parameter stands on its curve while the lane is open" {
     // The pointer on the curve finds the mark, and its badge opens the card.
     update(mut s, Msg.CurveMove { lane: 0, param: k, x: (b.x0 + b.x1) * 0.5, y: b.y - row + b.h * 0.5 })
     assert s.hover_mark == .Some(1)
+    assert curve_marks(s, 0, k).len() == 1
     let g = badges(s, lay.time_w)[0]
     update(mut s, Msg.CurveDown { lane: 0, param: k, x: g.x + 8.0, y: g.y + 8.0 - row })
     assert s.open_mark == .Some(1) && s.curve_drag is .None

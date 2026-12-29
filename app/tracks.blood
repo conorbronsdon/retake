@@ -193,9 +193,11 @@ pub fn delete_track(mut s: State, lane: u64) {
 /// Deletes the currently open strip lane, else the armed lane, else the selected lane.
 pub fn delete_active_track(mut s: State) {
     if s.field is .Some(_) || s.typing is .Some(_) || s.note_drag is .Some(_) || s.clip_drag is .Some(_) { return }
+    if s.track_menu { return }
     if strip_lane(s) is .Some(l) { delete_track(mut s, l); return }
     if s.armed is .Some(l) { delete_track(mut s, l); return }
     if s.select is .Some(sel) && sel.lane is .Some(l) { delete_track(mut s, l); return }
+    toggle_track_sheet(mut s, true)
 }
 
 /// Cmd+Z of an add-track or delete-track edit.
@@ -210,7 +212,73 @@ pub fn track_back(mut s: State, seq: u64, e: retake.song.TrackEdit) {
     s.picked = .None
 }
 
-// ---- Add Track floating glass sheet ----
+// ---- Add and delete tracks ----
+
+fn toggle_track_sheet(mut s: State, deleting: bool) {
+    if s.track_menu { s.track_menu = false; return }
+    if deleting {
+        if lane_count(s) <= 1 { s.notice = "A song needs at least one track."; return }
+        if s.recording.is_some() { s.notice = "Finish recording before deleting a track."; return }
+        if !s.track_pending.is_empty() { s.notice = "Waiting for the previous track edit."; return }
+    }
+    s.track_menu = true
+    s.track_deleting = deleting
+    s.take_menu = false
+    s.settings_open = false
+    s.sound_menu = false
+    s.midi_map_open = false
+}
+
+/// A new take can arrive between drawing a row and receiving its click.
+/// Only remove the exact track the person saw.
+fn delete_from_menu(mut s: State, take: u64, id: str) {
+    if !s.track_menu || !s.track_deleting { return }
+    s.track_menu = false
+    if s.cur is .Some(t) && t.take == take && s.track_pending.is_empty() && s.recording.is_none() {
+        for i in 0..t.lane_ids.len() {
+            if t.lane_ids[i] == id { delete_track(mut s, i); return }
+        }
+    }
+    s.notice = "The song changed. Choose the track again."
+}
+
+priv fn deletion_list(mut v: ui.View<Msg>, s: State, p: Palette, max_h: f32) {
+    let .Some(t) = s.cur else { return }
+    let undo = if std.os.target() is .MacOs { "⌘Z" } else { "Ctrl+Z" }
+    line(mut v, "hint", "This also deletes clips and patterns. Undo with ${undo}.", 12.0, p.muted, 348.0)
+    let height = std.f32.min(max_h - 124.0, 40.0 * t.lane_ids.len().to_f32())
+    v.scroll("remove", ui.Box { w: .Fill, h: .Fixed { pt: height } }) { mut v =>
+        for i in 0..t.lane_ids.len() {
+            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 40.0 }, align: .Center, gap: 8.0 }) { mut v =>
+                let bar = v.style(ui.Style { bg: .Some(lane_hue(p,i)), radius: 2.0 })
+                v.rect("color", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 24.0 }, style: bar })
+                v.text_box("index", "${i+1}", .Fixed { pt: 18.0 }, .Hug, text_st(mut v, 12.0, p.muted))
+                let name = t.lane_names[i]
+                let count = if i < t.clips.len() { t.clips[i].len() } else { 0u64 }
+                let clips = if count == 1 { "1 clip" } else { "${count} clips" }
+                let st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(p.text) })
+                v.text_box("name", clip_label(name, "", 156.0), .Fill, .Hug, st)
+                v.text_box("clips", clips, .Fixed { pt: 56.0 }, .Hug, text_st(mut v,12.0,p.muted))
+                // Give each Delete button a distinct name for screen readers.
+                v.stack("action", ui.Box { w: .Fixed { pt: 68.0 }, h: .Fixed { pt: 28.0 } }) { mut v =>
+                    let del = v.style(ui.Style {
+                        font: ui.Font.sized(0.0,0u8), color: .Some(ui.Color.clear())
+                        bg: .Some(ui.Color.mix_srgb(p.panel,p.red,0.12))
+                        hover_bg: .Some(ui.Color.mix_srgb(p.panel,p.red,0.22))
+                        radius: 7.0, pad: ui.Insets.zero(), focus_for: v.scope_id().child("delete")
+                    })
+                    v.button_box("delete", "Delete track ${i+1}, ${name}", .Fill, .Fill, del,
+                        Msg.DeleteFromMenu { take: t.take, id: t.lane_ids[i].clone() })
+                    v.row("label", ui.Box { w: .Fill, h: .Fill, justify: .Center, align: .Center }) { mut v =>
+                        v.decorative()
+                        let ink = ui.Color.mix_srgb(p.red, p.text, if p.dark { 0.42 } else { 0.25 })
+                        v.text("text", "Delete", v.style(ui.Style { font: ui.Font.sized(12.0,ui.FACE_MEDIUM), color: .Some(ink) }))
+                    }
+                }
+            }
+        }
+    }
+}
 
 priv fn track_row(mut v: ui.View<Msg>, key: str, title: str, sub: str, w: f32, p: Palette, move m: Msg) {
     v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 36.0 } }) { mut v =>
@@ -233,8 +301,8 @@ priv fn track_row(mut v: ui.View<Msg>, key: str, title: str, sub: str, w: f32, p
     }
 }
 
-/// Centered glass sheet to add a new track with a built-in instrument or a song instrument.
-pub fn add_track_menu(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
+/// The same sheet and dismissal behavior for both track actions.
+pub fn track_sheet(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
     let layer = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(ui.Color.clear()) })
     v.stack("track_back", ui.Box { w: .Fill, h: .Fill, style: layer }) { mut v =>
         v.rect("area", ui.Box { w: .Fill, h: .Fill })
@@ -251,11 +319,15 @@ pub fn add_track_menu(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
         let look = v.style(ui.Style { overlay: true, ..glass(p, 12.0, ui.Insets.all(16.0)) })
         v.col("tracks", ui.Box { w: .Fixed { pt: panel_w }, h: .Hug, gap: 10.0, style: look }) { mut v =>
             v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center }) { mut v =>
-                v.text("title", "Add Track", v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(p.text) }))
+                v.text("title", if s.track_deleting { "Delete track" } else { "Add Track" }, v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(p.text) }))
                 v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
                 text_button(mut v, "close", "Cancel", 56.0, p.muted, p, Msg.TrackMenu)
             }
             hline(mut v, "sep0", p)
+            if s.track_deleting {
+                deletion_list(mut v, s, p, max_h)
+                return
+            }
             v.scroll("list", ui.Box { w: .Fill, h: .Fixed { pt: std.f32.min(max_h - 76.0, 400.0) }, gap: 6.0 }) { mut v =>
                 if std.os.target() is .MacOs {
                     track_row(mut v, "audio", "Audio Track…", "Import a file, trim and pitch a clip", inner_w, p, Msg.AudioClip { lane: .None, note: .None })

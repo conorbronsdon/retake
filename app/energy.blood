@@ -1,0 +1,139 @@
+/// The orange line describes the intended arrangement. It never writes automation.
+namespace retake.app
+
+@derive(Copy)
+pub enum EnergyAction {
+    Open
+    Start { x: f32, amount: f32 }
+    Paint { x: f32, amount: f32 }
+    End
+    Adjust { up: bool }
+    Reset
+    Send
+}
+
+pub struct Energy {
+    pub take: u64 = 0
+    pub seconds: f32 = 0.0
+    pub levels: Vec<u64> = []
+    pub undo: Vec<Vec<u64>> = []
+    pub bar: u64 = 0
+    pub drawing: bool = false
+}
+
+fn Energy.checkpoint(mut e: Energy) {
+    if e.undo.len() == 64 && (try e.undo.remove(0)).is_err() { return }
+    e.undo.push(e.levels.clone())
+}
+
+/// Pointer events may skip many bars on a fast pass, in either direction.
+fn Energy.paint(mut e: Energy, x: f32, amount: f32) {
+    let n = e.levels.len()
+    if n == 0 { return }
+    let at = std.num.min(n - 1, (std.f32.clamp(x, 0.0, 1.0) * n.to_f32()).to_u64())
+    let a = std.f32.clamp(amount, 0.0, 1.0) * 100.0
+    if e.drawing && at != e.bar {
+        let start = e.levels[e.bar].to_f32()
+        for i in std.num.min(at,e.bar)+1..std.num.max(at,e.bar) {
+            let frac = (i.to_f32() - e.bar.to_f32()) / (at.to_f32() - e.bar.to_f32())
+            e.levels[i] = std.f32.round(start + frac * (a - start)).to_u64()
+        }
+    }
+    e.levels[at] = std.f32.round(a).to_u64()
+    e.bar = at
+    e.drawing = true
+}
+
+fn route_energy(mut s: State, msg: Msg) -> bool {
+    match msg {
+        .Close => s.energy = Energy {},
+        .Undo => {
+            s.energy.drawing = false
+            if (try s.energy.undo.pop()) is .Ok(previous) { s.energy.levels = move previous }
+        },
+        .Arrow { dir, bar } => {
+            let step = if bar { 4u64 } else { 1u64 }
+            let at = s.energy.bar
+            s.energy.drawing = false
+            s.energy.bar = if dir > 0 { std.num.min(at + step, s.energy.levels.len() - 1) } else { std.num.max(at, step) - step }
+        },
+        .Energy { .. } | .TogglePlay | .Rewind | .DismissNotice | .Continue |
+        .Midi { .. } | .MidiAt { .. } | .MidiDevices { .. } | .Devices { .. } | .PrepUpdateStatus { .. } => return false,
+        .Nothing => {},
+        _ => s.notice = "Send or cancel the energy curve first.",
+    }
+    true
+}
+
+fn energy_action(mut s: State, action: EnergyAction) {
+    if action is .Open {
+        let .Some(t) = s.cur else { return }
+        if t.sections.is_empty() || s.recording.is_some() || s.b_on {
+            s.notice = "Draw energy on the current take after recording."
+            return
+        }
+        let seconds = t.sections[t.sections.len() - 1].end
+        let n = std.f32.round(seconds / t.bar_s()).to_u64()
+        if n == 0 { return }
+        let e = Energy { take: t.take, seconds, levels: Vec.filled(n, 50) }
+        leave_field(mut s)
+        s.take_menu = false
+        s.drawer = false
+        s.energy = move e
+        return
+    }
+    if s.energy.take == 0 { return }
+    match action {
+        .Open => {},
+        .Start { x, amount } => {
+            s.energy.checkpoint()
+            s.energy.drawing = false
+            s.energy.paint(x, amount)
+        },
+        .Paint { x, amount } => if s.energy.drawing { s.energy.paint(x, amount) },
+        .End => s.energy.drawing = false,
+        .Adjust { up } => {
+            let at = s.energy.bar
+            let a = s.energy.levels[at]
+            s.energy.checkpoint()
+            s.energy.levels[at] = if up { std.num.min(a + 5, 100) } else { std.num.max(a, 5) - 5 }
+        },
+        .Reset => {
+            s.energy.checkpoint()
+            s.energy.drawing = false
+            s.energy.levels = Vec.filled(s.energy.levels.len(), 50)
+        },
+        .Send => {
+            let take = s.energy.take
+            let levels = std.mem.take(mut s.energy.levels)
+            s.out.push(.Io { cmd: .SendEnergy { take, levels } })
+            s.energy = Energy {}
+            s.open_mark = .None
+            s.tab = .Marks
+            s.drawer = true
+        },
+    }
+}
+
+/// Write one complete working mark. A stale drawing must never be applied to a different take.
+fn send_energy(dir: str, take: u64, move levels: Vec<u64>) needs { std.sys.Fs } fails { retake.song.SongError } {
+    let loaded = retake.song.load_song(retake.song.take_dir(dir, take))?
+    if retake.song.current_take(dir)? != take || loaded.song.bars() != levels.len() || levels.is_empty() {
+        fail retake.song.problem("Energy", "take", "The arrangement changed. Draw again on the current take.")
+    }
+    for a in levels {
+        if a > 100 { fail retake.song.problem("Energy", "levels", "Expected an intensity between 0 and 100.") }
+    }
+    let events = retake.song.load_events(retake.song.cache_dir(dir, take))?
+    let others = retake.song.list_marks(dir)
+    let mark = retake.song.build_mark(retake.song.next_mark_number(dir)?, take, loaded.song, events,
+        retake.song.load_rules(dir)?, others.marks, retake.song.NewMark {
+            start: retake.song.Seconds { s: 0.0 }, end: loaded.song.length(),
+            words: "Follow this energy curve with instrumentation, density and dynamics.",
+        })
+    mark.energy_by_bar = move levels
+    mark.scope = .Some(.Song)
+    mark.scope_by_person = true
+    mark.state = .Working
+    retake.song.save_mark(dir, mark)?
+}

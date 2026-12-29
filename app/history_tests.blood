@@ -1,0 +1,187 @@
+namespace retake.app
+
+priv fn history_fixture() -> State {
+    let s = loaded()
+    let .Some(cur) = s.cur else { return s }
+    let old = cur.clone()
+    old.take = 7
+    old.slot = 1
+    old.lane_ids = ["old", "kick"]
+    old.lane_names = ["Deleted track", "Kick"]
+    s.takes = [
+        TakeItem { number: 7, note: "Before deletion", current: false, rendered: true, mark: .None },
+        TakeItem { number: 1, note: "Now", current: true, rendered: true, mark: .None },
+    ]
+    s.offer = .Some(old)
+    s
+}
+
+test "takes sidebar confirms a whole song and leaves both snapshots available" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = temp()
+        defer drop_dir(dir)
+        two_takes(dir)
+        let s = session(dir) { s, events, cmds =>
+            update(mut s,.ShowTab { tab: .Takes })
+            update(mut s,.OpenTake { n: 1 })
+            settle(mut s,events,cmds,300)
+            update(mut s,.History { action: .Prepare { mode: .Song, source: 1 } })
+            update(mut s,.History { action: .Confirm })
+            update(mut s,.History { action: .Confirm })
+        }
+        assert s.viewing == 0 && heard(s) == .Some(1) && !s.history.busy
+        assert s.takes.len() == 2 && s.takes[0].number == 2 && s.takes[1].current
+        assert read(std.path.join(dir,"song.json")).contains("Tiny")
+        assert read(std.path.join(dir,"takes/002/song.json")).contains("Second")
+    }
+}
+
+test "takes sidebar selects a previously loaded B and sends only a confirmed track by stable id" {
+    for narrow in [false,true] {
+        let width = if narrow { 860.0f32 } else { 1440.0 }
+        let w = ui.Scene.open<Msg>(64,width,600.0)
+        w.prefer(ui.MotionPref.Instant)
+        let sh = ui.FakeShell {}
+        let s = history_fixture()
+        s.win_w = width
+        s.win_h = 600.0
+        s.drawer = true
+        let body = ui.key("root").child("body")
+        let side = if narrow { body.child("drawer").child("edge").child("side") } else { body.child("row").child("side") }
+        step(mut w,mut sh,s)
+        let .Some(tab) = w.rect_of(side.child("tabs").child("takes")) else { assert false; return }
+        click(mut w,mut s,tab.x+10.0,tab.y+12.0)
+        assert s.tab == .Takes && s.out[0] is .Io { cmd: .ListTakes }
+        s.out = []
+        step(mut w,mut sh,s)
+        let .Some(row) = w.rect_of(side.child("history").index(7).child("hit")) else { assert false; return }
+        click(mut w,mut s,row.x+72.0,row.y+27.0)
+        assert s.out[0] is .Io { cmd: .ViewTake { take: 7 } }
+        let cur = s.cur.clone()
+        let offer = s.offer.clone()
+        apply_event(mut s,.Takes { cur, offer, viewing: 7 })
+        assert s.b_on && heard(s) == .Some(7)
+        s.out = []
+        step(mut w,mut sh,s)
+        let .Some(tracks) = w.rect_of(side.child("restore").child("track")) else { assert false; return }
+        click(mut w,mut s,tracks.x+24.0,tracks.y+12.0)
+        assert s.history.mode == .Tracks && s.out.is_empty()
+        step(mut w,mut sh,s)
+        let .Some(lane) = w.rect_of(side.child("lanes").index(0).child("hit")) else { assert false; return }
+        click(mut w,mut s,lane.x+82.0,lane.y+20.0)
+        assert s.history.lane == .Some(0) && s.out.is_empty()
+        step(mut w,mut sh,s)
+        let .Some(confirm) = w.rect_of(side.child("actions").child("confirm")) else { assert false; return }
+        click(mut w,mut s,confirm.x+16.0,confirm.y+10.0)
+        update(mut s,.History { action: .Confirm })
+        assert s.history.busy && !s.b_on && s.out.len() == 1
+        assert s.out[0] is .Io { cmd: .History { job } } && job.base == 1 && job.source == 7 && job.lane == "old" && !job.rebuild
+    }
+}
+
+test "takes sidebar cancels safely and drops confirmations across current take changes" {
+    let s = history_fixture()
+    s.viewing = 7
+    s.tab = .Takes
+    update(mut s,.History { action: .Prepare { mode: .Song,source: 7 } })
+    update(mut s,.Close)
+    update(mut s,.History { action: .Confirm })
+    assert s.history.mode == .Browse && s.out.is_empty()
+    update(mut s,.History { action: .Prepare { mode: .Tracks,source: 7 } })
+    update(mut s,.History { action: .Select { lane: 0 } })
+    s.track_pending = [1]
+    update(mut s,.History { action: .Confirm })
+    assert !s.history.busy && s.out.is_empty()
+    s.track_pending = []
+    let .Some(cur) = s.cur else { assert false; return }
+    let changed = cur.clone()
+    changed.take = 2
+    let offer = s.offer.clone()
+    apply_event(mut s,.Takes { cur: .Some(changed),offer,viewing: 7 })
+    assert s.history.mode == .Browse
+    s.out = []
+    update(mut s,.History { action: .Confirm })
+    assert s.out.is_empty()
+    update(mut s,.History { action: .Prepare { mode: .Rebuild,source: 5 } })
+    assert s.out.is_empty()
+    update(mut s,.History { action: .Confirm })
+    assert s.out[0] is .Io { cmd: .History { job } } && job.rebuild && job.source == 5
+    apply_event(mut s,.HistoryDone { error: "Cannot rebuild" })
+    assert !s.history.busy && s.history.error == "Cannot rebuild"
+}
+
+test "takes sidebar keeps quick switching on the latest request and restores playback after a missing render" {
+    let s = history_fixture()
+    s.tab = .Takes
+    update(mut s,.OpenTake { n: 7 })
+    update(mut s,.OpenTake { n: 9 })
+    let cur = s.cur.clone()
+    let offer = s.offer.clone()
+    apply_event(mut s,.Takes { cur: cur.clone(), offer: offer.clone(), viewing: 7 })
+    assert !s.b_on && s.history.opening == 9
+    apply_event(mut s,.Unavailable { take: 9 })
+    assert s.history.opening == 0 && !s.history.error.is_empty()
+    update(mut s,.OpenTake { n: 7 })
+    apply_event(mut s,.Takes { cur,offer,viewing: 7 })
+    assert s.b_on && heard(s) == .Some(7)
+    update(mut s,.History { action: .Play { take: 7 } })
+    assert s.playing
+    update(mut s,.History { action: .Play { take: 1 } })
+    assert heard(s) == .Some(1) && s.playing
+    update(mut s,.History { action: .Play { take: 1 } })
+    assert !s.playing
+    update(mut s,.ReturnTake)
+    assert !s.b_on && !s.history.busy && s.history.error.is_empty()
+}
+
+test "takes sidebar ignores canceled previews and keeps MIDI recording on the current grid" {
+    let s = history_fixture()
+    let cur = s.cur.clone()
+    let offer = s.offer.clone()
+    update(mut s,.OpenTake { n: 7 })
+    update(mut s,.ToggleRecord)
+    assert s.recording.is_none()
+    update(mut s,.ReturnTake)
+    s.out = []
+    apply_event(mut s,.Takes { cur: cur.clone(),offer: offer.clone(),viewing: 7 })
+    assert !s.b_on && s.viewing == 0
+    for a in s.out { assert !(a is .Mix { .. }) }
+    update(mut s,.OpenTake { n: 7 })
+    apply_event(mut s,.Takes { cur,offer,viewing: 7 })
+    update(mut s,.ToggleRecord)
+    assert s.recording.is_none() && s.b_on
+    update(mut s,.ReturnTake)
+    update(mut s,.ToggleRecord)
+    update(mut s,.ToggleB)
+    update(mut s,.Listen { b: true })
+    update(mut s,.OpenTake { n: 7 })
+    assert s.recording.is_some() && !s.b_on && s.history.opening == 0
+}
+
+test "takes sidebar restores across a deleted and reused id without rerouting existing lanes" {
+    provide { std.sys.Host } {
+        let dir = temp()
+        defer drop_dir(dir)
+        song_fixture(dir)
+        let _ = retake.song.ensure_first_take(dir)?
+        let path = retake.song.song_path(dir)
+        let original = read(path)
+        let first = retake.song.parse_song(path,original)?.song
+        let gone = retake.song.apply_track(original,retake.song.TrackEdit { add: false,lane: first.lanes[0].clone() })?.text
+        put(path,gone)
+        let two = retake.song.snapshot_take(dir,"removed",.None)?
+        retake.song.set_current_take(dir,two.number)?
+        let back = retake.song.parse_song(path,retake.song.restore_from_take(dir,2,1,"bass")?)?.song
+        assert back.lanes[0].id == "kick" && back.lanes[1].id == "bass"
+        put(path,original.replace("F1","G1"))
+        let three = retake.song.snapshot_take(dir,"new bass",.None)?
+        let merged = retake.song.parse_song(path,retake.song.restore_from_take(dir,three.number,1,"bass")?)?.song
+        assert merged.lanes.len() == 3 && merged.lanes[2].id != "bass"
+        assert merged.patterns[0].notes[0].pitch == .Some("G1") && merged.patterns[1].notes[0].pitch == .Some("F1")
+        assert merged.arrangement.len() == 2 && merged.arrangement[1].pattern == merged.patterns[1].name
+        let cache = retake.song.cache_dir(dir,1)
+        assert retake.song.playable_cache(cache,true)
+        put(std.path.join(cache,"bass.f32"),"short")
+        assert !retake.song.playable_cache(cache)
+    }
+}

@@ -1,0 +1,79 @@
+namespace retake.app
+
+@derive(Copy)
+pub enum VariantAction {
+    /// Without an id use the current mark field, whose file may still be in flight.
+    Request { draft: Option<u64> }
+    Compare { id: u64 }
+    Choose { id: u64, take: u64 }
+}
+
+fn variant_action(mut s: State, action: VariantAction) {
+    match action {
+        .Request { draft } => {
+            if draft is .Some(id) {
+                let .Some(i) = mark_index(s,id) else { return }
+                if s.marks[i].state != .Draft { return }
+                s.out.push(.Io { cmd: .TryThree { mark: .Id { id }, words: s.marks[i].words.clone() } })
+            } else {
+                let .Some(f) = s.field.take() else { return }
+                s.out.push(.Io { cmd: .TryThree { mark: f.mark, words: f.words.clone() } })
+                s.select = .None
+            }
+            s.tab = .Marks
+            s.drawer = true
+        },
+        .Compare { id } => {
+            let .Some(i) = mark_index(s,id) else { return }
+            let m = s.marks[i].clone()
+            if !retake.song.awaiting_choice(m) { return }
+            let takes: Vec<u64> = [m.take]
+            for v in retake.song.variants_for(m).saved { takes.push(v.take) }
+            if takes.len() == 4 { start_comparison(mut s,m,move takes) }
+        },
+        .Choose { id, take } => {
+            let .Some(i) = mark_index(s,id) else { return }
+            if !retake.song.awaiting_choice(s.marks[i]) { return }
+            if take != 0 {
+                if s.recording.is_some() || !s.pending.is_empty() || !s.clip_pending.is_empty() ||
+                    !s.shuffle_pending.is_empty() || !s.track_pending.is_empty() || !s.rec_patterns.is_empty() {
+                    s.notice = "Finish your current edit before choosing a take."
+                    return
+                }
+                s.b_on = false
+            }
+            if s.replay.id == id { replay_action(mut s,.Close) }
+            s.out.push(.Io { cmd: .ChooseVariant { id, take } })
+        },
+    }
+}
+
+/// Keep explicit apply actions separate from audition, including during replay.
+fn variant_choices(mut v: ui.View<Msg>, s: State, p: Palette, m: retake.song.Mark) {
+    let .Some(options) = m.try_three else { return }
+    let id = m.id
+    let stale = s.cur is .Some(t) && t.take != m.take
+    v.col("options",ui.Box { w: .Fixed { pt: 296.0 }, gap: 8.0 }) { mut v =>
+        v.row("buttons",ui.Box { w: .Fill, align: .Center }) { mut v =>
+            if s.replay.id != id {
+                small_button(mut v,"play","▶  Compare",p,Msg.Variant { action: .Compare { id } })
+            } else {
+                v.text("pick","Choose one take",text_st(mut v,13.0,p.text))
+            }
+            v.spacer("space",.Fill,.Hug)
+            text_button(mut v,"keep",if stale { "Dismiss" } else { "Keep original" },98.0,p.muted,p,Msg.Variant { action: .Choose { id, take: 0 } })
+        }
+        if stale { line(mut v,"changed","These options are for take ${m.take}. Your song has changed.",13.0,p.muted,296.0) }
+        for i in 0..options.saved.len() {
+            let choice = options.saved[i]
+            v.row_ix(i,ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+                if stale {
+                    line(mut v,"name","Option ${i+1}   ·   ${choice.summary}",13.0,p.muted,296.0)
+                } else {
+                    small_button(mut v,"use","Use ${i+1}",p,Msg.Variant { action: .Choose { id, take: choice.take } })
+                    line(mut v,"name",choice.summary,13.0,p.text,230.0)
+                }
+            }
+        }
+    }
+}

@@ -52,12 +52,20 @@ pub struct Mark {
     pub state: MarkState,
     pub take: u64,
     pub range: MarkRange,
+    @std.Json(omit_empty)
+    pub reference: Option<Moment> = .None,
     pub words: str = "",
     /// True once `retake next` has handed the mark to an agent.
     pub claimed: bool = false,
     /// The take the agent offers for this mark.
     @std.Json(omit_empty)
     pub offered_take: Option<u64> = .None,
+    /// Three checked takes requested together. None of them is live yet.
+    @std.Json(omit_empty)
+    pub try_three: Option<VariantSet> = .None,
+    /// Relative arrangement intensity, one value per bar, from 0 to 100.
+    @std.Json(omit_empty)
+    pub energy_by_bar: Vec<u64> = [],
     /// Empty means every lane.
     pub lanes: Vec<str> = [],
     @std.Json(omit_empty)
@@ -94,7 +102,7 @@ pub struct Mark {
 }
 
 /// What the person did: a time range, words and the lanes (empty = all).
-pub struct NewMark { pub start: Seconds, pub end: Seconds, pub words: str = "", pub lanes: Vec<str> = [], pub param: Option<MarkParam> = .None }
+pub struct NewMark { pub reference: Option<Moment> = .None, pub start: Seconds, pub end: Seconds, pub words: str = "", pub lanes: Vec<str> = [], pub param: Option<MarkParam> = .None }
 
 pub fn marks_dir(dir: str) -> str { std.path.join(dir, "marks") }
 pub fn mark_path(dir: str, id: u64) -> str { std.path.join(marks_dir(dir), "${pad3(id)}.json") }
@@ -161,6 +169,7 @@ pub fn build_mark(id: u64, take: u64, song: Song, events: Events, rules: Rules, 
             to: timing.format_position(timing.beats(Seconds { s: end })),
             seconds: [Seconds { s: start }, Seconds { s: end }],
         },
+        reference: new.reference.clone(),
         words: new.words.clone(),
         claimed: false,
         offered_take: .None,

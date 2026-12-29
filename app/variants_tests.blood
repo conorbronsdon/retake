@@ -1,0 +1,55 @@
+namespace retake.app
+
+test "Try three sends the marked range and compares four cached takes before applying one" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = temp()
+        defer drop_dir(dir)
+        song_fixture(dir)
+        let _ = retake.song.ensure_first_take(dir)?
+        let initial = session(dir) { s, _events, _cmds =>
+            open_field(mut s,Select { start: 1.0, end: 1.5, lane: .Some(0) })
+            update(mut s,.Words { text: "More movement" })
+            update(mut s,.Variant { action: .Request { draft: .None } })
+        }
+        assert initial.field.is_none() && initial.marks.len() == 1
+        let m = retake.song.load_mark(dir,1)?
+        assert m.try_three.is_some() && m.state == .Working && !m.claimed
+        assert m.words == "More movement" && m.lanes == ["bass"] && m.range.seconds[0].s == 1.0
+        let options = retake.song.VariantSet { base: 1 }
+        let path = retake.song.song_path(dir)
+        let original = read(path)
+        for i in 1..4u64 {
+            put(path, original.replace("Tiny","Version ${i}"))
+            let info = retake.song.snapshot_take(dir, "Version ${i}", .Some(1))?
+            options.saved.push(retake.song.Variant { take: info.number, summary: info.note.clone() })
+            render(dir, info.number, 0.02 * i.to_f32())
+        }
+        retake.song.restore_take(dir,1)?
+        m.state = .Question
+        m.try_three = .Some(options)
+        retake.song.save_mark(dir,m)?
+        apply_event(mut initial,.Marks { marks: [m.clone()] })
+        initial.out = []
+        update(mut initial,.Variant { action: .Compare { id: 1 } })
+        assert initial.out.len() == 1 && initial.replay.id == 1
+        let .LoadReplay { job } = initial.out[0] else { assert false; return }
+        assert job.takes == [1u64,2u64,3u64,4u64]
+        let (view,audio) = prepare_replay(dir,job)?
+        assert view.rows.len() == 4 && audio.samples.len() == 8
+        apply_event(mut initial,.ReplayReady { ticket: job.ticket, view })
+        assert initial.replay.cmd.run > 0 && retake.song.current_take(dir)? == 1
+        let chosen = session(dir) { s, _events, _cmds =>
+            update(mut s,.Variant { action: .Compare { id: 1 } })
+            update(mut s,.Variant { action: .Choose { id: 1, take: 3 } })
+        }
+        assert chosen.replay.id == 0 && heard(chosen) == .Some(3)
+        assert chosen.marks[0].state == .Kept && chosen.marks[0].offered_take == .Some(3)
+        assert read(path) == original.replace("Tiny","Version 2")
+        // The same option chosen from Takes must finish the mark too.
+        retake.song.restore_take(dir,1)?
+        retake.song.save_mark(dir,m)?
+        assert restore_song(dir,HistoryJob { base: 1, source: 3 }).is_empty()
+        let live = retake.song.load_mark(dir,1)?
+        assert live.state == .Kept && live.offered_take == .Some(3) && !retake.song.awaiting_choice(live)
+    }
+}

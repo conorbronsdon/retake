@@ -11,7 +11,7 @@ priv fn space(mut v: ui.View<Msg>, ix: u64, w: f32) {
 }
 
 /// The song form, as boxes: the arrangement track.
-priv fn sections(mut v: ui.View<Msg>, s: State, p: Palette, t: TakeView, span: Span, w: f32) {
+fn sections(mut v: ui.View<Msg>, s: State, p: Palette, t: TakeView, span: Span, w: f32) {
     v.row("ruler", ui.Box { h: .Fixed { pt: 24.0 }, align: .Center }) { mut v =>
         let st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(p.text) })
         let calm = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(p.muted) })
@@ -36,7 +36,7 @@ priv fn sections(mut v: ui.View<Msg>, s: State, p: Palette, t: TakeView, span: S
 }
 
 /// Bar numbers, or bar.beat when the view is close. Ticks come from the same steps.
-priv fn bars(mut v: ui.View<Msg>, p: Palette, t: TakeView, span: Span, w: f32) {
+fn bars(mut v: ui.View<Msg>, p: Palette, t: TakeView, span: Span, w: f32) {
     v.stack("bars", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 24.0 }, style: fill_st(mut v, p.bg) }) { mut v =>
         v.col("ticks", ui.Box.fill()) { mut v =>
             let tris: Vec<ui.engine.TriInst> = []
@@ -45,7 +45,9 @@ priv fn bars(mut v: ui.View<Msg>, p: Palette, t: TakeView, span: Span, w: f32) {
             v.tris(tris.view_of())
         }
         v.row("numbers", ui.Box { w: .Fill }) { mut v =>
-            let st = text_st(mut v, 11.0, p.muted)
+            let digits = ui.Font { tabular_digits: true, ..ui.Font.sized(11.5, ui.FACE_MEDIUM) }
+            let st = v.style(ui.Style { font: digits, color: .Some(p.muted) })
+            let down = v.style(ui.Style { font: digits, color: .Some(p.text) })
             // A number needs room; below one beat the ticks are enough.
             let step = std.num.max(grid_step(t, span, w, 44.0), 1.0) * t.beat_s()
             let at: f32 = 0.0
@@ -56,8 +58,9 @@ priv fn bars(mut v: ui.View<Msg>, p: Palette, t: TakeView, span: Span, w: f32) {
                 if x + 32.0 > w { break }
                 if x > at { space(mut v, k * 2, x - at) }
                 let full = bar_text(t, time)
-                let label = if full.ends_with(".1") { full[0..full.len() - 2].clone() } else { full }
-                v.col_ix(k * 2 + 1, ui.Box { w: .Fixed { pt: 32.0 } }) { mut v => v.text("n", " ${label}", st) }
+                let first = full.ends_with(".1")
+                let label = if first { full[0..full.len() - 2].clone() } else { full }
+                v.col_ix(k * 2 + 1, ui.Box { w: .Fixed { pt: 32.0 } }) { mut v => v.text("n", " ${label}", if first { down } else { st }) }
                 at = x + 32.0
                 k += 1
             }
@@ -85,12 +88,13 @@ pub fn grid_lines(mut tris: Vec<ui.engine.TriInst>, t: TakeView, span: Span, w: 
 }
 
 /// Pins: 18 pt in a 24 pt hit area, with the same look as the badges on the tracks.
-priv fn mark_rail(mut v: ui.View<Msg>, s: State, p: Palette, w: f32) {
+priv fn mark_rail(mut v: ui.View<Msg>, s: State, p: Palette, w: f32, look: Option<u64>) {
     v.row("rail", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center }) { mut v =>
         let at: f32 = 0.0
-        for pin in pins(s, w) {
+        for pin in pins(s, w, look) {
             let m = s.marks[pin.first]
-            if pin.x > at { space(mut v, m.id * 2, pin.x - at) }
+            // A gap and a pin must never share an index (e.g. the gap of mark 1 and mark 2).
+            if pin.x > at { v.spacer("gap${m.id}", .Fixed { pt: pin.x - at }, .Fixed { pt: 1.0 }) }
             at = std.num.max(pin.x, at) + 24.0
             let label = if pin.count > 1 { "${pin.count} marks from mark ${m.id}" } else { "Mark ${m.id}, ${m.state.word()}" }
             v.stack_ix(m.id, ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 } }) { mut v =>
@@ -98,42 +102,38 @@ priv fn mark_rail(mut v: ui.View<Msg>, s: State, p: Palette, w: f32) {
                 v.button_box("hit", label, .Fill, .Fill, hit, Msg.OpenMark { id: m.id })
                 v.col("look", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                     v.decorative()
-                    badge(mut v, p, m, pin.count, 18.0)
+                    badge(mut v, p, m, pin.count, 18.0, pin.faded)
                 }
             }
         }
     }
 }
 
-/// The mix waveform: one filled shape, mirrored around the middle.
-priv fn waveform(mut v: ui.View<Msg>, p: Palette, t: TakeView, span: Span, w: f32, join: f32) {
-    v.col("wave", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 72.0 } }) { mut v =>
-        let cols = std.num.clamp(std.f32.floor(w / if join > 2.0 { 8.0 } else if join > 0.0 { 5.0 } else { 2.0 }).to_u64(), 8, 480)
-        let tris: Vec<ui.engine.TriInst> = Vec.with_capacity(cols * 2)
-        let col_w = w / cols.to_f32()
-        let most: f32 = 0.002
-        for x in t.peaks { most = std.num.max(most, x) }
-        let top: Vec<f32> = [column_peak(t.peaks, span.time(c.to_f32() * col_w, w), span.dur * col_w / w) for c in 0..(cols + 1)]
-        // Average each point with its neighbors, so the outline is smooth.
-        let half: Vec<f32> = []
-        for c in 0..(cols + 1) {
-            let a = top[if c == 0 { 0u64 } else { c - 1 }]
-            let b = top[std.num.min(c + 1, cols)]
-            half.push(1.0 + 32.0 * std.num.min((a + 2.0 * top[c] + b) / 4.0 / most, 1.0))
-        }
-        for c in 0..cols {
-            let x0 = c.to_f32() * col_w
-            push_slice(mut tris, x0, x0 + col_w, half[c], half[c + 1], p.wave, ui.Color.mix_srgb(p.bg, p.wave, 0.34))
-        }
-        v.rect("sizer", ui.Box { w: .Fill, h: .Fill })
-        v.tris(tris.view_of())
+/// Keep the same fine peak columns at every zoom, including short transients.
+/// Budget two triangles per column, fewer columns for the software renderer.
+fn peak_bars(peaks: Vec<f32>, span: Span, w: f32, mid: f32, height: f32, scale: f32, ink: ui.Color, join: f32) -> Vec<ui.engine.TriInst> {
+    let step = if join > 2.0 { 8.0f32 } else if join > 0.0 { 5.0 } else { 1.5 }
+    let cols = std.num.clamp((w / step).to_u64(), 1, 1800)
+    let dx = w / cols.to_f32()
+    let tris = Vec.with_capacity<ui.engine.TriInst>(cols * 2)
+    for i in 0..cols {
+        let x = i.to_f32() * dx
+        let peak = column_peak(peaks, span.time(x, w), span.dur / cols.to_f32())
+        if peak <= 0.00001 { continue }
+        let half = std.f32.max(0.7, std.f32.min(1.0, peak * scale) * height)
+        quad(mut tris, x, mid - half, mid + half, x + dx * 0.76, mid - half, mid + half, ink)
     }
+    tris
 }
 
-/// A trapezoid around y = 36, bright in the middle and quiet at its edges.
-priv fn push_slice(mut tris: Vec<ui.engine.TriInst>, x0: f32, x1: f32, h0: f32, h1: f32, core: ui.Color, edge: ui.Color) {
-    shaded(mut tris, x0, 36.0 - h0, 36.0, x1, 36.0 - h1, 36.0, edge, core, edge, core)
-    shaded(mut tris, x0, 36.0, 36.0 + h0, x1, 36.0, 36.0 + h1, core, edge, core, edge)
+fn waveform(mut v: ui.View<Msg>, p: Palette, t: TakeView, span: Span, w: f32, join: f32) {
+    v.col("wave", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 72.0 } }) { mut v =>
+        let most: f32 = 0.002
+        for x in t.peaks { most = std.num.max(most, x) }
+        let tris = peak_bars(t.peaks, span, w, 36.0, 27.0, 1.0 / most, p.wave, join)
+        v.rect("sizer", ui.Box.fill())
+        v.tris(tris.view_of())
+    }
 }
 
 pub fn column_peak(peaks: Vec<f32>, t: f32, dur: f32) -> f32 {
@@ -164,7 +164,7 @@ priv fn track(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, t: TakeVie
         }
         v.col("grid", ui.Box.fill()) { mut v =>
             let tris: Vec<ui.engine.TriInst> = []
-            grid_lines(mut tris, t, span, w, 0.0, h, ui.Color.scale_alpha(p.text, if p.dark { 0.02 } else { 0.05 }), ui.Color.scale_alpha(p.text, if p.dark { 0.055 } else { 0.12 }), s.join)
+            grid_lines(mut tris, t, span, w, 0.0, h, ui.Color.scale_alpha(p.text, if p.dark { 0.012 } else { 0.035 }), ui.Color.scale_alpha(p.text, if p.dark { 0.032 } else { 0.09 }), s.join)
             quad(mut tris, 0.0, h - 1.0, h, w, h - 1.0, h, p.line)
             v.rect("sizer", ui.Box { w: .Fill, h: .Fill })
             v.tris(tris.view_of())
@@ -173,18 +173,8 @@ priv fn track(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, t: TakeVie
         let over_info: Option<LaneInfo> = if over is .Some(list) && lane < t.info.len() { .Some(shown_info(t.info[lane], list)) } else { .None }
         v.col("notes", ui.Box { w: .Fill, h: .Fill, style: below }) { mut v =>
             if over.is_none() && lane < t.audio_peaks.len() && !t.audio_peaks[lane].is_empty() {
-                let cols = std.num.clamp((w / 1.5).to_u64(), 1, 1200)
-                let dx = w / cols.to_f32()
                 let mid = (h - head - 2.0) * 0.5
-                let color = lane_hue(p, lane)
-                let tris: Vec<ui.engine.TriInst> = Vec.with_capacity(cols * 2)
-                for j in 0..cols {
-                    let x = j.to_f32() * dx
-                    let peak = column_peak(t.audio_peaks[lane], span.time(x, w), span.dur / cols.to_f32())
-                    if peak <= 0.00001 { continue }
-                    let height = std.f32.max(0.7, std.f32.min(1.0, peak * 1.5) * (mid - 2.0))
-                    quad(mut tris, x, mid - height, mid + height, x + dx, mid - height, mid + height, color)
-                }
+                let tris = peak_bars(t.audio_peaks[lane], span, w, mid, mid - 2.0, 1.5, lane_hue(p, lane), s.join)
                 v.col("audio_wave", ui.Box.fill()) { mut v =>
                     v.rect("sizer", ui.Box.fill())
                     v.tris(tris.view_of())
@@ -275,7 +265,7 @@ pub fn lock_dots(s: State, p: Palette, t: TakeView, list: Vec<Block>, info: Lane
     tris
 }
 
-priv fn dot(mut tris: Vec<ui.engine.TriInst>, x: f32, y: f32, r: f32, ink: ui.Color) {
+fn dot(mut tris: Vec<ui.engine.TriInst>, x: f32, y: f32, r: f32, ink: ui.Color) {
     let ring: [(f32, f32); 9] = [(1.0, 0.0), (0.707, 0.707), (0.0, 1.0), (-0.707, 0.707), (-1.0, 0.0), (-0.707, -0.707), (0.0, -1.0), (0.707, -0.707), (1.0, 0.0)]
     for i in 0..8u64 {
         let a = ring[i]
@@ -287,12 +277,13 @@ priv fn dot(mut tris: Vec<ui.engine.TriInst>, x: f32, y: f32, r: f32, ink: ui.Co
 /// What the drag changes, above the dragged note.
 priv fn drag_label(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, t: TakeView, span: Span) {
     if s.clip_drag is .Some(c) && s.select is .Some(sel) && c.moving {
+        if !lay.shows(c.clips[0].lane) { return }
         let top = lane_top(lay, strip_heights(s), c.clips[0].lane)
         label_at(mut v, p, lay.time_w, clip_drag_words(c), span.x(if c.zone == .Right { sel.end } else { sel.start }, lay.time_w), top - 26.0)
         return
     }
     let .Some(d) = s.note_drag else { return }
-    if d.kind == .Undecided || d.note >= t.notes.len() || d.lane >= t.info.len() { return }
+    if d.kind == .Undecided || d.note >= t.notes.len() || d.lane >= t.info.len() || !lay.shows(d.lane) { return }
     let w = lay.time_w
     let six = t.beat_s() / 4.0
     let moved = (step_of(d.after, t.beats_per_bar) - step_of(d.base, t.beats_per_bar)) * six
@@ -319,11 +310,11 @@ priv fn label_at(mut v: ui.View<Msg>, p: Palette, w: f32, words: str, left: f32,
 }
 
 priv fn clips(mut v: ui.View<Msg>, s: State, p: Palette, t: TakeView, list: Vec<ClipView>, span: Span, lane: u64, w: f32, h: f32, head: f32) {
-    let body = v.style(ui.Style { gradient: .Some(ui.Gradient { from: lane_area(p, lane), to: lane_floor(p, lane), vertical: true }), border: .Some(ui.Color.scale_alpha(lane_hue(p, lane), if p.dark { 0.22 } else { 0.4 })), border_w: 1.0, radius: 7.0, clip_children: true })
-    let bar = v.style(ui.Style { gradient: .Some(ui.Gradient { from: lane_head(p, lane), to: ui.Color.mix_srgb(lane_area(p, lane), lane_head(p, lane), 0.35) }) })
+    let body = v.style(ui.Style { gradient: .Some(ui.Gradient { from: lane_area(p, lane), to: lane_floor(p, lane), vertical: true }), border: .Some(ui.Color.scale_alpha(lane_hue(p, lane), if p.dark { 0.12 } else { 0.26 })), border_w: 1.0, radius: 7.0, clip_children: true })
+    let bar = fill_st(mut v, lane_head(p, lane))
     // The name bar of a selected clip. A drag on it moves all clips that look like this.
     let bright = fill_st(mut v, ui.Color.scale_alpha(lane_hue(p, lane), if p.dark { 0.5 } else { 0.55 }))
-    let st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(p.text) })
+    let st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(ui.Color.mix_srgb(p.text, lane_hue(p, lane), 0.23)) })
     v.row("clips", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         let at: f32 = 0.0
         for i in 0..list.len() {
@@ -338,7 +329,7 @@ priv fn clips(mut v: ui.View<Msg>, s: State, p: Palette, t: TakeView, list: Vec<
                         let name = clip_label(c.pattern, t.lane_ids[lane], x1 - x0)
                         if !name.is_empty() {
                             v.spacer("in", .Fixed { pt: 6.0 }, .Fixed { pt: 1.0 })
-                            v.text("n", name, st)
+                            v.text("n", title(name), st)
                         }
                     }
                 }
@@ -427,6 +418,16 @@ pub fn timeline(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, gaps: Ve
     timeline_with_shown(mut v, s, p, lay, gaps, shown)
 }
 
+fn timeline_wheel(s: State, l: Layout, e: ui.InputEvent, dx: f32, dy: f32, precise: bool) -> ui.Reply<Msg> {
+    if e.mods.ctrl || e.mods.opt || e.mods.cmd {
+        .Send(Msg.Zoom { factor: std.f32.exp(dy * 0.01), frac: e.x / l.time_w })
+    } else if (l.first_lane > 0 || l.after_lane < lane_count(s)) && dy.abs() > dx.abs() {
+        .Send(Msg.ScrollLanes { dy, precise })
+    } else {
+        .Send(Msg.Pan { frac: dx / l.time_w })
+    }
+}
+
 pub fn timeline_with_shown(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout, gaps: Vec<f32>, shown: Vec<Option<Vec<Block>>>) {
     let w = lay.time_w
     let .Some(t) = s.cur else {
@@ -445,20 +446,21 @@ pub fn timeline_with_shown(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layou
         v.col("content", ui.Box.fill()) { mut v =>
             sections(mut v, s, p, t, span, w)
             bars(mut v, p, t, span, w)
-            mark_rail(mut v, s, p, w)
+            mark_rail(mut v, s, p, w, look)
             waveform(mut v, p, t, span, w, s.join)
             v.col("lanes", ui.Box { h: .Hug }) { mut v =>
-                for lane in 0..t.blocks.len() {
+                for lane in lay.first_lane..lay.after_lane {
+                    let ink = lane_palette(s, p, lane)
                     if lane < shown.len() {
-                        track(mut v, s, p, lay, t, span, lane, look, shown[lane])
+                        track(mut v, s, ink, lay, t, span, lane, look, shown[lane])
                     } else {
-                        track(mut v, s, p, lay, t, span, lane, look, .None)
+                        track(mut v, s, ink, lay, t, span, lane, look, .None)
                     }
                     v.col_ix(100 + lane, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: gaps[lane] } }) { mut v => }
                 }
             }
         }
-        if shown_select(s) is .Some((sel, marked)) && sel.param is .None {
+        if shown_select(s) is .Some((sel, marked)) && sel.param is .None && (sel.lane is .None || lay.shows(sel.lane ?? 0)) {
             let y: f32 = match sel.lane { .Some(l) => lane_top(lay, gaps, l), .None => 76.0 }
             let h: f32 = match sel.lane { .Some(_) => lay.row_h, .None => lane_top(lay, gaps, t.blocks.len()) - 76.0 }
             if marked {
@@ -470,7 +472,7 @@ pub fn timeline_with_shown(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layou
         }
         drag_label(mut v, s, p, lay, t, span)
         // Active MIDI recording region and live note preview on the armed lane.
-        if s.recording is .Some(rec) && rec.lane < t.blocks.len() {
+        if s.recording is .Some(rec) && lay.shows(rec.lane) {
             let y = lane_top(lay, gaps, rec.lane)
             let from = rec.start
             let to = std.f32.max(std.f32.max(s.pos, rec.end), from + 0.05)
@@ -523,7 +525,7 @@ pub fn timeline_with_shown(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layou
             stretch(mut v, "visible", full, w, left, left + width, 22.0, 2.0, p.accent)
         }
         // A clip without room for its name says it on hover.
-        if s.hover is .Some(h) && h.lane < t.clips.len() && h.clip < t.clips[h.lane].len() {
+        if s.hover is .Some(h) && lay.shows(h.lane) && h.lane < t.clips.len() && h.clip < t.clips[h.lane].len() {
             let c = t.clips[h.lane][h.clip]
             let wide = (c.end - c.start) / span.dur * w
             if head_h(lay.row_h) == 0.0 || clip_label(c.pattern, t.lane_ids[h.lane], wide) != clip_label(c.pattern, t.lane_ids[h.lane], 10000.0) {
@@ -542,13 +544,7 @@ pub fn timeline_with_shown(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layou
             .Leave => .Send(Msg.Timeline { p: .Leave }),
             .Cancel => .Send(Msg.Timeline { p: .Cancel }),
             .Up { button: _ } => .Send(timeline_msg(.Up { x: e.x, w: e.rect.w }, e.mods)),
-            .Wheel { dx, dy, precise: _ } => {
-                if e.mods.ctrl || e.mods.opt || e.mods.cmd {
-                    .Send(Msg.Zoom { factor: std.f32.exp(dy * 0.01), frac: e.x / e.rect.w })
-                } else {
-                    .Send(Msg.Pan { frac: dx / e.rect.w })
-                }
-            },
+            .Wheel { dx, dy, precise } => timeline_wheel(s, lay, e, dx, dy, precise),
             _ => .Pass,
         }
     })

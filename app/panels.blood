@@ -1,8 +1,8 @@
-/// Top bar, side panel (marks, rules, code), master line and transport.
+/// Top bar, side panel (marks, takes, rules, code), master line and transport.
 namespace retake.app
 
 /// The first control of the screen: a light disc.
-priv fn play_button(mut v: ui.View<Msg>, playing: bool, p: Palette) {
+fn play_button(mut v: ui.View<Msg>, playing: bool, p: Palette) {
     v.stack("play", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 } }) { mut v =>
         let hit = v.style(ui.Style { bg: .Some(p.text), hover_bg: .Some(ui.Color.mix_srgb(p.text, p.bg, 0.15)), color: .Some(ui.Color.clear()), pad: ui.Insets.zero(), font: ui.Font.sized(0.0, 0u8), corners: .Circle, focus_for: v.scope_id().child("hit") })
         v.button_box("hit", if playing { "Pause" } else { "Play" }, .Fill, .Fill, hit, Msg.TogglePlay)
@@ -78,15 +78,36 @@ fn folder_label(dir: str, budget: u64) -> str {
     "…${dir[start..dir.len()]}"
 }
 
+/// Retake's mark and check, drawn at the same scale as the song title.
+priv fn project_icon(mut v: ui.View<Msg>, p: Palette) {
+    v.stack("logo", ui.Box { w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, style: v.style(ui.Style { bg: .Some(p.bg), radius: 7.0 }) }) { mut v =>
+        v.decorative()
+        v.col("offset", ui.Box { pad: ui.Insets { left: 5.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.rect("frame", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 13.0 }, style: v.style(ui.Style { border: .Some(p.accent), border_w: 2.0, radius: 3.0 }) })
+        }
+        v.col("pin", ui.Box { pad: ui.Insets { left: 13.0, top: 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.col("disc", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(p.accent), corners: .Circle, border: .Some(p.bg), border_w: 1.0 }) }) { mut v =>
+                v.text("tick", "✓", v.style(ui.Style { color: .Some(p.bg), font: ui.Font.sized(8.0, ui.FACE_SEMIBOLD) }))
+            }
+        }
+    }
+}
+
 pub fn top_bar(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
-    let pad = v.style(ui.Style { bg: .Some(p.panel), pad: ui.Insets { left: TOP_LEFT, top: 0.0, right: 16.0, bottom: 0.0 } })
+    let pad = v.style(ui.Style { bg: .Some(p.panel), pad: ui.Insets { left: if s.native_menu { TOP_LEFT } else { 16.0 }, top: 0.0, right: 16.0, bottom: 0.0 } })
     v.row("top", ui.Box { h: .Fixed { pt: 48.0 }, align: .Center, gap: 16.0, style: pad }) { mut v =>
         let name = match s.cur { .Some(t) => t.song_name.clone(), .None => folder_name(s.dir) }
-        let budget = std.f32.clamp((s.win_w - 600.0) / 10.0, 18.0, 76.0).to_u64()
-        let path = folder_label(s.dir, budget)
+        project_icon(mut v, p)
+        let budget = std.f32.clamp((s.win_w - 600.0) / 10.0, 18.0, 44.0).to_u64()
+        let path = folder_label(if v.is_hovered(v.scope_id().child("project").child("folder")) { s.dir.clone() } else { folder_name(s.dir) }, budget)
         v.col("project", ui.Box { w: .Hug, h: .Fixed { pt: 48.0 } }) { mut v =>
             v.spacer("in", .Fixed { pt: 1.0 }, .Fixed { pt: 5.0 })
-            v.text_box("song", name, .Hug, .Fixed { pt: 20.0 }, v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(p.text) }))
+            v.row("title", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, gap: 10.0, align: .Center }) { mut v =>
+                if s.win_w >= 1100.0 {
+                    v.text("brand", "Retake   /", v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(p.muted) }))
+                }
+                v.text("song", name, v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(p.text) }))
+            }
             let link = v.style(ui.Style {
                 font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(p.muted),
                 bg: .Some(ui.Color.clear()), hover_bg: .Some(p.fill), radius: 4.0, pad: ui.Insets.zero(),
@@ -102,11 +123,14 @@ pub fn top_bar(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
             if s.b_on && s.offer is .Some(other) {
                 v.text("take", "Listening to take ${other.take}", text_st(mut v, 13.0, p.accent))
             } else if s.native_menu {
-                v.text("take", "Take ${t.take}", text_st(mut v, 13.0, p.muted))
+                if t.section_at(s.pos) is .Some(i) {
+                    v.text("part", t.sections[i].name, v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(p.muted) }))
+                }
+                v.text("take", "Take ${t.take}", v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(p.text) }))
             }
             if !s.native_menu { take_buttons(mut v, s, p, t.take) }
         }
-        v.spacer("r", .Fill, .Fixed { pt: 1.0 })
+        if !s.native_menu { v.spacer("r", .Fill, .Fixed { pt: 1.0 }) }
         // macOS keeps the upper part of this bar for moving the window, so a button there misses clicks.
         if s.native_menu { return }
         if !lay.side_inline { text_button(mut v, "drawer", "Panel", 56.0, if s.drawer { p.text } else { p.muted }, p, Msg.Drawer) }
@@ -178,6 +202,11 @@ pub fn number1(x: f32) -> str {
 priv fn or_empty(o: Option<str>) -> str { match o { .Some(x) => x.clone(), .None => "" } }
 
 priv fn state_line(s: State, m: retake.song.Mark) -> str {
+    if retake.song.awaiting_choice(m) { return "Three options ready" }
+    if m.state == .Working && m.try_three.is_some() {
+        if !m.claimed { return "Try three · Waiting for your agent" }
+        return "Try three · Preparing ${retake.song.variants_for(m).saved.len()+1} of 3"
+    }
     match m.state {
         .Draft => "Draft, not sent",
         .Working => if m.claimed { "Working" } else { "Waiting for your agent" },
@@ -189,23 +218,23 @@ priv fn state_line(s: State, m: retake.song.Mark) -> str {
     }
 }
 
-priv fn small_button(mut v: ui.View<Msg>, key: str, label: str, p: Palette, move m: Msg) {
+fn small_button(mut v: ui.View<Msg>, key: str, label: str, p: Palette, move m: Msg) {
     let st = v.style(ui.Style {
         font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
         color: .Some(p.text)
-        bg: .Some(ui.Color.scale_alpha(p.text, if p.dark { 0.03 } else { 0.06 }))
+        bg: .Some(p.fill)
         hover_bg: .Some(p.track)
-        border: .Some(ui.Color.scale_alpha(p.muted, 0.35))
+        border: .Some(p.track)
         border_w: 1.0
         text_align: .Some(ui.TextAlign.Center)
-        radius: 12.0
-        pad: ui.Insets.zero()
+        radius: 7.0
+        pad: ui.Insets { left: 0.0, top: 6.0, right: 0.0, bottom: 4.0 }
         focus_for: v.scope_id().child(key)
     })
-    v.button_box(key, label, .Fixed { pt: label.len().to_f32() * 7.0 + 20.0 }, .Fixed { pt: 24.0 }, st, m)
+    v.button_box(key, label, .Fixed { pt: std.f32.min(label.len().to_f32() * 7.0 + 20.0, 296.0) }, .Fixed { pt: 28.0 }, st, m)
 }
 
-priv fn line(mut v: ui.View<Msg>, key: str, text: str, size: f32, ink: ui.Color, w: f32) {
+fn line(mut v: ui.View<Msg>, key: str, text: str, size: f32, ink: ui.Color, w: f32) {
     let st = v.style(ui.Style { font: ui.Font.sized(size, 0u8), color: .Some(ink) })
     v.text_box(key, text, .Fixed { pt: w }, .Hug, st)
 }
@@ -217,6 +246,7 @@ priv fn actions(mut v: ui.View<Msg>, s: State, p: Palette, i: u64) {
     match m.state {
         .Draft => v.row("a", ui.Box { gap: 8.0 }) { mut v =>
             small_button(mut v, "send", "Send", p, Msg.SendDraft { id })
+            small_button(mut v, "three", "Try three", p, Msg.Variant { action: .Request { draft: .Some(id) } })
             small_button(mut v, "edit", "Edit", p, Msg.Edit { id })
             small_button(mut v, "discard", "Discard", p, Msg.DiscardDraft { id })
         },
@@ -328,17 +358,44 @@ priv fn mark_card(mut v: ui.View<Msg>, s: State, p: Palette, i: u64) {
     let open = s.open_mark == .Some(m.id) || (live && s.open_mark is .None) || asks
     // A tint: the card needs an answer, or the pointer is on its mark. The ring is only for the pointer.
     let lit = s.hover_mark == .Some(m.id) || v.hover_within(card_id(layout_of(s).side_inline, m.id))
-    let look = v.style(ui.Style { bg: .Some(if asks || lit { p.tint } else if open { p.fill } else { p.bg }), border: .Some(if lit { p.accent } else if open { p.track } else { p.line }), border_w: if lit { 1.5 } else { 1.0 }, radius: 12.0, pad: ui.Insets.all(12.0) })
-    v.col_ix(m.id, ui.Box { gap: 4.0, style: look }) { mut v =>
-        let words = if m.words.is_empty() { "(no words)" } else { m.words.clone() }
-        let st = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_MEDIUM), color: .Some(p.text), bg: .Some(ui.Color.clear()), hover_bg: .Some(p.fill), pad: ui.Insets.zero(), radius: 4.0, focus_for: v.scope_id().child("words") })
+    let look = v.style(ui.Style { bg: .Some(if asks || lit { p.tint } else if open { ui.Color.mix_srgb(p.panel, p.fill, 0.55) } else { p.bg }), border: .Some(if lit { p.accent } else if open { p.track } else { p.line }), border_w: if lit { 1.5 } else { 1.0 }, radius: 12.0, pad: ui.Insets { left: 15.0, right: 15.0, top: 10.0, bottom: 14.0 } })
+    v.col_ix(m.id, ui.Box { gap: 8.0, style: look }) { mut v =>
+        let lane = if m.lanes.is_empty() { "All tracks" } else { title(m.lanes[0]) }
+        v.row("meta", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.text("id", "Mark ${m.id}", v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD), color: .Some(if m.state == .Stuck { p.red } else { p.accent }) }))
+            line(mut v, "where", "·  ${lane}  ·  Bar ${m.range.from}${mark_curve(m)}", 12.0, p.muted, 230.0)
+        }
+        v.on_click(Msg.OpenMark { id: m.id })
+        let words = if m.words.is_empty() { "New mark" } else { m.words.clone() }
+        let st = v.style(ui.Style { font: ui.Font.sized(if open { 19.0 } else { 16.0 }, ui.FACE_SEMIBOLD), color: .Some(p.text), bg: .Some(ui.Color.clear()), hover_bg: .Some(p.track), pad: ui.Insets.zero(), text_align: .Some(ui.TextAlign.Left), radius: 5.0, focus_for: v.scope_id().child("words") })
         v.button_box("words", words, .Fixed { pt: 296.0 }, .Hug, st, Msg.OpenMark { id: m.id })
-        let lanes = if m.lanes.is_empty() { "all lanes" } else { m.lanes[0].clone() }
-        line(mut v, "where", "${m.id}. Bar ${m.range.from}, ${lanes}${mark_curve(m)}", 12.0, p.muted, 296.0)
-        // The same badge as on the timeline.
         v.row("now", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             badge(mut v, p, m, 1, BADGE)
-            line(mut v, "state", state_line(s, m), 12.0, if m.state == .Stuck { p.red } else { p.muted }, 272.0)
+            line(mut v, "state", state_line(s, m), 13.0, if m.state == .Stuck { p.red } else { p.muted }, 272.0)
+        }
+        if m.reference is .Some(source) { line(mut v, "reference", "Reference  ·  ${moment_label(source)}", 12.0, p.accent, 296.0) }
+        if !m.energy_by_bar.is_empty() { energy_thumbnail(mut v, p, m.energy_by_bar) }
+        if s.replay.id == m.id {
+            replay_card(mut v,s,p,m)
+            if retake.song.awaiting_choice(m) { variant_choices(mut v,s,p,m) }
+            return
+        }
+        if retake.song.awaiting_choice(m) {
+            variant_choices(mut v,s,p,m)
+            return
+        }
+        if m.offered_take.is_some() {
+            v.row("review",ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                small_button(mut v,"play","▶  Replay",p,Msg.Preview { action: .Open { id: m.id } })
+                v.text("takes","Take ${m.take} → ${m.offered_take ?? 0}",text_st(mut v,12.0,p.muted))
+                if m.state == .Kept { remember_button(mut v, s, p, m) }
+            }
+            if m.state == .Kept { example_name(mut v, s, p, m) }
+        } else if m.take != 0 && m.range.seconds.len() == 2 {
+            v.row("listen",ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                small_button(mut v,"play","▶  Hear passage",p,Msg.Preview { action: .Open { id: m.id } })
+                v.text("take","Take ${m.take}",text_st(mut v,12.0,p.muted))
+            }
         }
         // The person can correct the agent while it works, without a click on the card.
         if open || (m.claimed && m.state == .Working && s.open_mark is .None) { scope_part(mut v, s, p, i) }
@@ -347,19 +404,22 @@ priv fn mark_card(mut v: ui.View<Msg>, s: State, p: Palette, i: u64) {
 }
 
 priv fn tab_button(mut v: ui.View<Msg>, key: str, label: str, tab: Tab, now: Tab, p: Palette) {
-    segment(mut v, key, label, 64.0, tab == now, p, Msg.ShowTab { tab })
+    segment(mut v, key, label, 79.0, tab == now, p, Msg.ShowTab { tab })
 }
 
 pub fn side_panel(mut v: ui.View<Msg>, s: State, p: Palette, height: f32) {
-    let pad = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 8.0, right: 16.0, bottom: 0.0 }, bg: .Some(p.panel) })
-    v.col("side", ui.Box { w: .Fixed { pt: 360.0 }, h: .Fixed { pt: height }, gap: 8.0, style: pad }) { mut v =>
+    let pad = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 14.0, right: 16.0, bottom: 0.0 }, bg: .Some(p.panel) })
+    v.col("side", ui.Box { w: .Fixed { pt: 360.0 }, h: .Fixed { pt: height }, gap: 14.0, style: pad }) { mut v =>
         v.row("tabs", ui.Box { w: .Hug, gap: 2.0, style: groove(mut v, p) }) { mut v =>
             tab_button(mut v, "marks", "Marks", .Marks, s.tab, p)
+            tab_button(mut v, "takes", "Takes", .Takes, s.tab, p)
             tab_button(mut v, "rules", "Rules", .Rules, s.tab, p)
             tab_button(mut v, "code", "Code", .Code, s.tab, p)
         }
-        v.scroll("list", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+        if s.tab == .Takes { takes_panel(mut v, s, p); return }
+        v.scroll("list", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { mut v =>
             match s.tab {
+                .Takes => {},
                 .Marks => {
                     let shown: u64 = 0
                     let hidden_count: u64 = 0
@@ -373,7 +433,9 @@ pub fn side_panel(mut v: ui.View<Msg>, s: State, p: Palette, height: f32) {
                         shown += 1
                     }
                     if shown == 0 {
-                        line(mut v, "none", "No marks yet. Press Space. Hold M when something bothers you. Or drag to select a part, then press M.", 13.0, p.muted, 328.0)
+                        v.text("none", "Mark a moment", v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD), color: .Some(p.text) }))
+                        line(mut v, "listen", "Press Space to play. Hold M when you hear something you want to change.", 14.0, p.muted, 312.0)
+                        line(mut v, "select", "For a precise edit, select a note or drag across a track and tap M.", 14.0, p.muted, 312.0)
                     }
                     if hidden_count > 0 {
                         v.row("rej", ui.Box {}) { mut v =>
@@ -382,6 +444,7 @@ pub fn side_panel(mut v: ui.View<Msg>, s: State, p: Palette, height: f32) {
                     }
                 },
                 .Rules => {
+                    memory_panel(mut v, s, p)
                     if s.rules.is_empty() { line(mut v, "none", "No rules for this song.", 13.0, p.muted, 328.0) }
                     for i in 0..s.rules.len() {
                         v.col_ix(i, ui.Box { gap: 2.0 }) { mut v =>
@@ -424,7 +487,7 @@ priv fn back_button(mut v: ui.View<Msg>, p: Palette) {
 /// Position in bars, time, tempo and meter, in one dark field.
 priv fn display(mut v: ui.View<Msg>, s: State, p: Palette) {
     let .Some(t) = s.cur else { return }
-    let look = v.style(glass(p, 14.0, ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 0.0 }, false))
+    let look = v.style(ui.Style { bg: .Some(p.bg), border: .Some(p.line), border_w: 1.0, radius: 10.0, pad: ui.Insets { left: 14.0, top: 0.0, right: 14.0, bottom: 0.0 } })
     v.row("display", ui.Box { w: .Hug, h: .Fixed { pt: 48.0 }, gap: 16.0, align: .Center, style: look }) { mut v =>
         let big = v.style(ui.Style { font: ui.Font { tabular_digits: true, ..ui.Font.sized(28.0, ui.FACE_LIGHT) }, color: .Some(p.text) })
         let small = v.style(ui.Style { font: ui.Font { tabular_digits: true, ..ui.Font.sized(13.0, 0u8) }, color: .Some(p.muted) })
@@ -441,18 +504,25 @@ priv fn display(mut v: ui.View<Msg>, s: State, p: Palette) {
 pub fn transport(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
     let pad = v.style(ui.Style { bg: .Some(p.panel), pad: ui.Insets { left: 16.0, top: 0.0, right: 16.0, bottom: 0.0 } })
     v.row("transport", ui.Box { h: .Fixed { pt: 72.0 }, align: .Center, gap: if s.win_w < 1100.0 { 9.0 } else { 16.0 }, style: pad }) { mut v =>
+        if s.replay.id != 0 { replay_transport(mut v,s,p); return }
         back_button(mut v, p)
         play_button(mut v, s.playing, p)
+        if s.energy.take != 0 {
+            display(mut v, s, p)
+            v.spacer("gap",.Fill,.Hug)
+            v.text("energy","Send the curve to your agent to hear a new take.",text_st(mut v,13.0,p.muted))
+            return
+        }
         record_button(mut v, s.recording.is_some(), p)
         let looping = s.loop_on.is_some()
         let cycle = v.style(ui.Style {
             font: ui.Font.sized(13.0, ui.FACE_MEDIUM), text_align: .Some(ui.TextAlign.Center),
-            bg: .Some(if looping { p.accent } else { p.track }),
+            bg: .Some(if looping { p.accent } else { p.fill }),
             hover_bg: .Some(if looping { ui.Color.mix_srgb(p.accent, p.text, 0.14) } else { p.line }),
             color: .Some(if looping { p.bg } else { p.text }), radius: 7.0,
-            pad: ui.Insets.zero(), focus_for: v.scope_id().child("loop"),
+            pad: ui.Insets { left: 0.0, top: 7.0, right: 0.0, bottom: 6.0 }, focus_for: v.scope_id().child("loop"),
         })
-        v.button_box("loop", "Loop", .Fixed { pt: 48.0 }, .Fixed { pt: 28.0 }, cycle, Msg.ToggleLoop)
+        v.button_box("loop", "Loop", .Fixed { pt: 50.0 }, .Fixed { pt: 32.0 }, cycle, Msg.ToggleLoop)
         display(mut v, s, p)
         if s.cur is .Some(t) {
             let percent = if s.shuffle_drag is .Some(d) { d.2 } else { shown_shuffle(s, t) }
@@ -482,7 +552,7 @@ pub fn transport(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
         }
         // Orange, because it makes a mark. Full orange while the person holds it.
         let held = s.holding is .Some(_)
-        let mark = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), bg: .Some(if held { p.accent } else { ui.Color.mix_srgb(p.panel, p.accent, 0.14) }), hover_bg: .Some(if held { p.accent } else { ui.Color.mix_srgb(p.panel, p.accent, 0.26) }), border: .Some(ui.Color.mix_srgb(p.panel, p.accent, 0.6)), border_w: 1.0, color: .Some(if held { p.bg } else { p.text }), text_align: .Some(ui.TextAlign.Center), radius: 18.0, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 10.0 }, focus_for: v.scope_id().child("mark") })
+        let mark = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), bg: .Some(if held { p.accent } else { ui.Color.mix_srgb(p.panel, p.accent, 0.14) }), hover_bg: .Some(if held { p.accent } else { ui.Color.mix_srgb(p.panel, p.accent, 0.26) }), border: .Some(ui.Color.mix_srgb(p.panel, p.accent, 0.6)), border_w: 1.0, color: .Some(if held { p.bg } else { p.text }), text_align: .Some(ui.TextAlign.Center), radius: 9.0, pad: ui.Insets { left: 0.0, top: 10.0, right: 0.0, bottom: 10.0 }, focus_for: v.scope_id().child("mark") })
         v.button_box("mark", if s.holding is .Some(_) { "Marking" } else { "Hold to mark" }, .Fixed { pt: 112.0 }, .Hug, mark, Msg.Nothing)
         v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
             match e.kind {
@@ -508,7 +578,7 @@ pub fn transport(mut v: ui.View<Msg>, s: State, p: Palette, lay: Layout) {
         } else {
             v.spacer("space", .Fill, .Fixed { pt: 1.0 })
         }
-        segment(mut v,"mixer","Mixer",62.0,s.console,p,Msg.Mixer)
+        segment(mut v,"mixer",if s.console { "Tracks" } else { "Mixer" },62.0,s.console,p,Msg.Mixer)
         if !s.console { v.row("zoom", ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
             text_button(mut v, "out", "-", 24.0, p.text, p, Msg.ZoomStep { dir: -1 })
             text_button(mut v, "fit", "Fit", 32.0, p.muted, p, Msg.ZoomFit)
@@ -526,14 +596,20 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         top_bar(mut v, s, p, lay)
         v.stack("body", ui.Box { w: .Fill, h: .Fixed { pt: lay.body_h } }) { mut v =>
             if s.scope_menu is .Some(_) { scope_backdrop(mut v) }
-            if s.console {
+            if s.energy.take != 0 && s.cur is .Some(t) {
+                energy_editor(mut v, s, p, lay, t)
+            } else if s.console {
                 console_view(mut v,s,p)
             } else {
                 v.row("row", ui.Box { w: .Fill, h: .Fill }) { mut v =>
                     v.col("main", ui.Box { w: .Fixed { pt: lay.main_w }, h: .Fill }) { mut v =>
-                        upper(mut v, s, p, lay)
-                        hline(mut v, "below", p)
-                        lower(mut v, s, p, lay)
+                        if replay_expanded(s) && mark_index(s,s.replay.id) is .Some(i) {
+                            replay_stage(mut v, s, p, lay, s.marks[i])
+                        } else {
+                            upper(mut v, s, p, lay)
+                            hline(mut v, "below", p)
+                            lower(mut v, s, p, lay)
+                        }
                     }
                     if lay.side_inline {
                         vline(mut v, "split", p)
@@ -544,7 +620,6 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             if s.take_menu { take_menu(mut v, s, p, lay) }
             if s.settings_open { settings_panel(mut v, s, p, lay) }
             if s.sound_menu { sound_menu(mut v, s, p, lay) }
-            if s.track_menu { add_track_menu(mut v, s, p, lay) }
             if s.midi_map_open { midi_map_menu(mut v, s, p, lay) }
             // A narrow window shows the side panel as a drawer over the timeline.
             if !lay.side_inline && s.drawer {
@@ -556,8 +631,14 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     }
                 }
             }
+            if s.track_menu { track_sheet(mut v, s, p, lay) }
         }
         transport(mut v, s, p, lay)
+        if s.replay.id != 0 { v.key(ch('v'),ui.Mods {},Msg.Preview { action: .Solo }) }
+        if s.energy.take != 0 {
+            v.key(ui.KeyIn.Up, ui.Mods {}, Msg.Energy { action: .Adjust { up: true } })
+            v.key(ui.KeyIn.Down, ui.Mods {}, Msg.Energy { action: .Adjust { up: false } })
+        }
         global_keys(mut v)
     }
 }

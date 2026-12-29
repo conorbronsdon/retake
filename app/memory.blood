@@ -1,0 +1,138 @@
+namespace retake.app
+
+pub struct Naming { pub mark: u64, pub before: u64, pub after: u64, pub name: str = "" }
+
+pub struct MomentDrag {
+    pub index: u64, pub x: f32, pub y: f32,
+    pub moved: bool = false, pub target: Option<Select> = .None,
+}
+
+pub enum MemoryAction {
+    Love
+    Remove { index: u64 }
+    Use { index: u64 }
+    Down { index: u64, x: f32, y: f32 }
+    Move { x: f32, y: f32 }
+    Up { x: f32, y: f32 }
+    CancelDrag
+    Remember { mark: u64 }
+    Type { text: str }
+    CancelName
+    Save
+    Forget { mark: u64 }
+}
+
+fn moment_label(m: retake.song.Moment) -> str {
+    let lane = if m.lanes.is_empty() { "All tracks" } else { title(m.lanes[0]) }
+    "${lane} · ${m.range.from}–${m.range.to} · Take ${m.take}"
+}
+
+fn source_moment(t: TakeView, sel: Select, lane: str) -> Option<retake.song.Moment> {
+    let timing = retake.song.Timing { tempo: t.tempo.to_f64(), beats_per_bar: t.beats_per_bar }
+    let a = retake.song.Seconds { s: std.f32.max(0.0, sel.start).to_f64() }
+    let b = retake.song.Seconds { s: std.f32.min(t.seconds(), sel.end).to_f64() }
+    if b.s <= a.s || (!lane.is_empty() && !t.lane_ids.contains(lane)) { return .None }
+    .Some(retake.song.Moment {
+        take: t.take, lanes: if lane.is_empty() { [] } else { [lane.clone()] },
+        range: retake.song.MarkRange {
+            from: timing.format_position(timing.beats(a)), to: timing.format_position(timing.beats(b)), seconds: [a, b],
+        },
+    })
+}
+
+priv fn love_selection(mut s: State) {
+    let .Some(sel) = s.select else { return }
+    let lane = if sel.lane is .Some(i) { lane_id(s, i) } else { "" }
+    let source: Option<retake.song.Moment> = if s.b_on && s.offer is .Some(other) { source_moment(other, sel, lane) }
+        else if s.cur is .Some(t) { source_moment(t, sel, lane) } else { .None }
+    let .Some(moment) = source else { s.notice = "Choose a passage in the take you hear."; return }
+    s.out.push(.Io { cmd: .EditMemory { edit: .Love { moment } } })
+    s.select = .None
+    s.picked = .None
+    s.tab = .Rules
+    s.drawer = true
+    s.replay = Replay {}
+}
+
+/// Window coordinates. Only the visible waveform and track rows are targets.
+/// Snap the start to the visible grid, keeping the duration up to the song's end.
+fn moment_target(s: State, index: u64, x: f32, y: f32) -> Option<Select> {
+    let .Some(t) = s.cur else { return .None }
+    let lay = layout_of(s)
+    let top = y - 48.0
+    if index >= s.memory.moments.len() || x < lay.time_x || x >= strip_width(lay, s.drawer)
+        || top < LANES_TOP - WAVE_H || top >= lay.body_h - lay.lower_h { return .None }
+    let lane: Option<u64> = .None
+    if top >= LANES_TOP {
+        let heights = strip_heights(s)
+        for i in lay.first_lane..lay.after_lane {
+            let from = lane_top(lay, heights, i)
+            if top >= from && top < from + lay.row_h { lane = .Some(i); break }
+        }
+        if lane.is_none() { return .None }
+    }
+    let span = shown_span(s)
+    let step = grid_step(t, span, lay.time_w, 18.0) * t.beat_s()
+    let source = s.memory.moments[index].range.seconds
+    if source.len() != 2 { return .None }
+    let at = span.time(x - lay.time_x, lay.time_w)
+    let snapped = std.f32.round(at / step) * step
+    let start = if snapped < t.seconds() { snapped } else { at }
+    let end = std.f32.min(start + (source[1].s - source[0].s).to_f32(), t.seconds())
+    if end <= start { return .None }
+    .Some(Select { start, end, lane })
+}
+
+priv fn use_moment(mut s: State, index: u64, target: Option<Select>) {
+    if index >= s.memory.moments.len() || s.cur.is_none() { return }
+    let .Some(sel) = target else {
+        s.notice = "Drag the reference onto a track or select a passage first."
+        return
+    }
+    let source = s.memory.moments[index].clone()
+    if !layout_of(s).side_inline { s.drawer = false }
+    s.tab = .Marks
+    s.picked = .None
+    open_field(mut s, sel, .Some(source))
+}
+
+fn memory_action(mut s: State, move action: MemoryAction) {
+    let selection = s.select
+    match move action {
+        .Love => love_selection(mut s),
+        .Remove { index } => if index < s.memory.moments.len() {
+            let moment = s.memory.moments[index].clone()
+            s.out.push(.Io { cmd: .EditMemory { edit: .Remove { moment } } })
+        },
+        .Use { index } => use_moment(mut s, index, selection),
+        .Down { index, x, y } => s.moment_drag = .Some(MomentDrag { index, x, y }),
+        .Move { x, y } => if s.moment_drag is .Some(d) && (d.moved || (x-d.x).abs() >= 4.0 || (y-d.y).abs() >= 4.0) {
+            s.moment_drag = .Some(MomentDrag { target: moment_target(s, d.index, x, y), moved: true, x: d.x, y: d.y, index: d.index })
+        },
+        .Up { x, y } => if s.moment_drag.take() is .Some(d) {
+            if !d.moved && (x-d.x).abs() < 4.0 && (y-d.y).abs() < 4.0 {
+                use_moment(mut s, d.index, selection)
+            } else if moment_target(s, d.index, x, y) is .Some(sel) {
+                use_moment(mut s, d.index, .Some(sel))
+            }
+        },
+        .CancelDrag => s.moment_drag = .None,
+        .Remember { mark } => if mark_index(s, mark) is .Some(i) {
+            let m = s.marks[i]
+            if m.state == .Kept && m.offered_take is .Some(after) {
+                s.naming = .Some(Naming { mark, before: m.take, after })
+                s.focus = .Some(example_name_id(s, mark))
+                s.reveal = .Some(mark)
+            }
+        },
+        .Type { text } => if s.naming.take() is .Some(n) { s.naming = .Some(Naming { name: move text, ..n }) },
+        .CancelName => s.naming = .None,
+        .Save => if s.naming.take() is .Some(n) {
+            if n.name.trim().is_empty() { s.naming = .Some(n); return }
+            s.out.push(.Io { cmd: .EditMemory { edit: .Save {
+                mark: n.mark, before: n.before, after: n.after, name: n.name.clone(),
+            } } })
+        },
+        .Forget { mark } => s.out.push(.Io { cmd: .EditMemory { edit: .Forget { mark } } }),
+    }
+}
