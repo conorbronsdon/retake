@@ -1,0 +1,39 @@
+namespace retake.physical
+
+test "grand middle C keeps the concert preset level and damps on release" {
+    let p = piano_new()
+    piano_strike(mut p,60,261.6255653005986,0.8)
+    let energy = 0.0
+    let peak = 0.0
+    for _ in 0..48000u64 {
+        let v = piano_tick(mut p,1.0,0.0,false)
+        energy += v*v
+        peak = std.num.max(peak,v.abs())
+    }
+    // Reference 48 kHz stereo player: 0.209714 peak, 0.045250 RMS.
+    let rms = (energy/48000.0).sqrt()
+    assert peak > 0.18 && peak < 0.25
+    assert rms > 0.04 && rms < 0.05
+    for _ in 0..24000u64 { let _ = piano_tick(mut p,1.0,1.0,false) }
+    for _ in 0..2048u64 { assert piano_tick(mut p,1.0,1.0,false).abs() < 0.0001 }
+}
+
+test "grand panic clears a ringing course before a repeat strike" {
+    let p = piano_new()
+    for key in [21i32,38,56,89,108] {
+        let hz = 440.0*std.f64.pow(2.0,(key.to_f64()-69.0)/12.0)
+        piano_strike(mut p,key,hz,0.8)
+        let peak = 0.0
+        for _ in 0..4800u64 {
+            let v = piano_tick(mut p,1.0,0.0,false)
+            peak = std.num.max(peak,v.abs())
+        }
+        assert peak > 0.001 && peak < 1.0
+        piano_strike(mut p,key,hz,0.9)
+        for _ in 0..1024u64 {
+            assert std.f64.is_finite(piano_tick(mut p,1.05,0.0,true))
+        }
+        piano_silence(mut p)
+        assert piano_tick(mut p,1.0,0.0,false) == 0.0
+    }
+}

@@ -303,7 +303,7 @@ pub fn MonitorSynth.apply_prep(mut m: MonitorSynth, move upd: PrepUpdate, retire
         .Concert { player } => {
             m.panic()
             m.retire_concert(retired)
-            m.concert = .Some(player)
+            m.concert = .Some(move player)
         },
         .Reset { meta } => {
             m.retire_concert(retired)
@@ -771,27 +771,32 @@ pub fn MonitorSynth.mix_into(mut m: MonitorSynth, mut buf: [f32], click_on: bool
 /// The producer uses an unbounded retirement channel drained by the worker.
 priv fn MonitorSynth.retire_concert(mut m: MonitorSynth, retired: std.sync.Channel<RetiredBuf>) {
     if m.concert.take() is .Some(player) {
-        let _ = retired.try_send(RetiredBuf { samples:[], player:.Some(player) })
+        let _ = retired.try_send(RetiredBuf { samples:[], player:.Some(move player) })
     }
 }
 
 /// Keep MIDI routing identical for hardware and events from the UI.
-pub fn MonitorSynth.dispatch(mut m: MonitorSynth, ev: LiveMidi) -> Option<u8> needs { retake.physical.Model } {
-    if m.concert is .Some(p) {
+pub fn MonitorSynth.dispatch(mut m: MonitorSynth, ev: LiveMidi) -> Option<u8> {
+    if m.concert.take() is .Some(p) {
         match ev {
-            .Panic => retake.physical.Model.event(p,176,120,0.0),
+            .Panic => p.event(176,120,0.0),
             .Msg { msg } => {
                 let v = if msg.is_pitch_bend() { pitch_bend_norm(msg) }
                     else if msg.is_aftertouch() { norm7(msg.d1) } else { norm7(msg.d2) }
-                retake.physical.Model.event(p,msg.kind().to_i32(),msg.d1.to_i32(),v)
+                p.event(msg.kind().to_i32(),msg.d1.to_i32(),v)
             },
         }
+        m.concert = .Some(move p)
         return .None
     }
     m.handle(ev)
 }
 
-pub fn MonitorSynth.play_block(mut m: MonitorSynth, mut out: [f32]) -> bool needs { retake.physical.Model } {
-    if m.concert is .Some(p) { return retake.physical.Model.render(p,mut out) != 0 }
+pub fn MonitorSynth.play_block(mut m: MonitorSynth, mut out: [f32]) -> bool {
+    if m.concert.take() is .Some(p) {
+        let playing = p.render(mut out)
+        m.concert = .Some(move p)
+        return playing
+    }
     m.render_live(mut out)
 }

@@ -828,6 +828,21 @@ def new_song(c):
         check(len(audio) > 96000 and max(map(abs, audio)) > 0.001, "silent starter " + lane)
     check(os.path.samefile(read(c.path(".retake/opened")).decode(), c.song), "wrong window path")
 
+    # Switching to concert instruments must build from just the installed Blood sources.
+    physical = os.path.join(c.root, "physical")
+    os.mkdir(physical)
+    for name in os.listdir(os.path.join(ROOT, "physical")):
+        if name.endswith(".blood") and not name.endswith("_tests.blood"):
+            shutil.copyfile(os.path.join(ROOT, "physical", name), os.path.join(physical, name))
+    c.edit("song.json", "rt_epiano", "rt_grand_piano")
+    c.edit("song.json", "rt_moog_bass", "rt_tuba")
+    c.retake("open")
+    check(current_take(c) == 2, c.takes())
+    for lane in ["keys", "bass"]:
+        audio = samples(c.path("cache/002", lane + ".f32"))
+        check(max(map(abs, audio)) > 0.001, "silent concert instrument " + lane)
+        check(audio != samples(c.path("cache/001", lane + ".f32")), "old audio reused for " + lane)
+
 
 SCENARIOS = {"new_song": new_song, "scope_in_work": scope_in_work, "scope_wider": scope_wider, "scope_hand_between": scope_hand_between,
              "scope_narrower": scope_narrower, "scope_newer_change": scope_newer_change, "flow": flow, "held": held, "compile_error": compile_error,

@@ -1,16 +1,13 @@
 namespace retake.physical
 test "physical player opens the five concert instruments" {
-    provide { Model } {
-        for id in [6i32, 7i32, 8i32, 24i32, 25i32] {
-            let .Some(p) = Model.open(id) else { assert false; continue }
-            let buf = Vec.filled<f32>(24000, 0.0)
-            Model.event(p, 144, if id == 24 { 36 } else { 60 }, 0.8)
-            assert Model.render(p, mut buf.items.slice_mut(0, buf.len())) == 1
-            Model.close(p)
-            let peak: f32 = 0.0
-            for v in buf { peak = std.f32.max(peak,v.abs()) }
-            assert peak > 0.001 && peak < 1.0
-        }
+    for id in [6i32, 7i32, 8i32, 24i32, 25i32] {
+        let .Some(p) = Player.open(id) else { assert false; continue }
+        let buf = Vec.filled<f32>(24000, 0.0)
+        p.event(144, if id == 24 { 36 } else { 60 }, 0.8)
+        assert p.render(mut buf.items.slice_mut(0, buf.len()))
+        let peak: f32 = 0.0
+        for v in buf { peak = std.f32.max(peak,v.abs()) }
+        assert peak > 0.001 && peak < 1.0
     }
 }
 
@@ -30,28 +27,161 @@ priv fn strike(start: u64, end: u64, midi: f64, velocity: f64) -> retake.engine.
 }
 
 test "concert lane matches a continuous live stream including repeated key ownership" {
-    provide { Model } {
-        let hits: Vec<retake.engine.Hit> = [strike(0,9600,50.0,0.7), strike(4224,12032,50.0,0.9), strike(6016,14464,57.0,0.6)]
-        let lane = retake.engine.Lane { audio:Vec.filled<f32>(48000,0.0), notes:[] }
-        let .Some(render) = Model.open(25) else { assert false; return }
-        mix_player(render,25,hits,"keys",mut lane)
-        Model.close(render)
-        assert lane.notes.len() == 3
-        let .Some(live) = Model.open(25) else { assert false; return }
-        let buf = Vec.filled<f32>(128,0.0)
-        for block in 0..375u64 {
-            let frame = block*64
-            if frame == 0 { Model.event(live,144,50,0.7) }
-            if frame == 4224 { Model.event(live,144,50,0.9) }
-            if frame == 6016 { Model.event(live,144,57,0.6) }
-            // The first key's stale off must leave the new strike alone.
-            if frame == 12032 { Model.event(live,128,50,0.0) }
-            if frame == 14464 { Model.event(live,128,57,0.0) }
-            let _ = Model.render(live,mut buf.items.slice_mut(0,128))
-            if frame+64 < 24000-144 {
-                for j in 0..128u64 { assert buf[j] == lane.audio[2*frame+j] }
+    let hits: Vec<retake.engine.Hit> = [strike(0,9600,50.0,0.7), strike(4224,12032,50.0,0.9), strike(6016,14464,57.0,0.6)]
+    let lane = retake.engine.Lane { audio:Vec.filled<f32>(48000,0.0), notes:[] }
+    let .Some(render) = Player.open(25) else { assert false; return }
+    mix_player(mut render,25,hits,"keys",mut lane)
+    assert lane.notes.len() == 3
+    let .Some(live) = Player.open(25) else { assert false; return }
+    let buf = Vec.filled<f32>(128,0.0)
+    for block in 0..375u64 {
+        let frame = block*64
+        if frame == 0 { live.event(144,50,0.7) }
+        if frame == 4224 { live.event(144,50,0.9) }
+        if frame == 6016 { live.event(144,57,0.6) }
+        // The first key's stale off must leave the new strike alone.
+        if frame == 12032 { live.event(128,50,0.0) }
+        if frame == 14464 { live.event(128,57,0.0) }
+        let _ = live.render(mut buf.items.slice_mut(0,128))
+        if frame+64 < 24000-144 {
+            for j in 0..128u64 { assert buf[j] == lane.audio[2*frame+j] }
+        }
+    }
+}
+
+test "concert controllers reset without killing held notes and panic clears resonators" {
+    assert Player.open(0) is .None
+    let .Some(p) = Player.open(25) else { assert false; return }
+    let buf = Vec.filled<f32>(4096,0.0)
+    p.event(145,60,0.8)
+    p.event(177,11,0.0)
+    p.event(177,74,0.3)
+    p.event(177,71,0.8)
+    assert p.render(mut buf.items.slice_mut(0,4096))
+    for v in buf { assert v == 0.0 }
+    p.event(177,121,0.0)
+    assert p.render(mut buf.items.slice_mut(0,4096))
+    let peak = 0.0f32
+    for v in buf { peak = std.f32.max(peak,v.abs()) }
+    assert peak > 0.001
+    p.event(177,123,0.0)
+    assert !p.render(mut buf.items.slice_mut(0,4096))
+    for v in buf { assert v == 0.0 }
+    let .Some(fresh) = Player.open(25) else { assert false; return }
+    let ref_buf = Vec.filled<f32>(4096,0.0)
+    p.event(144,60,0.8)
+    fresh.event(144,60,0.8)
+    let _ = p.render(mut buf.items.slice_mut(0,4096))
+    let _ = fresh.render(mut ref_buf.items.slice_mut(0,4096))
+    for j in 0..4096u64 { assert buf[j] == ref_buf[j] }
+}
+
+test "middle C excites a stereo board that decays after key release" {
+    let .Some(p) = Player.open(25) else { assert false; return }
+    p.event(144,60,0.8)
+    let buf = Vec.filled<f32>(96000,0.0)
+    let _ = p.render(mut buf.items.slice_mut(0,96000))
+    let energy = 0.0
+    let side = 0.0
+    for i in 0..48000u64 {
+        let l = buf[i*2].to_f64()
+        let r = buf[i*2+1].to_f64()
+        energy += (l*l+r*r)*0.5
+        side += (l-r)*(l-r)
+    }
+    let rms = (energy/48000.0).sqrt()
+    assert rms > 0.036 && rms < 0.055
+    assert side > 0.001*energy && side < energy
+    p.event(128,60,0.0)
+    let _ = p.render(mut buf.items.slice_mut(0,96000))
+    for j in 90000..96000u64 { assert buf[j].abs() < 0.0001 }
+}
+
+test "connected brass changes pitch and ignores release of the previous key" {
+    for (patch,key) in [(6i32,60i32),(7,60),(8,48),(24,36)] {
+        let .Some(p) = Player.open(patch) else { assert false; return }
+        let buf = Vec.filled<f32>(48000,0.0)
+        p.event(144,key,0.8)
+        let _ = p.render(mut buf.items.slice_mut(0,48000))
+        p.event(144,key+2,0.7)
+        p.event(128,key,0.0)
+        let _ = p.render(mut buf.items.slice_mut(0,48000))
+        let onset = 0.0
+        let real = 0.0
+        let imag = 0.0
+        let hz = retake.song.pitch_hz((key+2).to_f64())
+        for i in 0..24000u64 {
+            let v = buf[2*i].to_f64()
+            assert v.abs() < 1.0
+            if i < 128 { onset += v*v }
+            if i >= 12000 {
+                let t = i.to_f64()*hz*std.f64.PI/24000.0
+                real += v*t.cos()
+                imag += v*t.sin()
             }
         }
-        Model.close(live)
+        let pitch = (real*real+imag*imag).sqrt()/6000.0
+        assert onset > 0.0001
+        assert pitch > 0.005
+    }
+}
+
+test "controllers do not leak from a muted piano clip to the next clip" {
+    let muted = strike(0, 9600, 60.0, 0.8)
+    muted.trigger.controls.push(retake.engine.ControlLane {
+        name: "volume", cc: .Some(7), times: [0.0], values: [0.0],
+    })
+    muted.trigger.controls.push(retake.engine.ControlLane {
+        name: "expression", cc: .Some(11), times: [0.0], values: [0.0],
+    })
+    muted.trigger.controls.push(retake.engine.ControlLane {
+        name: "sustain", cc: .Some(64), times: [0.0], values: [1.0],
+    })
+    let next = strike(24000, 33600, 64.0, 0.8)
+    let lane = retake.engine.Lane { audio: Vec.filled<f32>(96000 * 2, 0.0), notes: [] }
+    let .Some(render) = Player.open(25) else { assert false; return }
+    mix_player(mut render, 25, [muted, next], "keys", mut lane)
+    let first_peak: f32 = 0.0
+    for i in 0..9600u64 * 2 { first_peak = std.f32.max(first_peak, lane.audio[i].abs()) }
+    assert first_peak == 0.0
+    let second_peak: f32 = 0.0
+    for i in 24000u64 * 2..33600u64 * 2 { second_peak = std.f32.max(second_peak, lane.audio[i].abs()) }
+    assert second_peak > 0.02
+    // Sustain from the first clip must also be cleared so the second clip decays after release.
+    let tail_peak: f32 = 0.0
+    for i in 88000u64 * 2..94000u64 * 2 { tail_peak = std.f32.max(tail_peak, lane.audio[i].abs()) }
+    assert tail_peak < 0.0005
+}
+
+test "released brass stops reporting active playback after decay and resumes on new note" {
+    for (patch, key) in [(6i32, 60i32), (7, 60), (8, 48), (24, 36)] {
+        let .Some(p) = Player.open(patch) else { assert false; return }
+        let buf = Vec.filled<f32>(128, 0.0)
+        p.event(144, key, 0.8)
+        let active_peak: f32 = 0.0
+        for _ in 0..64u64 {
+            assert p.render(mut buf.items.slice_mut(0, 128))
+            for v in buf { active_peak = std.f32.max(active_peak, v.abs()) }
+        }
+        assert active_peak > 0.01
+        p.event(128, key, 0.0)
+        let idle = false
+        for _ in 0..800u64 {
+            if !p.render(mut buf.items.slice_mut(0, 128)) {
+                idle = true
+                for v in buf { assert v == 0.0 }
+                break
+            }
+        }
+        assert idle
+        assert !p.render(mut buf.items.slice_mut(0, 128))
+        // Playing again wakes the player cleanly.
+        p.event(144, key, 0.8)
+        let resumed_peak: f32 = 0.0
+        for _ in 0..64u64 {
+            assert p.render(mut buf.items.slice_mut(0, 128))
+            for v in buf { resumed_peak = std.f32.max(resumed_peak, v.abs()) }
+        }
+        assert resumed_peak > 0.01
     }
 }

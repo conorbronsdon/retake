@@ -1,20 +1,18 @@
 # Concert instruments
 
-Retake links the CHIMERAX physical models directly. The app builds them once. Generated renderers include them only for songs that use a concert sound. Build with Clang and a C++20 standard library. No VST, JUCE, model download or external files are needed.
-
-[model.cpp](model.cpp) configures the same 48 kHz stereo player for [live MIDI](../app/midi_synth.blood) and [offline tracks](render.blood). The preparation worker creates a player away from the audio thread. One player runs for the whole performance, including rests and pedal changes. For shared resonances, the note selection and level curves show the written gate and strike velocity. The audio continues past key release.
+[Player](player.blood) is a native Blood synthesizer shared by [live MIDI](../app/midi_synth.blood) and [offline tracks](render.blood). The preparation worker allocates the voice bank before handing it to the audio producer. Each instrument and lane keeps a player across notes, rests and controller changes. The lane shows the written gate and strike velocity while the audio continues through release.
 
 | Sound | Patch | Model |
 |---|---:|---|
-| `rt_grand_piano` | 25 | [Concert grand](vendor/dsp_core/grand_piano.hpp), fitted partial gains |
-| `rt_trumpet` | 6 | [Coupled trumpet](vendor/dsp_core/coupled_trumpet.hpp), concert-pitch duet voicing |
-| `rt_french_horn` | 7 | [Coupled low brass](vendor/dsp_core/coupled_low_brass.hpp), F and B♭ sides |
-| `rt_trombone` | 8 | Continuous slide |
+| `rt_grand_piano` | 25 | [Concert grand](piano.blood) with up to 32 ringing courses |
+| `rt_trumpet` | 6 | [Coupled trumpet](brass.blood) |
+| `rt_french_horn` | 7 | F and B♭ sides |
+| `rt_trombone` | 8 | Slide and attachment |
 | `rt_tuba` | 24 | Four valves |
 
-The headers under `vendor/` come from CHIMERAX revision `5c293aca716063d547a4a4eb0daf258ae4b52f3b`. The bridge uses the preset mapping from `tools/benchmark_presets.hpp` and the brass configuration from `tools/video/quintet_render.cpp`. Retake keeps stereo output before the film's mono fold and room processing.
+The models derive from CHIMERAX revision `5c293aca716063d547a4a4eb0daf258ae4b52f3b`. The port reproduces selected DSP paths and does not produce identical samples. The piano models hammer contact, coupled unisons and dampers at 48 kHz. All courses excite a [shared soundboard](soundboard.blood) with 14 damped modes and six reflecting rim paths. The port simplifies bridge radiation and omits axial modes. The solo brass bank has 12 slots for overlapping attacks and release tails. The lip valve, bore and [bell](brass_bell.blood) run at 96 kHz with two samples averaged per output frame. Overlapping notes on the same partial move the tube and lips together while retaining bore pressure. Changes of register use a fresh attack. The port omits the original phrase performer and room processing.
 
-The piano runs at 1× with the comparison host's −8.16 dB output setting. [piano_voicing.hpp](vendor/dsp_core/piano_voicing.hpp) fixes experimental controls at neutral. [piano_envelopes.hpp](vendor/dsp_core/piano_envelopes.hpp) reads [keys3.hpp](vendor/dsp_core/keys3.hpp) directly. Each table contains 18 keys × 3 velocities × 16 time points × 64 partial gains in row-major order. Values are the original unsigned bytes from the keys-only comparison, with no waveforms or oscillator states.
+[Envelope interpolation](envelopes.blood) reads the [fitted gains](envelope_data.blood) directly. Each of the two tables contains 18 keys × 3 velocities × 16 time points × 64 partial gains in row-major order. Each pair of hex digits represents one original unsigned byte. There are no waveforms or oscillator states in the tables.
 
 | Fit input | SHA-256 of original NPY |
 |---|---|

@@ -652,7 +652,7 @@ priv const CAPTURE_FRAMES: u64 = 15 * 48000
 priv fn o_stats(o: retake.audio.Output) -> retake.audio.Stats needs { retake.audio.Device } { o.stats() }
 
 /// Opens the sound device and the window, and runs until the window closes.
-priv fn start(o: Options, reopen: str) -> u8 needs { ui.WindowHost, Background, Gestures, Menus, MidiInput, retake.physical.Model, retake.audio.Device, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } {
+priv fn start(o: Options, reopen: str) -> u8 needs { ui.WindowHost, Background, Gestures, Menus, MidiInput, retake.audio.Device, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } {
     let saved = load_settings()
     let config = retake.audio.Config { target_frames: target_for_buffer(saved.buffer_frames), device_frames: saved.buffer_frames }
     let opened: Option<retake.audio.Output> = .None
@@ -728,10 +728,10 @@ priv fn start(o: Options, reopen: str) -> u8 needs { ui.WindowHost, Background, 
     std.sync.Channel.close_drain(move prep_cmds) { move item => let _ = item }
     std.sync.Channel.close_drain(move prep_urgent) { move item => let _ = item }
     std.sync.Channel.close_drain(move prep_to_audio) { move item =>
-        if item is .Concert { player } { retake.physical.Model.close(player) }
+        let _ = item
     }
     std.sync.Channel.close_drain(move prep_retired) { move item =>
-        if item.player is .Some(p) { retake.physical.Model.close(p) }
+        let _ = item
     }
     std.sync.Channel.close_drain(move prep_status) { move item => let _ = item }
     out.stop()
@@ -745,7 +745,7 @@ priv fn start(o: Options, reopen: str) -> u8 needs { ui.WindowHost, Background, 
 /// Keep the lock in user state so opening a read-only render still works.
 /// Only the owner starts audio, MIDI, the mixer writer and the window. An
 /// abandoned lock file is harmless because the OS drops the lock on exit.
-priv fn show_song(o: Options) -> u8 needs { ui.WindowHost, Background, Gestures, Menus, MidiInput, retake.physical.Model, retake.audio.Device, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+priv fn show_song(o: Options) -> u8 needs { ui.WindowHost, Background, Gestures, Menus, MidiInput, retake.audio.Device, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
     let .Some(settings) = settings_path() else { return start(o, "") }
     let folder = std.path.join(retake.song.parent_folder(settings, std.path.host_flavor()), "windows")
     std.sys.Fs.make_dir_all(folder)?
@@ -802,7 +802,7 @@ pub fn main() -> u8 {
                     say("${o.dir} is not a song folder (no song.json)")
                     2u8
                 } else {
-                    provide { ui.WindowHost, Background, Gestures, Menus, MidiInput, retake.physical.Model } {
+                    provide { ui.WindowHost, Background, Gestures, Menus, MidiInput } {
                         if !o.shot.is_empty() {
                             let dir = o.shot.clone()
                             shots(o, dir)

@@ -118,12 +118,12 @@ pub fn prep_task(
     to_audio: std.sync.Channel<PrepUpdate>,
     retired: std.sync.Channel<RetiredBuf>,
     status_out: std.sync.Channel<PrepStatus>,
-) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, retake.physical.Model } {
+) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     let st = PrepState {}
 
     while !st.stop {
         // Free any retired buffers from the audio thread safely here.
-        while retired.try_recv() is .Ok(old) { if old.player is .Some(p) { retake.physical.Model.close(p) } }
+        while retired.try_recv() is .Ok(old) { let _ = old }
 
         // Drain newest command (superseding stale arm requests).
         let _ = drain_prep_cmds(mut st, cmds)
@@ -171,16 +171,15 @@ pub fn prep_task(
             }
             let loaded_meta = try { retake.song.read_json<retake.engine.PrepMeta>(meta_path)? } catch { _ => { st.active = .None; continue } }
             if loaded_meta.model != 0 {
-                let .Some(player) = retake.physical.Model.open(loaded_meta.model.to_i32()) else {
+                let .Some(player) = retake.physical.Player.open(loaded_meta.model.to_i32()) else {
                     st.active = .None
                     continue
                 }
                 // A new arm request may have arrived while preparing the resonators.
                 if drain_prep_cmds(mut st,cmds) {
-                    retake.physical.Model.close(player)
                     continue
                 }
-                let _ = to_audio.try_send(.Concert { player })
+                let _ = to_audio.try_send(.Concert { player:move player })
                 let _ = status_out.try_send(PrepStatus {
                     model:loaded_meta.model, lane_id:lane_id.clone(), sound:sound.clone(), ready:1, total:1,
                     pitched:true, drum_sounds:[],
@@ -249,5 +248,5 @@ pub fn prep_task(
             })
         }
     }
-    while retired.try_recv() is .Ok(old) { if old.player is .Some(p) { retake.physical.Model.close(p) } }
+    while retired.try_recv() is .Ok(old) { let _ = old }
 }

@@ -1,0 +1,58 @@
+namespace retake.physical
+
+test "brass tone sustains at concert pitch and decays after release" {
+    for patch in [6i32,7i32,8i32,24i32] {
+        let b = brass_new()
+        let key = if patch == 24 { 36i32 } else { 60i32 }
+        let hz = retake.song.pitch_hz(key.to_f64())
+        brass_strike(mut b,patch,key,hz,0.8)
+        let peak = 0.0
+        let power = 0.0
+        let real = 0.0
+        let imag = 0.0
+        for i in 0..48000u64 {
+            let v = brass_tick(mut b,1.0,false,1.0,0.0,0.0)
+            peak = std.f64.max(peak,v.abs())
+            power += v*v
+            if i>=36000 {
+                let t = i.to_f64()*hz*std.f64.PI/24000.0
+                real += v*t.cos()
+                imag += v*t.sin()
+            }
+        }
+        let rms = (power/48000.0).sqrt()
+        let pitch = (real*real+imag*imag).sqrt()/6000.0
+        assert peak > 0.1 && peak < 0.55
+        assert rms > 0.06 && rms < 0.12
+        assert pitch > 0.01
+        let tail = 0.0
+        for i in 0..12000u64 {
+            let v = brass_tick(mut b,1.0,true,1.0,0.0,0.0)
+            if i >= 9600 { tail = std.f64.max(tail,v.abs()) }
+        }
+        assert tail < 0.0001
+    }
+}
+
+test "trombone slide keeps the travelling wave and rejects a register change" {
+    let b = brass_new()
+    let reference = brass_new()
+    let start = retake.song.pitch_hz(48.0)
+    brass_strike(mut b,8,48,start,0.8)
+    brass_strike(mut reference,8,48,start,0.8)
+    for _ in 0..12000u64 {
+        let _ = brass_tick(mut b,1.0,false,1.0,0.0,0.0)
+        let _ = brass_tick(mut reference,1.0,false,1.0,0.0,0.0)
+    }
+    assert !brass_connect(mut b,60,retake.song.pitch_hz(60.0),0.7)
+    assert brass_connect(mut b,50,retake.song.pitch_hz(50.0),0.7)
+    let difference = 0.0
+    let energy = 0.0
+    for _ in 0..48u64 {
+        let a = brass_tick(mut b,1.0,false,1.0,0.0,0.0)
+        let r = brass_tick(mut reference,1.0,false,1.0,0.0,0.0)
+        difference += (a-r)*(a-r)
+        energy += r*r
+    }
+    assert energy > 0.0001 && difference < 0.01*energy
+}

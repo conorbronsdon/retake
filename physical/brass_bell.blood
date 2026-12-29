@@ -1,0 +1,160 @@
+namespace retake.physical
+
+priv struct BrassBell {
+    high: retake.engine.Svf = retake.engine.Svf {},
+    body: retake.engine.Svf = retake.engine.Svf {},
+    middle: retake.engine.Svf = retake.engine.Svf {},
+    rim: retake.engine.Svf = retake.engine.Svf {},
+    ceiling: retake.engine.Svf = retake.engine.Svf {},
+    skirt: retake.engine.Svf = retake.engine.Svf {},
+    jet_high: retake.engine.Svf = retake.engine.Svf {},
+    jet_low: retake.engine.Svf = retake.engine.Svf {},
+    offset: f64 = 0.0, line: f64 = 0.0, travel: f64 = 0.0,
+    impedance: f64 = 0.0, compression: f64 = 0.0, jet: f64 = 0.0,
+    blend: f64 = 0.0, gain: f64 = 0.0, body_gain: f64 = 0.0,
+    middle_gain: f64 = 0.0, rim_gain: f64 = 0.0,
+}
+
+priv fn bell_for(patch: i32, hz: f64, effort: f64) -> BrassBell {
+    let push = unit_brass((effort-0.40)*2.6)
+    let cutoff = 0.0
+    let s = BrassBell {}
+    if patch == 6 {
+        let upper = unit_brass((hz-480.0)/230.0)
+        let lower = unit_brass((490.0-hz)/200.0)
+        let bass = unit_brass((370.0-hz)/95.0)
+        s.travel = BRASS_RATE*0.275*(0.75+0.60*bass+0.45*upper)*(1.0+0.59*upper)/(2.0*std.f64.PI*440.0)
+        s.impedance = 2.0
+        s.compression = 0.9
+        s.jet = 1.62*(0.65+2.27*lower-0.18*upper+1.69*(1.0-upper)*(1.0-lower))*(0.56+0.21*bass+0.61*upper)
+        s.high.set(510.0+upper*530.0, 0.93)
+        s.blend = 0.65*lower
+        s.body.set(225.0, 1.25)
+        s.middle.set(1280.0, 1.28)
+        s.rim.set(725.0, 2.1)
+        s.body_gain = 0.575*(1.0+lower-1.42*upper)
+        s.middle_gain = -(0.30+0.24*(upper-bass))*(1.0+0.65*upper-0.62*lower)
+        s.rim_gain = 0.73-0.16*lower+0.69*bass
+        cutoff = 3100.0*(1.0-0.23*upper)
+        s.gain = 1.15*(1.0-0.22*lower+0.08*upper)*(1.0+0.32*upper)
+        s.jet_high.set(1900.0,0.66)
+        s.jet_low.set(2950.0,0.75)
+    } else if patch == 24 {
+        let bass = unit_brass((121.0-hz)/46.0)
+        let top = unit_brass((hz-116.0)/35.0)
+        let bottom = unit_brass((77.0-hz)/20.0)
+        s.travel = BRASS_RATE*(0.00084+0.00008*bass+0.00013*top)*(1.0-0.43*bottom)
+        s.impedance = 11.0+2.0*bass-7.0*top
+        s.compression = 1.64-1.16*top
+        s.jet = 0.56+2.3*top
+        s.high.set(62.0+24.0*bass+64.0*top-24.0*bottom+11.0*push,0.72)
+        s.blend = 0.70-0.45*bass-0.37*top+0.17*bottom
+        s.body.set(190.0-11.0*bass,3.2)
+        s.middle.set(56.0-8.0*bass+6.5*bottom,3.4)
+        s.rim.set(312.0,2.1)
+        s.body_gain = 1.25-0.4*bass+2.15*top+0.51*push
+        s.middle_gain = 0.82-0.19*bass-0.45*top+1.53*bottom
+        s.rim_gain = -0.10-0.37*bass+0.40*push+0.49*top
+        cutoff = (420.0+232.0*bass+308.0*push)*(1.0-0.26*bottom)
+        s.gain = (0.85+0.21*bass+1.06*unit_brass((101.0-hz)/21.0)+0.33*top)*(1.0-0.16*bottom)
+        s.jet_high.set(260.0,0.72)
+        s.jet_low.set(710.0,0.72)
+    } else if patch == 8 {
+        let low = unit_brass((185.0-hz)/82.0)
+        let high = unit_brass((hz-204.0)/39.0)
+        let treble = unit_brass((hz-260.0)/70.0)
+        s.travel = BRASS_RATE*(0.00068+0.00093*low-0.00047*high+0.00047*treble)
+        s.impedance = 4.3+1.65*low-2.8*high+2.4*treble
+        s.compression = 0.48-0.20*low-0.23*treble
+        s.jet = 1.74+0.71*low+0.83*high
+        s.high.set((617.0+435.0*low+455.0*high)*0.5,0.72)
+        s.blend = 0.38-0.08*low-0.28*high+0.29*treble
+        s.body.set((412.0+97.0*low+53.0*high+111.0*treble)*0.5,2.8)
+        s.middle.set((408.0-201.0*low+46.0*high-128.0*treble)*0.5,3.8)
+        s.rim.set(560.0,1.8)
+        s.body_gain = 0.39+1.74*low+2.53*high
+        s.middle_gain = 0.68+0.82*low+1.04*high-2.17*treble
+        s.rim_gain = -0.48+0.55*push+0.30*low+0.63*high
+        cutoff = 860.0+514.0*low+622.0*push+310.0*high-485.0*treble
+        s.gain = 0.92+0.34*low-0.17*high
+        s.jet_high.set(540.0,0.72)
+        s.jet_low.set(1680.0,0.72)
+    } else {
+        s.travel = BRASS_RATE*0.00030
+        s.impedance = 3.8
+        s.compression = 0.33
+        s.jet = 0.05
+        s.high.set(286.0+71.0*push,0.82)
+        s.blend = 0.58-0.38*push
+        s.body.set(225.0,1.55)
+        s.middle.set(450.0,2.5)
+        s.rim.set(835.0,1.1)
+        s.body_gain = 0.80
+        s.middle_gain = 0.31
+        s.rim_gain = -0.30+0.35*push
+        cutoff = 526.0+495.0*push
+        s.gain = 1.39-0.42*unit_brass((hz-152.0)/148.0)
+        s.jet_high.set(390.0,0.72)
+        s.jet_low.set(970.0,0.72)
+    }
+    s.ceiling.set(cutoff*0.5,0.72)
+    s.skirt.set(if patch == 6 { 1992.0 } else { cutoff*0.725 },0.68)
+    s
+}
+
+// Update the radiation model along a slide without clearing the travelling
+// wave, nonlinear delay offset or the filter integrators.
+priv fn keep_state(mut next:retake.engine.Svf, old:retake.engine.Svf) {
+    next.ic1 = old.ic1
+    next.ic2 = old.ic2
+}
+
+priv fn retune_bell(mut b:BrassBell, patch:i32, hz:f64, effort:f64) {
+    let next = bell_for(patch,hz,effort)
+    next.line = b.line
+    next.offset = b.offset
+    keep_state(mut next.high,b.high)
+    keep_state(mut next.body,b.body)
+    keep_state(mut next.middle,b.middle)
+    keep_state(mut next.rim,b.rim)
+    keep_state(mut next.ceiling,b.ceiling)
+    keep_state(mut next.skirt,b.skirt)
+    keep_state(mut next.jet_high,b.jet_high)
+    keep_state(mut next.jet_low,b.jet_low)
+    b = move next
+}
+
+// Do not read samples belonging to the previous occupant of a voice.
+priv fn path_sample(path: Vec<(f64,f64)>, age: u64, delay: f64, jet: bool) -> f64 {
+    let d = std.f64.clamp(delay,1.0,8190.0)
+    let n = d.floor().to_u64()
+    if age <= n { return 0.0 }
+    let i = (age-n)%8192
+    let j = (i+8191)%8192
+    let (a,b) = path[i]
+    let (c,e) = if age == n+1 { (0.0f64,0.0f64) } else { path[j] }
+    let fraction = d-n.to_f64()
+    if jet { b+fraction*(e-b) } else { a+fraction*(c-a) }
+}
+
+// Positive pressure shortens transit time. A midpoint estimate and
+// bounded read speed keep the pressure front continuous as it steepens.
+priv fn radiate(mut s: BrassBell, mut path: Vec<(f64,f64)>, age: u64,
+    center: f64, pressure: f64, flow: f64, lip: f64) -> f64 {
+    s.line += 0.3422*(pressure+s.impedance*flow-s.line)
+    path[age%8192] = (s.line,lip)
+    let mid = center-0.5*s.travel*path_sample(path, age, center, false).tanh()
+    let requested = -s.travel*path_sample(path, age, mid, false).tanh()
+    s.offset = std.f64.clamp(requested, s.offset-0.85, s.offset+0.85)
+    let front = path_sample(path, age, center+s.offset, false)
+    let jet = path_sample(path, age, center+0.84*s.offset, true)
+    let wave = (s.compression*front).tanh()/s.compression
+    let band = s.high.run(wave)
+    let out = band.high + s.blend*band.band
+    out += s.body_gain*s.body.k*s.body.run(out).band
+    out += s.middle_gain*s.middle.k*s.middle.run(out).band
+    out += s.rim_gain*s.rim.k*s.rim.run(out).band
+    let filtered = s.skirt.run(s.ceiling.run(out).low).low
+    let passing = s.jet_low.run(s.jet_high.run(jet).high).low
+    s.gain*(filtered+s.jet*passing)
+}

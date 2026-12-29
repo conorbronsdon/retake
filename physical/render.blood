@@ -7,19 +7,54 @@ priv struct Key {
     frame: u64, hit: u64, midi: u64, velocity: f64,
 }
 
-priv fn controls(p: Player, t: retake.engine.Trigger, seconds: f64) needs { Model } {
+priv fn cc_bit(cc: u64) -> Option<u64> {
+    match cc {
+        1 => .Some(2), 2 => .Some(3), 7 => .Some(4), 10 => .Some(5),
+        11 => .Some(6), 64 => .Some(7), 66 => .Some(8), 67 => .Some(9),
+        71 => .Some(10), 74 => .Some(11), _ => .None,
+    }
+}
+
+priv fn reset_controls(mut p: Player, dropped: u64) {
+    if (dropped & (1u64 << 0)) != 0 { p.event(224,0,0.0) }
+    if (dropped & (1u64 << 1)) != 0 { p.event(208,0,0.0) }
+    if (dropped & (1u64 << 2)) != 0 { p.event(176,1,0.0) }
+    if (dropped & (1u64 << 3)) != 0 { p.event(176,2,1.0) }
+    if (dropped & (1u64 << 4)) != 0 { p.event(176,7,1.0) }
+    if (dropped & (1u64 << 5)) != 0 { p.event(176,10,0.5) }
+    if (dropped & (1u64 << 6)) != 0 { p.event(176,11,1.0) }
+    if (dropped & (1u64 << 7)) != 0 { p.event(176,64,0.0) }
+    if (dropped & (1u64 << 8)) != 0 { p.event(176,66,0.0) }
+    if (dropped & (1u64 << 9)) != 0 { p.event(176,67,0.0) }
+    if (dropped & (1u64 << 10)) != 0 { p.event(176,71,0.0) }
+    if (dropped & (1u64 << 11)) != 0 { p.event(176,74,1.0) }
+}
+
+priv fn controls(mut p: Player, t: retake.engine.Trigger, seconds: f64, mut active: u64) {
+    let next: u64 = 0
     for lane in t.controls {
         let v = lane.at(seconds)
-        if lane.name == "pitch_bend" { Model.event(p,224,0,v) }
-        else if lane.name == "aftertouch" { Model.event(p,208,0,v) }
-        else {
+        if lane.name == "pitch_bend" {
+            p.event(224,0,v)
+            next = next | (1u64 << 0)
+        } else if lane.name == "aftertouch" {
+            p.event(208,0,v)
+            next = next | (1u64 << 1)
+        } else {
             let cc = lane.cc ?? match lane.name {
                 "mod" => 1u64, "breath" => 2, "volume" => 7, "pan" => 10,
-                "expression" => 11, "sustain" => 64, "resonance" => 71, "cutoff" => 74, _ => 128,
+                "expression" => 11, "sustain" => 64, "sostenuto" => 66, "soft" => 67,
+                "resonance" => 71, "cutoff" => 74, _ => 128,
             }
-            if cc < 128 { Model.event(p,176,cc.to_i32(),v) }
+            if cc < 128 {
+                p.event(176,cc.to_i32(),v)
+                if cc_bit(cc) is .Some(bit) { next = next | (1u64 << bit) }
+            }
         }
     }
+    let dropped = active & ~next
+    if dropped != 0 { reset_controls(mut p,dropped) }
+    active = next
 }
 
 priv fn schedule(hit: retake.engine.Hit, index: u64, frames: u64, mut keys: Vec<Key>) -> retake.engine.Played {
@@ -52,7 +87,7 @@ priv fn schedule(hit: retake.engine.Hit, index: u64, frames: u64, mut keys: Vec<
     retake.engine.Played { hit:index, ring_s:duration, frames:n, curves }
 }
 
-pub fn mix_player(p: Player, patch: u64, hits: Vec<retake.engine.Hit>, id: str, mut lane: retake.engine.Lane) needs { Model } {
+pub fn mix_player(mut p: Player, patch: u64, hits: Vec<retake.engine.Hit>, id: str, mut lane: retake.engine.Lane) {
     let frames = lane.audio.len()/2
     let keys: Vec<Key> = []
     for h in 0..hits.len() {
@@ -75,25 +110,26 @@ pub fn mix_player(p: Player, patch: u64, hits: Vec<retake.engine.Hit>, id: str, 
     let pos = keys[0].frame
     let last = keys[0].hit
     let cursor: u64 = 0
+    let active: u64 = 0
     while pos < frames {
         while cursor < keys.len() && keys[cursor].frame == pos {
             let key = keys[cursor]
             if key.velocity > 0.0 {
                 last = key.hit
-                controls(p,hits[last].trigger,0.0)
-                Model.event(p,144,key.midi.to_i32(),key.velocity)
+                controls(mut p,hits[last].trigger,0.0,mut active)
+                p.event(144,key.midi.to_i32(),key.velocity)
                 owner[key.midi] = key.hit+1
             } else if owner[key.midi] == key.hit+1 {
-                Model.event(p,128,key.midi.to_i32(),0.0)
+                p.event(128,key.midi.to_i32(),0.0)
                 owner[key.midi] = 0
             }
             cursor += 1
         }
         let source = hits[last]
-        controls(p,source.trigger,(pos-source.event.start_frame).to_f64()/48000.0)
+        controls(mut p,source.trigger,(pos-source.event.start_frame).to_f64()/48000.0,mut active)
         let end = std.num.min(frames,pos+64)
         if cursor < keys.len() { end = std.num.min(end,keys[cursor].frame) }
-        let _ = Model.render(p,mut buf.items.slice_mut(0,2*(end-pos)))
+        let _ = p.render(mut buf.items.slice_mut(0,2*(end-pos)))
         for i in pos..end {
             let gain = std.f32.min(1.0,(frames-i-1).to_f32()/144.0)
             lane.audio[2*i] += gain*buf[2*(i-pos)]
@@ -104,7 +140,7 @@ pub fn mix_player(p: Player, patch: u64, hits: Vec<retake.engine.Hit>, id: str, 
 }
 
 pub fn render_song<K: retake.engine.Kit>(kit: K, dir: str, out: str) -> retake.engine.Rendered
-    needs { std.sys.Fs, std.tasks.Tasks, Model } fails { retake.song.SongError } {
+    needs { std.sys.Fs, std.tasks.Tasks } fails { retake.song.SongError } {
     let (loaded, infos, hits) = retake.engine.begin_render(kit,dir,out)?
     let frames = loaded.song.length().frames()+retake.engine.TAIL_FRAMES
     let ids: Vec<str> = [l.id.clone() for l in loaded.song.lanes]
@@ -115,11 +151,10 @@ pub fn render_song<K: retake.engine.Kit>(kit: K, dir: str, out: str) -> retake.e
             if h.model != 0 && h.event.lane == ids[i] && !patches.contains(h.model) { patches.push(h.model) }
         }
         for patch in patches {
-            let .Some(player) = Model.open(patch.to_i32()) else {
+            let .Some(player) = Player.open(patch.to_i32()) else {
                 fail retake.song.problem(dir,ids[i],"cannot open concert instrument")
             }
-            mix_player(player,patch,hits,ids[i],mut done[i])
-            Model.close(player)
+            mix_player(mut player,patch,hits,ids[i],mut done[i])
         }
         if !patches.is_empty() { done[i].notes.sort_by { a,b => a.hit.cmp(b.hit) } }
     }

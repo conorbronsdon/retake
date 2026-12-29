@@ -26,8 +26,8 @@ irm https://nodetool-ai.github.io/retake/install.ps1 | iex        # Windows, in 
 | System | You need |
 |---|---|
 | macOS 15 or newer, Apple silicon | Xcode Command Line Tools |
-| Linux, x86-64 or arm64 | Clang 19 or newer, C++20 headers, a Vulkan driver, `wgpu-native`, desktop development packages. The script says what is missing and how to get it |
-| Windows 10 or 11, x86-64 (experimental: the window sometimes stops when a computer has no graphics card) | Git, Clang, Visual Studio Build Tools with the C++ workload |
+| Linux, x86-64 or arm64 | Clang 19 or newer, a Vulkan driver, `wgpu-native`, desktop development packages. The script says what is missing and how to get it |
+| Windows 10 or 11, x86-64 (experimental: the window sometimes stops when a computer has no graphics card) | Git, Clang, Visual Studio Build Tools for x64 and the Windows SDK |
 
 The script ([macOS and Linux](docs/install.sh), [Windows](docs/install.ps1)) puts the source in `~/retake` and builds it there. It installs the [Blood](https://blood-lang.org) compiler 0.0.25 in `~/.blood` if you do not have it, and links the skill for your agent. Run it again to update.
 
@@ -42,7 +42,7 @@ If Winget or the MSI installer stalls, download the Windows x64 `clang+llvm` arc
 irm https://nodetool-ai.github.io/retake/install.ps1 | iex
 ```
 
-The installer and later song builds look there automatically. This leaves your system PATH unchanged. Git and the Visual Studio Build Tools with **Desktop development with C++** are still required.
+The installer and later song builds look there automatically. This leaves your system PATH unchanged. In Visual Studio Build Tools, choose **Desktop development with C++** to install the C toolchain and Windows SDK used by the audio, MIDI and window code. Retake compiles no C++ source.
 
 ### Build it by hand
 
@@ -80,7 +80,7 @@ The timeline starts with the entire song in view. **Song** beside **Sections** s
 
 ## Instruments
 
-Retake includes nine synth and drum engines with more than 80 presets, 17 CHIMERAX models and three Cremona bowed strings. All synthesize sound without plugins or recordings. The grand piano and four brass instruments use the [CHIMERAX engine](physical/README.md) for both live MIDI and song rendering.
+Retake includes nine synth and drum engines with more than 80 presets, 17 CHIMERAX models and three Cremona bowed strings. All synthesize sound without plugins or recordings. The grand piano and four brass instruments use the [Blood port of the CHIMERAX models](physical/README.md) for both live MIDI and song rendering.
 
 Hear all 29 instruments in [the listening room](https://nodetool.ai/retake/instruments.html), or choose a solo clip below. Retake rendered every performance. The previews add a little room reverb and use matched playback levels.
 
@@ -104,7 +104,7 @@ Choose **+ Track** to play an instrument. Click its name below to read the sourc
 
 | Instrument | Performance | Listen |
 |---|---|---|
-| [Concert Grand Piano](physical/vendor/dsp_core/grand_piano.hpp) | Rolling arpeggios over low octaves | [▶ 12s](https://nodetool.ai/retake/instruments.html#grand_piano) |
+| [Concert Grand Piano](physical/piano.blood) | Rolling arpeggios over low octaves | [▶ 12s](https://nodetool.ai/retake/instruments.html#grand_piano) |
 
 ### Cremona · Bowed strings
 
@@ -118,10 +118,10 @@ Choose **+ Track** to play an instrument. Click its name below to read the sourc
 
 | Instrument | Performance | Listen |
 |---|---|---|
-| [Solo Trumpet](physical/vendor/dsp_core/coupled_trumpet.hpp) | A short fanfare spanning an octave | [▶ 8s](https://nodetool.ai/retake/instruments.html#trumpet) |
-| [French Horn](physical/vendor/dsp_core/coupled_low_brass.hpp) | Long, connected notes rising from the low register | [▶ 11s](https://nodetool.ai/retake/instruments.html#french_horn) |
-| [Orchestral Trombone](physical/vendor/dsp_core/coupled_low_brass.hpp) | A blues phrase with a chromatic pickup | [▶ 8s](https://nodetool.ai/retake/instruments.html#trombone) |
-| [Orchestral Tuba](physical/vendor/dsp_core/coupled_low_brass.hpp) | A bouncing bass line across two registers | [▶ 9s](https://nodetool.ai/retake/instruments.html#tuba) |
+| [Solo Trumpet](physical/brass.blood) | A short fanfare spanning an octave | [▶ 8s](https://nodetool.ai/retake/instruments.html#trumpet) |
+| [French Horn](physical/brass.blood) | Long, connected notes rising from the low register | [▶ 11s](https://nodetool.ai/retake/instruments.html#french_horn) |
+| [Orchestral Trombone](physical/brass.blood) | A blues phrase with a chromatic pickup | [▶ 8s](https://nodetool.ai/retake/instruments.html#trombone) |
+| [Orchestral Tuba](physical/brass.blood) | A bouncing bass line across two registers | [▶ 9s](https://nodetool.ai/retake/instruments.html#tuba) |
 
 ### CHIMERAX · Woodwinds and voice
 

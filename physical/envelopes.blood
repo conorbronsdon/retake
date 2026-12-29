@@ -1,0 +1,81 @@
+namespace retake.physical
+
+// CHIMERAX piano_envelopes. Apply these gains to the radiated modes only.
+pub struct PartialGains {
+    gain: [f64; 64],
+    left: [f64; 64],
+    right: [f64; 64],
+    low: u64,
+    weight: f64,
+    next: u64,
+}
+
+pub fn partial_gains() -> PartialGains {
+    PartialGains {
+        gain:[1.0; 64], left:[1.0; 64], right:[1.0; 64],
+        low:0, weight:0.0, next:0,
+    }
+}
+
+priv fn fit_digit(c: u8) -> u64 {
+    if c <= 57 { c.to_u64()-48 } else { c.to_u64()-87 }
+}
+
+priv fn fit_gain(data: [u8], at: u64) -> f64 {
+    let code = 16*fit_digit(data[at]) + fit_digit(data[at+1])
+    if code == 120 { return 1.0 }
+    std.f64.pow(10.0, (code.to_f64()-120.0)/100.0)
+}
+
+priv fn fit_row(row: u64, weight: f64, mut out: [f64]) {
+    // One newline separates adjacent 128-digit rows.
+    for i in 0..64u64 {
+        let at = row*129 + 2*i
+        let a = fit_gain(KEYS3, at)
+        let b = fit_gain(KEYS3, at+16*129)
+        out[i] = a + weight*(b-a)
+    }
+}
+
+pub fn partial_strike(mut g: PartialGains, key: i32, velocity: f64, ringing: bool) {
+    if key < 30 || key > 65 {
+        g.next = 0
+        g.gain = [1.0; 64]
+        return
+    }
+    let touch = std.f64.clamp(velocity*127.0, 48.0, 108.0)
+    g.low = (key-30).to_u64()*48
+    if touch < 74.0 {
+        g.weight = (touch-48.0)/26.0
+    } else {
+        g.low += 16
+        g.weight = (touch-74.0)/34.0
+    }
+    // Preserve the wire's current gain across a new strike.
+    if ringing { g.left = g.gain }
+    else { fit_row(g.low, g.weight, mut g.left) }
+    g.next = 1
+    fit_row(g.low+1, g.weight, mut g.right)
+}
+
+pub fn partial_advance(mut g: PartialGains, age: f64) {
+    if g.next == 0 { return }
+    let ms: [f64; 16] = [
+        0.0, 8.0, 16.0, 24.0, 36.0, 52.0, 72.0, 100.0,
+        140.0, 188.0, 248.0, 316.0, 404.0, 512.0, 644.0, 800.0,
+    ]
+    let time = age*1000.0
+    while time >= ms[g.next] {
+        g.left = g.right
+        g.next += 1
+        if g.next == 16 {
+            g.gain = g.left
+            g.next = 0
+            return
+        }
+        fit_row(g.low+g.next, g.weight, mut g.right)
+    }
+    let start = ms[g.next-1]
+    let t = (time-start)/(ms[g.next]-start)
+    for i in 0..64u64 { g.gain[i] = g.left[i]+t*(g.right[i]-g.left[i]) }
+}

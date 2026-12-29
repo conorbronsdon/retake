@@ -210,7 +210,6 @@ test "only concert songs link the continuous player" {
     assert regular.contains("retake.engine.render_song(")
     assert !regular.contains("retake.physical")
     let concert = program("song.demo",true)
-    assert concert.contains("retake.physical.Model")
     assert concert.contains("retake.physical.render_song(")
 }
 

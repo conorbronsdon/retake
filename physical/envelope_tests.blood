@@ -1,0 +1,28 @@
+namespace retake.physical
+
+test "keys3 interpolates velocity and time in linear gain" {
+    let g = partial_gains()
+    partial_strike(mut g,39,61.0/127.0,false)
+    partial_advance(mut g,0.004)
+    // Bass key 39, first partial. Between velocities 48 and 74 at 0 and 8 ms.
+    let a = std.f64.pow(10.0,0.49)+std.f64.pow(10.0,0.60)
+    let b = std.f64.pow(10.0,0.38)+std.f64.pow(10.0,0.46)
+    assert (g.gain[0]-(a+b)*0.25).abs() < 1e-12
+    let prev = g.gain[0]
+    partial_strike(mut g,39,1.0,true)
+    partial_advance(mut g,0.0)
+    assert g.gain[0] == prev
+    partial_advance(mut g,0.9)
+    assert (g.gain[0]-std.f64.pow(10.0,0.36)).abs() < 1e-12
+    assert g.next == 0
+}
+
+test "keys3 upper bank and unfitted keys" {
+    let g = partial_gains()
+    partial_strike(mut g,48,91.0/127.0,false)
+    partial_advance(mut g,0.008)
+    assert (g.gain[0]-(1.0+std.f64.pow(10.0,0.12))*0.5).abs() < 1e-12
+    partial_strike(mut g,66,1.0,false)
+    partial_advance(mut g,0.02)
+    for i in 0..64u64 { assert g.gain[i] == 1.0 }
+}

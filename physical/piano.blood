@@ -1,0 +1,292 @@
+namespace retake.physical
+
+// One CHIMERAX concert-grand course at 48 kHz. Coordinates are velocity
+// and angular frequency times displacement, so free evolution is a rotation.
+priv const PIANO_DT: f64 = 1.0 / 48000.0
+priv const PIANO_TAU: f64 = 6.283185307179586
+
+@derive(Copy)
+priv struct StringMode {
+    x:f64, v:f64, c:f64, s:f64, angle:f64, decay:f64,
+}
+@derive(Copy)
+priv struct Harmonic {
+    a:StringMode, b:StringMode, c:StringMode, wires:i32,
+    drive:f64, sense:f64, radiation:f64, bridge:f64, relief:f64, rocking:f64,
+}
+
+pub struct Piano {
+    priv modes:Vec<Harmonic>, priv fit:PartialGains,
+    priv key:i32, priv age:f64, priv bend:f64, priv bass:f64,
+    priv mass:f64, priv stiffness:f64, priv speed:f64, priv x:f64,
+    priv compression:f64, priv active:bool, priv predicted:f64, priv compliance:f64,
+    priv loss:f64, priv felt:f64, priv damper:f64, priv released:f64,
+    priv scale:f64, priv prompt:f64, priv rise:f64, priv attack:f64,
+}
+
+pub fn piano_new() -> Piano {
+    Piano {
+        modes:Vec.with_capacity(88), fit:partial_gains(),
+        key:-1, age:0.0, bend:1.0, bass:0.0, mass:0.0, stiffness:0.0, speed:0.0,
+        x:0.0, compression:0.0, active:false, predicted:0.0, compliance:0.0,
+        loss:0.0, felt:0.0, damper:0.0, released:0.0,
+        scale:0.0, prompt:0.0, rise:0.0, attack:0.0,
+    }
+}
+
+priv fn sq_p(x:f64) -> f64 { x*x }
+priv fn p_unit(x:f64) -> f64 { std.num.clamp(x,0.0,1.0) }
+priv fn p_step(x:f64) -> f64 {
+    let a = p_unit(x)
+    a*a*(3.0-2.0*a)
+}
+priv fn wire(hz:f64, decay:f64) -> StringMode {
+    let a = PIANO_TAU*hz*PIANO_DT
+    StringMode { x:0.0, v:0.0, c:a.cos()*decay, s:a.sin()*decay, angle:a, decay }
+}
+priv fn retune(mut m:StringMode, bend:f64) {
+    m.c = (m.angle*bend).cos()*m.decay
+    m.s = (m.angle*bend).sin()*m.decay
+}
+
+priv fn piano_modes(mut p:Piano, note:f64, key:f64, f:f64, position:f64, loading:f64) {
+    let bass = p.bass
+    let strings:i32 = if note < 34.0 { 1 } else if note < 46.0 { 2 } else { 3 }
+    let length = std.num.min(2.02,0.68*std.f64.pow(2.0,(60.0-note)/12.8))
+    let inv_mass = 2.0*sq_p(2.0*length*f)/((850.0-200.0*key)*length*strings.to_f64())
+    let wound = p_step((note-25.0)/7.0)*(1.0-p_step((note-34.0)/8.0))
+    let transition = p_step((note-41.0)/7.0)*(1.0-p_step((note-49.0)/9.0))
+    let plain = p_step((note-41.0)/9.0)*(1.0-p_step((note-88.0)/9.0))
+    let stiffness = (0.00010-0.00005*bass+(0.00023-0.00005*bass)*(-(8.0+4.0*bass)*key).exp()
+        +0.011*std.f64.pow(key,5.15))*(1.0-0.40*wound+0.185*transition+plain*(0.18+0.16*p_step((note-78.0)/9.0)))
+    let middle = (-sq_p((key-0.535)/0.16)).exp()
+    let width = 3.85+0.62*(2.4*note).sin()+0.26*(0.83*note).sin()
+    let spread = 0.32*width*(1.0-0.35*p_unit((note-70.0)/26.0))*0.6931471805599453/1200.0
+    let drift = (1.33*note).sin()
+    let skew = if strings == 3 { (if drift < 0.0 { -0.07 } else { 0.07 })+0.04*drift } else { 0.0 }
+    let upper_bass = bass*p_unit((note-39.0)/7.0)
+    let long_wire = p_unit((49.0-note)/7.0)
+    p.modes.clear()
+    for i in 0..88u64 {
+        let n = (i+1).to_f64()
+        let dispersion = (1.0+stiffness*n*n).sqrt()
+        let hz = f*n*dispersion/(1.0+stiffness).sqrt()
+        if hz > 18000.0 || (i >= 64 && hz > 4200.0) { break }
+        let count = if i < 10 { strings } else { 1 }
+        let phi = (0.5*PIANO_TAU*n*position).sin()/(1.0+sq_p(n*(0.008+0.019*key)*(1.0-0.20*upper_bass)))
+        let mobility = (0.037*hz+11.0*key).sin()
+        let sigma = ((0.004-0.00384*bass)*n*n+(2.3-0.9*middle)*(1.0-0.30*bass)*0.0000001*hz*hz)
+            *(1.0-0.12*bass)*(1.0+0.62*mobility)
+        let bridge = PIANO_DT*(loading*(if i == 0 { 1.0 } else { 1.0-0.86*middle })
+            +bass*(if i == 0 { 0.98 } else if i < 4 { 0.60 } else { 0.15 }))
+            *(1.0-0.50*long_wire/(1.0+sq_p(hz/184.0)))*(1.0+0.51*mobility)
+        let pad = PIANO_TAU*n*(0.124+0.018*key)
+        let relief = (0.15+0.12*bass)*(0.5+0.5*pad.cos()/(1.0+sq_p(0.087*n)))+0.25*bass*hz*hz/(hz*hz+360000.0)
+        let radiation = (if i%2 == 0 { 1.0 } else { -1.0 })/(dispersion*(1.0+sq_p(hz/4950.0)))
+        radiation *= 1.0+0.35*middle/(1.0+sq_p((hz-520.0)/75.0))+(0.12+0.43*p_unit((key-0.48)*6.0))/(1.0+sq_p((hz-2200.0)/700.0))
+        radiation *= 1.0+(0.105+0.15*bass*hz/(hz+300.0))*(0.026*hz+key*22.0).sin()
+        radiation *= 1.0+bass*(0.42/(1.0+sq_p((hz-575.0)/55.0))+0.86/(1.0+sq_p((hz-1680.0)/800.0)))
+        radiation *= 1.0+long_wire*0.9/(1.0+sq_p((hz-108.0)/64.0))
+        if i == 0 { radiation *= (1.0-0.48*(-sq_p((note-56.0)/5.0)).exp())/(1.0+0.54/(1.0+sq_p((hz-520.0)/75.0))) }
+        let bend = 0.5*stiffness*(n*n-1.0)/((1.0+stiffness)*(1.0+stiffness*n*n))
+        let l = if count > 1 { (-spread*(1.0+skew)+bend*0.01472*(0.586*note).sin()).exp() } else { 1.0 }
+        let r = if count == 3 { (spread*(1.0-skew)+bend*0.01472*(1.85*note).sin()).exp() } else { 1.0 }
+        let decay = (-sigma*PIANO_DT).exp()
+        p.modes.push(Harmonic {
+            a:wire(hz/(l*r),decay), b:wire(hz*l,decay), c:wire(hz*r,decay), wires:count,
+            drive:PIANO_DT*inv_mass*phi, sense:phi/(PIANO_TAU*hz), radiation, bridge, relief, rocking:0.19*mobility,
+        })
+    }
+}
+
+priv fn project_piano(mut p:Piano, bend:f64) {
+    p.bend = bend
+    p.compliance = 0.0
+    p.predicted = 0.0
+    for i in 0..p.modes.len() {
+        let h = p.modes[i]
+        retune(mut h.a,bend)
+        let response = h.a.s
+        let projection = h.a.c*h.a.x+h.a.s*h.a.v
+        if h.wires > 1 {
+            retune(mut h.b,bend)
+            response += h.b.s
+            projection += h.b.c*h.b.x+h.b.s*h.b.v
+            if h.wires == 3 {
+                retune(mut h.c,bend)
+                response += h.c.s
+                projection += h.c.c*h.c.x+h.c.s*h.c.v
+            }
+        }
+        p.compliance += h.drive*h.sense*response*(1.0-h.bridge)/h.wires.to_f64()
+        p.predicted += projection*h.sense/h.wires.to_f64()
+        p.modes[i] = h
+    }
+}
+
+pub fn piano_strike(mut p:Piano, key:i32, hz:f64, velocity:f64) {
+    let ringing = p.key == key && p.rise > 0.02
+    let note = std.num.clamp(key,21,108).to_f64()
+    let k = (note-21.0)/87.0
+    let bass = p_step((60.0-note)/12.0)
+    let winding = p_unit(1.0-(note-21.0)/20.0)
+    let long_wire = p_unit((49.0-note)/7.0)
+    let wound_loss = (19.0+40.0*k)*(1.0-long_wire)+(12.5+0.010*sq_p(note-21.0))*long_wire
+    p.felt = (23.0+16.0*k)*(1.0-bass)+wound_loss*bass
+    p.bass = bass
+    p.key = key
+    p.age = 0.0
+    p.damper = 0.0
+    p.released = 0.0
+    let f = hz*std.f64.pow(2.0,0.000085*sq_p(note-69.0)*(note-69.0)/1200.0)
+    let shift = 0.014*p_step((note-32.0)/10.0)*(1.0-p_step((note-54.0)/7.0))
+    let position = (0.072+0.112*(0.46-shift))*(1.0-0.22*k*k)
+    let mid = (-sq_p((k-0.525)/0.14)).exp()
+    let sustain = 1.0-0.40*(-sq_p((note-76.0)/8.0)).exp()
+    let tenor = (-sq_p((note-54.0)/9.0)).exp()
+    p.loss = (0.15+2.85*k*k+0.58*mid)*sustain*(1.0-0.42*tenor)*0.946
+    p.x = 0.0
+    if !ringing {
+        p.rise = 0.0
+        let loading = (0.11+1.42*k*k+1.02*mid)*sustain*(1.0-0.16*tenor)
+        piano_modes(mut p,note,k,f,position,loading)
+    } else {
+        for h in p.modes { p.x += h.sense*(h.a.x+h.b.x+h.c.x)/h.wires.to_f64() }
+    }
+    project_piano(mut p,1.0)
+    partial_strike(mut p.fit,key,velocity,ringing)
+    p.active = true
+    p.compression = 0.0
+    p.mass = 0.0115-0.007*k
+    p.speed = 0.18+4.65*std.f64.pow(velocity,1.42)
+    let treble = p_unit((k-0.55)/0.45)
+    let speed = std.num.max(0.0,p.speed-0.45+0.22*bass)
+    let plain = p_unit((note-52.0)/7.0)
+    let crown = plain*(0.027+0.47*p.speed/(p.speed+1.28))
+    let layer = (1.0-(0.40+0.085*winding)*(1.0-plain*plain)*speed/(speed+0.43))*(1.0-crown)
+    let range = p_step((note-24.0)/12.0)*p_step((74.0-note)/16.0)
+    let contact = layer+0.61*range*(std.num.min(layer,0.65-0.02*bass)-layer)
+    let compact = p_step((p.speed-0.9)/1.65)*p_step((note-33.0)/10.0)*(1.0-p_step((note-53.0)/8.0))
+    let depth = 0.00188*(1.0-0.115*compact)*(1.0-0.176*bass-0.23*winding)
+        *(contact+0.04*(-sq_p((note-48.0)/5.0)).exp())*std.f64.pow(0.127,k)*(-1.72*treble).exp()
+    p.stiffness = (18.0+41.0*k)/std.f64.pow(depth,2.5)
+    let fast = p_unit((k-0.54)*5.2)
+    let short = p_step((note-65.0)/16.0)
+    if !ringing { p.prompt = 0.27+0.40*bass+0.56*fast+0.45*short }
+    // Match concert grand mono level before key pan (middle C, velocity 0.8).
+    p.scale = 0.319*(0.116-0.034*k)*(1.0-0.24*bass)*(1.0-0.32*fast)/(1.0+0.18*k+1.12*fast)
+        *(1.0-0.12*(-sq_p((note-60.0)/5.0)).exp())*(1.0+0.14*winding+0.10*(-sq_p((note-69.0)/6.0)).exp())
+        *(1.0-bass*(0.48-0.10*winding*winding))
+    let build = 0.0075+0.012/(0.85+p.speed)-0.001*fast-0.0019*short
+    let travel = 0.010+0.006*winding+(1.0-position)/(2.0*f)
+    p.attack = (1.0+0.10*(1.0-bass)+0.74*p_step((note-70.0)/14.0))/(build+(travel-build)*bass*(2.0-bass))
+}
+
+// Implicit contact with hysteretic felt. Bound the Newton solve by the
+// uncompressed gap, including both hammer and string compliance.
+priv fn piano_force(mut p:Piano, damp:f64) -> f64 {
+    let gap = p.x+PIANO_DT*p.speed-p.predicted*damp
+    let force = 0.0
+    if gap > 0.0 {
+        let a = PIANO_DT*PIANO_DT/p.mass+p.compliance*damp
+        let h = 0.085/PIANO_DT
+        let lo = 0.0
+        let hi = gap
+        let e = gap
+        for _ in 0..8u64 {
+            let k = p.stiffness*e*e.sqrt()
+            let hysteresis = std.num.max(0.0,1.0+h*(e-p.compression))
+            force = k*e*hysteresis
+            let err = e+a*force-gap
+            if err.abs() < 0.000000000001 { break }
+            if err > 0.0 { hi = e } else { lo = e }
+            let next = e-err/(1.0+a*k*(2.5*hysteresis+h*e))
+            e = if next > lo && next < hi { next } else { 0.5*(hi+lo) }
+        }
+        force = std.num.min(force,std.num.min(gap/a,1800.0))
+        p.compression = gap-a*force
+    } else {
+        p.compression = 0.0
+        if p.speed < 0.0 && gap < -0.0004 { p.active = false }
+    }
+    p.speed -= PIANO_DT*force/p.mass
+    p.x += PIANO_DT*p.speed
+    if p.age > 0.016 { p.active = false }
+    force
+}
+
+priv fn rotate_wire(mut m:StringMode, impulse:f64, damp:f64) {
+    let v = m.v+impulse
+    let x = m.c*m.x+m.s*v
+    m.v = (m.c*v-m.s*m.x)*damp
+    m.x = x*damp
+}
+
+priv fn piano_partial(mut h:Harmonic, damp:f64, relief:f64, force:f64, contact:bool, mut next:f64) -> f64 {
+    let decay = damp+relief*h.relief
+    let impulse = h.drive*force
+    rotate_wire(mut h.a,impulse,decay)
+    if h.wires == 1 {
+        h.a.x *= 1.0-h.bridge
+        h.a.v *= 1.0-h.bridge
+        if contact { next += h.sense*(h.a.c*h.a.x+h.a.s*h.a.v) }
+        return h.a.x*h.radiation
+    }
+    rotate_wire(mut h.b,impulse,decay)
+    if h.wires == 3 { rotate_wire(mut h.c,impulse,decay) }
+    // Only the common motion loses energy to the bridge.
+    let x = (h.a.x+h.b.x+h.c.x)/h.wires.to_f64()
+    let v = (h.a.v+h.b.v+h.c.v)/h.wires.to_f64()
+    h.a.x -= h.bridge*x
+    h.a.v -= h.bridge*v
+    h.b.x -= h.bridge*x
+    h.b.v -= h.bridge*v
+    if h.wires == 3 {
+        h.c.x -= h.bridge*x
+        h.c.v -= h.bridge*v
+    }
+    if contact {
+        next += h.sense*(h.a.c*h.a.x+h.a.s*h.a.v+h.b.c*h.b.x+h.b.s*h.b.v+h.c.c*h.c.x+h.c.s*h.c.v)/h.wires.to_f64()
+    }
+    let rock = h.b.v-(if h.wires == 3 { h.c.v } else { h.a.v })
+    (0.30*h.a.x+0.70*x+h.rocking*rock)*h.radiation
+}
+
+pub fn piano_tick(mut p:Piano, bend:f64, damping:f64, soft:bool) -> f64 {
+    if p.bend != bend { project_piano(mut p,bend) }
+    if p.age == 0.0 && soft {
+        p.speed *= 0.68-0.045*p.bass
+        p.stiffness *= 0.33+0.52*p.bass
+    }
+    p.age += PIANO_DT
+    partial_advance(mut p.fit,p.age)
+    let target = 0.0
+    if damping > 0.0 && p.key < 89 {
+        if p.released == 0.0 { p.released = std.num.max(0.050,p.age-PIANO_DT) }
+        let fall = sq_p(p_unit((p.age-p.released)/0.030))
+        target = (fall+(1.0-fall)*0.78*p.bass)*damping*damping*(1.0-0.5*(1.0-p.bass)*(1.0-damping))
+    } else { p.released = 0.0 }
+    p.damper += (target-p.damper)*PIANO_DT*(if target < p.damper { 350.0 } else { 34.0-10.0*p.bass })
+    let seat = 1.0-0.70*p_unit((0.350-p.age-0.5*p.released)/0.170)
+    let pad = PIANO_DT*p.damper*p.felt*(seat+(1.0-seat)*p.bass)
+    let damp = 1.0-PIANO_DT*p.loss-pad
+    let force = if p.active { piano_force(mut p,damp) } else { 0.0 }
+    let relief = if p.active { 0.0 } else { pad }
+    let next = 0.0
+    let out = 0.0
+    for i in 0..p.modes.len() {
+        let gain = if i < 64 { p.fit.gain[i] } else { 1.0 }
+        out += piano_partial(mut p.modes[i],damp,relief,force,p.active,mut next)*gain
+    }
+    p.predicted = next
+    p.prompt *= 1.0-PIANO_DT*(17.0-10.0*p.bass)
+    p.rise = std.num.min(1.0,p.rise+PIANO_DT*p.attack)
+    out*p.scale*(1.0+p.prompt)*p.rise*p.rise*(3.0-2.0*p.rise)
+}
+
+pub fn piano_silence(mut p:Piano) {
+    p.modes.clear()
+    p.active = false
+    p.rise = 0.0
+    p.key = -1
+}

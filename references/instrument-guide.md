@@ -59,14 +59,14 @@ Choose an instrument in **Add Track**, or put its sound ID in a lane and use tha
 
 | Instrument and source | Sound ID | Track |
 |---|---|---|
-| [Concert Grand Piano](../physical/vendor/dsp_core/grand_piano.hpp) | `rt_grand_piano` | Polyphonic |
+| [Concert Grand Piano](../physical/piano.blood) | `rt_grand_piano` | Polyphonic |
 | [Solo Violin](../instruments/chimerax_violin.blood) | `rt_violin` | Solo |
 | [Solo Cello](../instruments/chimerax_cello.blood) | `rt_cello` | Solo |
 | [Double Bass](../instruments/cremona_double_bass.blood) | `rt_double_bass` | Solo |
-| [Solo Trumpet](../physical/vendor/dsp_core/coupled_trumpet.hpp) | `rt_trumpet` | Solo |
-| [French Horn](../physical/vendor/dsp_core/coupled_low_brass.hpp) | `rt_french_horn` | Solo |
-| [Orchestral Trombone](../physical/vendor/dsp_core/coupled_low_brass.hpp) | `rt_trombone` | Solo |
-| [Orchestral Tuba](../physical/vendor/dsp_core/coupled_low_brass.hpp) | `rt_tuba` | Solo |
+| [Solo Trumpet](../physical/brass.blood) | `rt_trumpet` | Solo |
+| [French Horn](../physical/brass.blood) | `rt_french_horn` | Solo |
+| [Orchestral Trombone](../physical/brass.blood) | `rt_trombone` | Solo |
+| [Orchestral Tuba](../physical/brass.blood) | `rt_tuba` | Solo |
 | [Warm Clarinet](../instruments/chimerax_clarinet.blood) | `rt_clarinet` | Solo |
 | [Tenor Saxophone](../instruments/chimerax_tenor_sax.blood) | `rt_tenor_sax` | Solo |
 | [Concert Wood Flute](../instruments/chimerax_wood_flute.blood) | `rt_wood_flute` | Solo |
@@ -90,15 +90,15 @@ Write a double stop as a single chord such as `"pitch": "D4 A4"`. Up to four pit
 
 ### CHIMERAX instruments
 
-The built-in grand piano and four brass tracks use [one CHIMERAX player per instrument and lane](../physical/README.md). Live MIDI and the generated song renderer share the same DSP. Sustaining a chord leaves the piano strings free to ring under the next attack. Overlap brass notes to play a slur, or leave a gap to let the tongue and breath reset.
+The built-in grand piano and four brass tracks use [one CHIMERAX player per instrument and lane](../physical/README.md). Live MIDI and the generated song renderer share the same DSP. Sustaining a chord leaves the piano strings free to ring under the next attack. Overlap brass notes on the same partial for a connected valve change or trombone slide. Leave a gap for a fresh attack.
 
 - The piano uses the fitted keys3 partial envelopes over MIDI 30–65. CC64 controls damper height, CC66 sostenuto and CC67 una corda.
 - Trumpet, French horn, trombone and tuba use coupled lips and bore pressure at 2× oversampling. Use CC2 for breath, CC1 for vibrato and CC11 for expression.
 - A song that declares its own sound with the same name keeps its own implementation. Direct calls to the single-note Blood modules or `play_builtin` use the independent note models. Use the built-in IDs directly in the lane for continuous state.
 
-The other 12 CHIMERAX instruments use per-note Blood models. They use the playing parameters from `plugin_shell/Presets.h`, the mode tables from `morph_resonator.hpp` and `pasp_bell_shell.hpp`, and the vowel areas from `pasp_vocal.hpp`. They run without the C++ engine or samples. They omit the plugin’s shared soundboard, phrase performers, room simulation and master effects.
+The other 12 CHIMERAX instruments synthesize each note independently in Blood. They use the original playing parameters, [resonance modes](../instruments/chimerax_modes.blood) and [vowel shapes](../instruments/chimerax_vocal_tract.blood). They omit the plugin’s shared soundboard, phrase performers, room simulation and master effects.
 
-- [Clarinet and sax](../instruments/chimerax_reed.blood) use a moving reed with contact against the mouthpiece and a pressure-driven air jet. The sax adds a truncated cone, mouthpiece compliance and four measured impedance modes per fingering from `tenor_modes.hpp`. The table covers MIDI 44–76 and uses the nearest endpoint outside that range.
+- [Clarinet and sax](../instruments/chimerax_reed.blood) use a moving reed with contact against the mouthpiece and a pressure-driven air jet. The sax adds a truncated cone, mouthpiece compliance and [four measured impedance modes per fingering](../instruments/chimerax_tenor_load.blood). The table covers MIDI 44–76 and uses the nearest endpoint outside that range.
 - Flutes use a delayed jet and the ocarina uses a vessel resonance. Shakuhachi supports `from_hz`. Winds follow pitch bend. Retake applies CC11 expression once at the lane level.
 - Struck percussion instruments apply a separate [velocity filter](../engine/strike.blood) to each key in live and rendered chords. Softer strikes damp higher frequencies. Recorded chords share one start, duration and level.
 - The singing bowl follows recorded pitch bends up to two semitones in either direction.

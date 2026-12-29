@@ -74,6 +74,17 @@ pub fn CcFilter.newly_mapped_cc(old: CcFilter, next: CcFilter, cc: u64, ch_filte
 /// Installs an updated `CcFilter` and releases any synth controller state whose follow-up
 /// MIDI CC events will now be filtered out (notably latched CC 64 sustain).
 pub fn apply_cc_filter(mut synth: MonitorSynth, mut current: CcFilter, next: CcFilter, ch_filter: u64) {
+    if synth.concert.take() is .Some(p) {
+        for cc in [1u64, 2u64, 7u64, 10u64, 11u64, 64u64, 66u64, 67u64, 71u64, 74u64] {
+            let pedal = cc == 64 || cc == 66 || cc == 67
+            if CcFilter.newly_mapped_cc(current, next, cc, ch_filter) ||
+                (pedal && CcFilter.newly_blocks_cc(current, next, cc, ch_filter)) {
+                let value = match cc { 2 | 7 | 11 | 74 => 1.0, 10 => 0.5, _ => 0.0 }
+                p.event(176, cc.to_i32(), value)
+            }
+        }
+        synth.concert = .Some(move p)
+    }
     if CcFilter.newly_blocks_cc(current, next, 64, ch_filter) {
         synth.release_sustain()
     }
@@ -151,7 +162,7 @@ pub fn produce(o: retake.audio.Output, controls: retake.mixer.Controls, link: Li
     cc_filters: std.sync.Channel<CcFilter>,
     prep_in: std.sync.Channel<PrepUpdate>, prep_retired: std.sync.Channel<RetiredBuf>,
     prep_urgent: std.sync.Channel<u8>,
-) needs { retake.audio.Device, MidiInput, std.tasks.Tasks, retake.physical.Model } {
+) needs { retake.audio.Device, MidiInput, std.tasks.Tasks } {
     let mixer = retake.mixer.Mixer.new(retake.mixer.LaneSet.empty())
     let synth = MonitorSynth.new()
     let cc_filter = CcFilter {}
@@ -212,16 +223,6 @@ pub fn produce(o: retake.audio.Output, controls: retake.mixer.Controls, link: Li
         // Poll UI control commands (e.g. Panic), CC filter updates, and hardware MIDI directly on the audio thread!
         let ch_filter = link.midi_channel.load(std.sync.Ordering.Acquire)
         while cc_filters.try_recv() is .Ok(cf) {
-            if synth.concert is .Some(p) {
-                for cc in [1u64,2u64,7u64,10u64,11u64,64u64,66u64,67u64,71u64,74u64] {
-                    let pedal = cc == 64 || cc == 66 || cc == 67
-                    if CcFilter.newly_mapped_cc(cc_filter,cf,cc,ch_filter) ||
-                        (pedal && CcFilter.newly_blocks_cc(cc_filter,cf,cc,ch_filter)) {
-                        let value = match cc { 1 => 1.0/1.8, 2 | 7 | 11 | 74 => 1.0, 10 => 0.5, _ => 0.0 }
-                        retake.physical.Model.event(p,176,cc.to_i32(),value)
-                    }
-                }
-            }
             apply_cc_filter(mut synth, mut cc_filter, cf, ch_filter)
         }
         while midi_live.try_recv() is .Ok(ev) {
@@ -261,6 +262,5 @@ pub fn produce(o: retake.audio.Output, controls: retake.mixer.Controls, link: Li
         synth.mix_click(mut block.items.slice_mut(0, frames * 2), click_on, pos, tempo, bpb)
         let _ = o.write(block.view_of()[0..frames * 2])
     }
-    if synth.concert is .Some(player) { retake.physical.Model.close(player) }
     let _ = synth.drain_retired(prep_retired, 256u64)
 }

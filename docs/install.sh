@@ -13,7 +13,7 @@ set -eu
 
 BLOOD_VERSION=0.0.25
 WGPU_VERSION=v29.0.1.1
-LINUX_PACKAGES="git curl unzip clang-19 g++ lld-19 pkg-config libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev fonts-inter fonts-dejavu-core zenity"
+LINUX_PACKAGES="git curl unzip clang-19 lld-19 pkg-config libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev fonts-inter fonts-dejavu-core zenity"
 REPO=${RETAKE_REPO:-https://github.com/nodetool-ai/retake.git}
 
 say() { printf '%s\n' "$*"; }
@@ -48,8 +48,6 @@ check_linux() {
   done
   if [ -z "$CLANG" ]; then
     missing="$missing clang-19"
-  elif ! printf '#include <numbers>\n' | "$CLANG" -std=c++20 -x c++ -fsyntax-only - >/dev/null 2>&1; then
-    missing="$missing C++20-headers"
   fi
   if ! command -v zenity >/dev/null && ! command -v kdialog >/dev/null; then
     say "For the export folder picker, install Zenity or KDialog."

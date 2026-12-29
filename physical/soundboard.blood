@@ -1,0 +1,82 @@
+namespace retake.physical
+
+// Shared CHIMERAX board and rim, driven by the sum of the courses.
+// A damped rotation stores displacement and velocity in equal energy units.
+priv struct PlateMode {
+    c:f64, s:f64, drive:f64, x:f64 = 0.0, v:f64 = 0.0,
+}
+
+priv struct RimPath {
+    delay:u64, fraction:f64, gain:f64, filtered:f64 = 0.0,
+}
+
+struct Soundboard {
+    modes:Vec<PlateMode>, paths:Vec<RimPath>, line:Vec<f64>,
+    cursor:u64 = 0, low:f64 = 0.0,
+}
+
+fn soundboard_new(enabled:bool) -> Soundboard {
+    let b = Soundboard { modes:[], paths:[], line:[] }
+    if enabled {
+        for hz in [93.0f64,121.0,164.0,213.0,288.0,337.0,443.0,519.0,645.0,908.0,1065.0,1473.0,2029.0,3150.0] {
+            let radius = (-(3.4+0.053*hz)/48000.0).exp()
+            let angle = 2.0*std.f64.PI*hz/48000.0
+            b.modes.push(PlateMode { c:radius*angle.cos(), s:radius*angle.sin(), drive:1.25*(1.0-radius) })
+        }
+        // Six separate 1024-sample rings, longest transit 611 frames.
+        b.line = Vec.filled<f64>(6144,0.0)
+        for seconds in [0.00311f64,0.00457,0.00581,0.00737,0.00923,0.01271] {
+            let frames = seconds*48000.0
+            b.paths.push(RimPath { delay:frames.floor().to_u64(), fraction:frames-frames.floor(),
+                gain:(-6.90776*seconds/0.365).exp() })
+        }
+    }
+    move b
+}
+
+fn Soundboard.reset(mut b:Soundboard) {
+    for i in 0..b.modes.len() { b.modes[i].x = 0.0; b.modes[i].v = 0.0 }
+    for i in 0..b.paths.len() { b.paths[i].filtered = 0.0 }
+    for i in 0..b.line.len() { b.line[i] = 0.0 }
+    b.low = 0.0
+    b.cursor = 0
+}
+
+fn Soundboard.tick(mut b:Soundboard, bridge:f64) -> (f64,f64) {
+    let left = 0.0
+    let right = 0.0
+    for i in 0..b.modes.len() {
+        let c = b.modes[i].c
+        let s = b.modes[i].s
+        let x = b.modes[i].x
+        let v = b.modes[i].v+bridge*b.modes[i].drive
+        let velocity = c*v-s*x
+        b.modes[i].x = c*x+s*v
+        b.modes[i].v = velocity
+        left += velocity*if i%2 == 0 { 1.0 } else { 0.7 }
+        right += velocity*if i%2 == 0 { 0.7 } else { 1.0 }
+    }
+    b.low += (bridge-b.low)*(280.0/48000.0)
+    let sum = 0.0
+    for i in 0..6u64 {
+        let pos = b.cursor+1024-b.paths[i].delay
+        let a = b.line[i*1024+pos%1024]
+        let z = b.line[i*1024+(pos-1)%1024]
+        let tap = a+(z-a)*b.paths[i].fraction
+        let y = b.paths[i].filtered
+        let filtered = y+0.480297356*(b.paths[i].gain*tap-y)
+        b.paths[i].filtered = filtered
+        sum += filtered
+    }
+    // Lossless scattering junction. Energy loss comes from the paths.
+    for i in 0..6u64 {
+        let reflected = sum/3.0-b.paths[i].filtered
+        let sign = if i%2 == 0 { -0.56 } else { 0.56 }
+        b.line[i*1024+b.cursor] = reflected+sign*(bridge-b.low)
+        let side = if i < 3 { 0.27 } else { -0.27 }
+        left += reflected*(0.15+side)
+        right += reflected*(0.15-side)
+    }
+    b.cursor = (b.cursor+1)%1024
+    (left,right)
+}
