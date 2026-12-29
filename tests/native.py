@@ -77,6 +77,15 @@ def main():
         audio = work / ("audio.exe" if win else "audio")
         run(cc, "-std=c11", NATIVE / "audio.c", "-o", audio)
         run(audio)
+        backend = work / ("backend.exe" if win else "backend")
+        if mac:
+            libs = ["-framework", "CoreAudio", "-framework", "AudioToolbox", "-framework", "CoreFoundation"]
+        elif win:
+            libs = ["-lole32", "-luuid", "-luser32", "-ladvapi32", "-lwinmm"]
+        else:
+            libs = ["-lm", "-pthread", "-ldl"]
+        run(cc, "-O2", "-std=c11", NATIVE / "backend.c", *libs, "-o", backend)
+        run(backend)
         midi = work / ("midi.exe" if win else "midi")
         libs = ["-framework", "CoreMIDI", "-framework", "CoreFoundation"] if mac else ["-lwinmm"] if win else []
         run(cc, "-std=c11", NATIVE / "midi.c", *libs, "-o", midi)

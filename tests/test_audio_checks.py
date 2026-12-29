@@ -7,7 +7,8 @@ import unittest
 from audio_checks import RATE, playback, exported
 
 STATS = ("moves=5 played_s=5 underruns=0 underrun_frames=0 transport=240000 "
-         "captured=240000 callbacks=938 lost=0 running=1")
+         "captured=240000 callbacks=938 lost=0 running=1 max_request=256 late_callbacks=0 "
+         "producer_blocks=941 producer_late=0 producer_max_us=300")
 FRAME = struct.pack("<ff", 0.125, -0.125)
 
 
@@ -26,6 +27,25 @@ class PlaybackChecks(unittest.TestCase):
                 playback(STATS + f" {key}={bad}", self.capture)
         with self.assertRaises(AssertionError):
             playback("played_s=9", self.capture)
+
+    def test_deadlines(self):
+        # A late block is not itself an underrun.
+        playback(STATS + " producer_late=1 producer_max_us=6000 late_callbacks=1", self.capture)
+        for key, bad in [("producer_blocks", 0), ("producer_max_us", 0), ("max_request", 0),
+                         ("producer_late", 942), ("late_callbacks", 939)]:
+            with self.subTest(key=key), self.assertRaises(AssertionError):
+                playback(STATS + f" {key}={bad}", self.capture)
+        with self.assertRaisesRegex(AssertionError, "missing playback metric producer_blocks"):
+            playback(STATS.replace("producer_blocks=941", ""), self.capture)
+
+    def test_unaligned_gap_and_quiet_start(self):
+        silent = bytes(RATE * 4)
+        self.capture.write_bytes(silent + FRAME * (9 * RATE // 2))
+        playback(STATS, self.capture)
+        for start in [RATE // 4, 9 * RATE // 2]:
+            self.capture.write_bytes(FRAME * start + silent + FRAME * (9 * RATE // 2 - start))
+            with self.subTest(start=start), self.assertRaisesRegex(AssertionError, "silent half-second"):
+                playback(STATS, self.capture)
 
     def test_broken_audio(self):
         for value in (0.0, float("nan"), float("inf"), 1.1):

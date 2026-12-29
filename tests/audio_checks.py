@@ -31,11 +31,19 @@ def stereo(data, label):
 def playback(text, capture):
     stats = {k: int(v) for k, v in re.findall(r"\b(\w+)=(\d+)\b", text)}
     for key in ("moves", "played_s", "underruns", "underrun_frames", "transport",
-                "captured", "callbacks", "lost", "running"):
+                "captured", "callbacks", "lost", "running", "max_request", "late_callbacks",
+                "producer_blocks", "producer_late", "producer_max_us"):
         require(key in stats, "missing playback metric " + key)
     require(stats["lost"] == 0 and stats["running"] == 1, "output device stopped or was lost")
     require(stats["moves"] >= 3 and stats["callbacks"] > 0 and stats["played_s"] >= 4,
             "the callback or the UI stopped making progress")
+    # A long block can be absorbed by the queue. Require working counters
+    # without imposing hardware-dependent timing limits on shared runners.
+    require(0 < stats["producer_blocks"] and stats["producer_max_us"] > 0,
+            "producer timing was not recorded")
+    require(stats["producer_late"] <= stats["producer_blocks"] and
+            stats["late_callbacks"] <= stats["callbacks"], "inconsistent deadline counters")
+    require(stats["max_request"] > 0, "no device frame requests")
     require(stats["transport"] >= 4 * RATE, "the song did not advance for four seconds")
     require(stats["underruns"] == stats["underrun_frames"] == 0, "audio underrun during playback")
     pcm = stereo(Path(capture).read_bytes(), "callback")
@@ -43,9 +51,13 @@ def playback(text, capture):
     # Ignore the quiet window startup. This fixture has a continuous backing.
     audible = next(i // 2 for i, v in enumerate(pcm) if abs(v) > 0.0001)
     require(stats["captured"] - audible >= 4 * RATE, "less than four seconds after audio onset")
-    for start in range(audible, stats["captured"] - RATE // 2 + 1, RATE // 2):
-        chunk = pcm[2 * start:2 * start + RATE]
-        require(max(map(abs, chunk)) > 0.0001, f"silent half-second at callback frame {start}")
+    # A dropout can straddle two aligned half-second windows.
+    last = audible
+    for frame in range(audible + 1, stats["captured"]):
+        if abs(pcm[2 * frame]) > 0.0001 or abs(pcm[2 * frame + 1]) > 0.0001:
+            last = frame
+        elif frame - last >= RATE // 2:
+            raise AssertionError(f"silent half-second at callback frame {last + 1}")
 
 
 def exported(path, frames):

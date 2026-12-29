@@ -122,7 +122,8 @@ def pictures(out, song, env):
         # The UI library loses every triangle over this number.
         most = max(int(x.split()[1]) for x in text.splitlines() if x.startswith("triangles "))
         check(most <= 4096, f"no picture needs more than 4096 triangles ({most})")
-    for name in ("default", "zoom", "zoom-lane", "zoom-code", "zoom-range", "zoom-range-field",
+    for name in ("delete-track", "takes-sidebar", "memory-dark", "memory-light", "energy",
+                 "default", "zoom", "zoom-lane", "zoom-code", "zoom-range", "zoom-range-field",
                  "light", "lane", "takes", "scope-dark", "scope-menu-dark", "marks-dark",
                  "drag-pitch-dark", "clip-move-dark", "locked-selected-dark",
                  "mixer", "mixer-light", "mixer-small", "mixer-drag", "mixer-menu", "plugin-eq", "plugin-ott",
@@ -130,7 +131,9 @@ def pictures(out, song, env):
         image = Path(shots, name + ".png")
         check("shot true " + str(image).replace(os.sep, "/") in text.replace(chr(92), "/")
               and image.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"), "rendered " + name)
-    for a, b in [("mixer", "mixer-light"), ("mixer", "mixer-small"),
+    for a, b in [("default", "delete-track"), ("default", "takes-sidebar"),
+                 ("default", "energy"), ("memory-dark", "memory-light"),
+                 ("mixer", "mixer-light"), ("mixer", "mixer-small"),
                  ("mixer-small", "mixer-drag"), ("mixer-small", "mixer-menu"), ("default", "light"), ("default", "zoom"), ("zoom", "zoom-lane"),
                  ("zoom-range", "zoom-range-field"), ("scope-dark", "scope-menu-dark")]:
         check(Path(shots, a + ".png").read_bytes() != Path(shots, b + ".png").read_bytes(),

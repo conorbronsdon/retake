@@ -251,6 +251,42 @@ def track_restore(c):
     check(len(kept) == 4 and 8 in kept, kept)
 
 
+def portable_takes(c):
+    """Edit a relocated project, then race two readers rebuilding the same older take."""
+    moved = os.path.join(c.root, "songs", "Mélodie & 東京 01")
+    os.rename(c.song, moved)
+    c.song = moved
+    # Keep both the project and preferences outside the default locations.
+    c.env["RETAKE_HOME"] = os.path.join(c.root, "Studio settings Ω")
+    trusted = sh([c.cli, "trust", c.song], env=c.env)
+    check(trusted.returncode == 0, trusted.stderr)
+    for pitch in ("G1", "A1"):
+        name, note = hand_scenarios.bass_note(c)
+        hand_scenarios.hand(c, [hand_scenarios.change(name, note, pitch=pitch)])
+    check(current_take(c) == 3, c.takes())
+    old, live = (Path(c.path("cache", n)) for n in ("002", "003"))
+    snapshot = c.sources()
+    check((old / "bass.f32").read_bytes() != (live / "bass.f32").read_bytes(), "identical edits")
+
+    def contents(folder):
+        # .reuse is optional acceleration metadata, absent on a clean rebuild.
+        return {p.name: hashlib.sha256(p.read_bytes()).digest() for p in folder.iterdir()
+                if p.suffix in (".f32", ".json")}
+
+    expected = contents(old)
+    current = contents(live)
+    shutil.rmtree(old)
+    command = [c.cli, "rebuild", c.song, "2"]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: sh(command, env=c.env), range(2)))
+    for result in results:
+        check(result.returncode == 0, result.stderr)
+    check(contents(old) == expected, "concurrent rebuild changed prior audio or metadata")
+    check(contents(live) == current, "concurrent rebuild replaced the active render")
+    check(current_take(c) == 3 and c.sources() == snapshot, "rebuild changed working files")
+    check(not Path(c.path("cache/rebuilding")).exists(), "leftover staging directory")
+
+
 def replay_cache(c):
     """Rebuild missing playback audio from a trusted snapshot, preserving in-flight edits."""
     c.mark(22.9, 23.6, "snare", "snare too long here")
@@ -975,7 +1011,7 @@ def new_song(c):
         check(audio != samples(c.path("cache/001", lane + ".f32")), "old audio reused for " + lane)
 
 
-SCENARIOS = {"track_restore": track_restore, "update": update, "new_song": new_song, "replay_cache": replay_cache, "scope_in_work": scope_in_work, "scope_wider": scope_wider, "scope_hand_between": scope_hand_between,
+SCENARIOS = {"portable_takes": portable_takes, "track_restore": track_restore, "update": update, "new_song": new_song, "replay_cache": replay_cache, "scope_in_work": scope_in_work, "scope_wider": scope_wider, "scope_hand_between": scope_hand_between,
              "scope_narrower": scope_narrower, "scope_newer_change": scope_newer_change, "flow": flow, "held": held, "compile_error": compile_error,
              "bad_takes": bad_takes, "killed": killed, "safety": safety,
              "open": open_scenario, "live": live, "exact": exact, "reach": reach, "reach_scope": reach_scope,

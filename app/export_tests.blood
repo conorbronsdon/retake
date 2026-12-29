@@ -24,3 +24,49 @@ test "export uses only matching dry audio, with current controls and the full ta
         assert !trimmed
     }
 }
+
+test "queued exports retain their own take and mix through cache replacement and shutdown" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let root = temp()
+        defer drop_dir(root)
+        let dir = std.path.join(root, "音 & Bass")
+        let folder = std.path.join(root, "Mélodie mixes")
+        two_takes(dir)
+        std.sys.Fs.make_dir_all(folder)?
+        let mix = retake.mixer.default_state(lane_names_fixture().view_of())
+        let loaded = load_take(dir, 1, mix)?
+        let first = retake.mixer.wav_bytes(export_samples(dir, 1, 0, mix, [])?.view_of())
+        std.sys.Fs.remove(std.path.join(retake.song.cache_dir(dir, 1), "bass.f32"))?
+        let next_mix = mix.clone()
+        next_mix.set_by_hand("bass", .Pan, -50.0)
+        let second = retake.mixer.wav_bytes(export_samples(dir, 2, 0, next_mix, [])?.view_of())
+        let jobs = std.sync.Channel<MeasureCmd>.new(0)
+        let done = std.sync.Channel<MeasureResult>.new(0)
+        let events = std.sync.Channel<IoEvent>.new(0)
+        let rev = std.sync.Atomic.new(2u64)
+        let _ = jobs.try_send(.Cache {
+            slot: 0, take: 1, stamp: 10, set: loaded.set,
+            ids: loaded.view.lane_ids, tempo: loaded.view.tempo,
+        })
+        // The first export can only succeed if it runs before the queued eviction.
+        let _ = jobs.try_send(.Export { dir: dir.clone(), take: 1, stamp: 10, folder: folder.clone(), mix: mix.clone() })
+        let _ = jobs.try_send(.Clear { slot: 0 })
+        let _ = jobs.try_send(.Export { dir: dir.clone(), take: 1, stamp: 10, folder: folder.clone(), mix: mix.clone() })
+        let _ = jobs.try_send(.Export { dir: dir.clone(), take: 2, stamp: 20, folder: folder.clone(), mix: next_mix })
+        let _ = jobs.try_send(.Stop)
+        scope {
+            let worker = fork { measure_task(jobs, done, rev, events) }
+            std.tasks.Task.join_ok(move worker)
+        }
+        assert events.try_recv() is .Ok(.Notice { text }) && text.starts_with("Exported ")
+        assert events.try_recv() is .Ok(.Notice { text }) && !text.starts_with("Exported ")
+        assert events.try_recv() is .Ok(.Notice { text }) && text.starts_with("Exported ")
+        assert events.try_recv() is .Err(_)
+        std.sync.Channel.close_drain(move jobs) { move item => let _ = item }
+        std.sync.Channel.close_drain(move done) { move item => let _ = item }
+        std.sync.Channel.close_drain(move events) { move item => let _ = item }
+        assert std.sys.Fs.read(std.path.join(folder, "音 & Bass-take-1.wav"))? == first
+        assert std.sys.Fs.read(std.path.join(folder, "音 & Bass-take-2.wav"))? == second
+        assert std.sys.Fs.list(folder)?.len() == 2
+    }
+}
