@@ -1,6 +1,7 @@
 namespace retake.cli
 
 priv const HELP: str = "retake: direct a song by listening. SONG is a song folder.
+  retake update [--check]          update this installation, or just check for updates
   retake new NAME                  create a starter in songs/ (quote names with spaces)
   retake open SONG                 build if needed and show the current take
   retake next [--timeout SECONDS]  wait for a mark and print it as JSON
@@ -47,6 +48,13 @@ priv fn mark_number(text: str) -> u64 fails { Stop } {
 }
 
 priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { Stop } {
+    if !args.is_empty() && args[0] == "update" {
+        if args.len() > 2 || (args.len() == 2 && args[1] != "--check") {
+            fail stop("use retake update [--check]")
+        }
+        update_command(tool_root()?, args.len() == 2)?
+        return 0
+    }
     let a = parse(args)?
     if a.words.is_empty() || a.words[0] == "help" {
         say(HELP)

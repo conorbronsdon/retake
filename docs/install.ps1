@@ -8,6 +8,7 @@
 #   3. Builds two programs in ~\retake\build.
 #   4. Links the skill for your agent in ~\.agents\skills and ~\.claude\skills.
 # Run it again to update.
+param([switch]$Rebuild)
 & {
     $ErrorActionPreference = 'Stop'
     $version = '0.0.25'
@@ -57,7 +58,7 @@
 
         $dir = if ($env:RETAKE_DIR) { $env:RETAKE_DIR } else { Join-Path $HOME 'retake' }
         $here = (Get-Location).Path
-        if (-not $env:RETAKE_DIR -and (Test-Path 'cli\main.blood') -and (Test-Path 'docs\install.ps1')) {
+        if ($Rebuild -or (-not $env:RETAKE_DIR -and (Test-Path 'cli\main.blood') -and (Test-Path 'docs\install.ps1'))) {
             $dir = $here
             Write-Host "Using this copy: $dir"
         } elseif (Test-Path (Join-Path $dir '.git')) {
@@ -78,8 +79,20 @@
             if ([string]::IsNullOrWhiteSpace($env:BLOOD_CPU)) { $env:BLOOD_CPU = 'native' }
             New-Item -ItemType Directory -Force build | Out-Null
             Run 'the package download' { & $blood pkg fetch | Out-Null }
-            Run 'the build of retake' { & $blood build --release retake.cli.main -o build/retake.exe }
-            Run 'the build of the window (close Retake if it is open)' { & $blood build --release retake.app.main -o build/retake-app.exe }
+            Run 'the build of retake' { & $blood build --release retake.cli.main -o build/retake.new.exe }
+            Run 'the build of the window' { & $blood build --release retake.app.main -o build/retake-app.new.exe }
+            # Windows permits renaming a running executable, but not overwriting it.
+            foreach ($name in @('retake-app', 'retake')) {
+                $live = "build/$name.exe"
+                $old = "build/$name.previous.exe"
+                if (Test-Path $old) { Remove-Item -LiteralPath $old }
+                if (Test-Path $live) { Move-Item -LiteralPath $live -Destination $old }
+                try { Move-Item -LiteralPath "build/$name.new.exe" -Destination $live }
+                catch {
+                    if (Test-Path $old) { Move-Item -LiteralPath $old -Destination $live }
+                    throw
+                }
+            }
         } finally {
             if ($hadBloodCpu) { $env:BLOOD_CPU = $prevBloodCpu } else { Remove-Item Env:BLOOD_CPU -ErrorAction SilentlyContinue }
             Pop-Location
@@ -88,6 +101,7 @@
         if ($clangBin) { $env:Path = $oldPath }
     }
 
+    if ($Rebuild) { return }
     Write-Host 'Linking the skill'
     $folders = @("$HOME\.agents\skills")
     if (Test-Path "$HOME\.claude") { $folders += "$HOME\.claude\skills" }

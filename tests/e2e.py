@@ -10,6 +10,7 @@ calls the same retake.song functions.
 """
 import array, concurrent.futures, hashlib, json, os, random, shutil, signal, subprocess
 import sys, tempfile, time, traceback
+from pathlib import Path
 
 import hand_scenarios
 
@@ -809,6 +810,56 @@ def scope_newer_change(c):
     check(c.choose(1, "sound") == "Same" and c.choose(1, "song") == "Wider", "wider stays possible")
 
 
+def update(c):
+    """A shallow installation updates itself from another folder without losing songs."""
+    archive = sh([c.cli, "update"], cwd=c.root, env=c.env)
+    check(archive.returncode == 1 and "no Git checkout" in archive.stderr, "updated a source archive")
+    origin = Path(c.root, "upstream")
+    install = Path(c.root, "custom install")
+    origin.mkdir()
+
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                        "-c", "commit.gpgsign=false", *args], cwd=origin, check=True, timeout=30)
+
+    git("init", "-q", "-b", "main")
+    write(origin / "engine/render.blood", "first\n")
+    git("add", ".")
+    git("commit", "-qm", "first")
+    git("clone", "-q", "--depth", "1", origin.as_uri(), str(install))
+    (install / "build").mkdir()
+    cli = shutil.copy2(c.cli, install / "build")
+    song = install / "songs/my song/song.json"
+    write(song, "mine\n")
+
+    def run(*args, code=0):
+        done = sh([cli, "update", *args], cwd=c.root, env=c.env)
+        check(done.returncode == code, done.stdout + done.stderr)
+        return done.stdout + done.stderr
+
+    # Only the fetched revision has an installer. Fail once to exercise a retry
+    # after Git has already advanced, without touching any real installation.
+    write(origin / "docs/install.sh", 'test "$1" = --rebuild && test -f build/ready && echo ok > build/installed\n')
+    write(origin / "docs/install.ps1", 'param([switch]$Rebuild)\nif (!$Rebuild -or !(Test-Path build/ready)) { exit 1 }\nSet-Content build/installed ok\n')
+    write(origin / "engine/render.blood", "second\n")
+    git("add", ".")
+    git("commit", "-qm", "second")
+    source = install / "engine/render.blood"
+    check("Update available" in run("--check") and source.read_text() == "first\n", "check changed files")
+    check("use retake update" in run("--song", str(song), code=1), "accepted song arguments")
+    write(source, "local edit\n")
+    check("fast-forward" in run(code=1) and source.read_text() == "local edit\n", "lost local edit")
+    git("-C", str(install), "restore", "engine/render.blood")
+    check("build failed" in run(code=1) and source.read_text() == "second\n", "build failure not reported")
+    (install / "build/ready").touch()
+    run()
+    check((install / "build/installed").exists() and song.read_text() == "mine\n", "retry or song preservation")
+    check("up to date" in run("--check"), "wrong status after update")
+    git("-C", str(install), "commit", "-qm", "local commit", "--allow-empty")
+    git("commit", "-qm", "remote commit", "--allow-empty")
+    check("local commits" in run(code=1), "updated a diverged checkout")
+
+
 def new_song(c):
     """From a name to playable audio. Scaffolding cannot grant trust or replace a song."""
     c.install_window()
@@ -844,7 +895,7 @@ def new_song(c):
         check(audio != samples(c.path("cache/001", lane + ".f32")), "old audio reused for " + lane)
 
 
-SCENARIOS = {"new_song": new_song, "scope_in_work": scope_in_work, "scope_wider": scope_wider, "scope_hand_between": scope_hand_between,
+SCENARIOS = {"update": update, "new_song": new_song, "scope_in_work": scope_in_work, "scope_wider": scope_wider, "scope_hand_between": scope_hand_between,
              "scope_narrower": scope_narrower, "scope_newer_change": scope_newer_change, "flow": flow, "held": held, "compile_error": compile_error,
              "bad_takes": bad_takes, "killed": killed, "safety": safety,
              "open": open_scenario, "live": live, "exact": exact, "reach": reach, "reach_scope": reach_scope,

@@ -86,6 +86,7 @@ gpu_library() {
 
 main() {
   case "${1:-}" in
+    --rebuild) RETAKE_DIR=$(pwd -P) ;;
     --linux-packages) echo "$LINUX_PACKAGES"; return ;;
     --gpu-library) gpu_library; return ;;
   esac
@@ -133,10 +134,12 @@ main() {
   BLOOD_CPU=${BLOOD_CPU:-native}
   export BLOOD_CPU
   "$blood" pkg fetch >/dev/null
-  "$blood" build --release retake.cli.main -o build/retake >/dev/null
-  # A window that is open keeps its old program.
+  # Finish both builds before replacing either running program.
+  "$blood" build --release retake.cli.main -o build/retake.new >/dev/null
   "$blood" build --release retake.app.main -o build/retake-app.new >/dev/null
   mv build/retake-app.new build/retake-app
+  mv build/retake.new build/retake
+  if [ "${1:-}" = --rebuild ]; then return 0; fi
 
   say "Linking the skill"
   link_skill "$HOME/.agents/skills"

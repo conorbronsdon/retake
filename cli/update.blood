@@ -1,0 +1,65 @@
+namespace retake.cli
+
+priv fn update_git(root: str, args: Vec<str>, problem: str) -> str needs { std.sys.Process } fails { Stop } {
+    let cmd = std.sys.command(retake.song.program_name("git"))
+    cmd.cwd = root.clone()
+    cmd.args = args.clone()
+    cmd.timeout_ns = 120000000000
+    let done = try { std.sys.Process.run_status(cmd)? } catch {
+        e => { fail stop("cannot run Git (${e.kind}). Check your Git installation and connection.") }
+    }
+    if done.status != (std.sys.Exit.Code { code: 0 }) {
+        fail stop("${problem}\n${done.stderr.trim()}")
+    }
+    done.stdout.trim()
+}
+
+/// Run the installer from the new revision so its Blood version and dependencies apply.
+priv fn rebuild(root: str) needs { std.sys.Process } fails { Stop } {
+    let windows = std.os.target() is .Windows
+    let cmd = std.sys.command(if windows { "powershell.exe" } else { "sh" })
+    cmd.cwd = root.clone()
+    cmd.args = if windows {
+        ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "docs/install.ps1", "-Rebuild"]
+    } else { ["docs/install.sh", "--rebuild"] }
+    cmd.stdout = std.sys.Stream.Inherit
+    cmd.stderr = std.sys.Stream.Inherit
+    let done = try { std.sys.Process.run_status(cmd)? } catch {
+        e => { fail stop("cannot run the installer (${e.kind}). Retry retake update.") }
+    }
+    if done.status != (std.sys.Exit.Code { code: 0 }) {
+        fail stop("the build failed. Close Retake, fix the error above and retry retake update.")
+    }
+}
+
+fn update_command(root: str, check_only: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stop } {
+    // Never let Git discover a parent repository around a downloaded source archive.
+    if !retake.song.file_exists(std.path.join(root, ".git")) {
+        fail stop("this copy has no Git checkout. Install Retake in a separate folder using the installer in README.md.")
+    }
+    let lock = try { std.sys.Fs.open(std.path.join(root, "build/update.lock"), .ReadWriteCreateNoFollow)? }
+        catch { _ => { fail stop("cannot open the update lock in build/") } }
+    defer std.sys.Fs.close_quiet(move lock)
+    try { std.sys.Fs.lock(lock, .Exclusive)? } catch { _ => { fail stop("cannot lock this installation for update") } }
+
+    say("Checking for updates in ${root}")
+    let head = update_git(root, ["rev-parse", "--verify", "HEAD"], "Cannot read the installed revision.")?
+    let _ = update_git(root, ["fetch", "--quiet"], "Could not fetch updates. Check your connection and Git remote.")?
+    let target = update_git(root, ["rev-parse", "--verify", "@{upstream}"], "Check out a branch with a Git upstream first.")?
+    let version = target[0..8].clone()
+    if head == target {
+        say("Source is up to date (${version}).")
+    } else {
+        let _ = update_git(root, ["merge-base", "--is-ancestor", head.clone(), target.clone()],
+            "This branch has local commits. Reconcile them with its upstream before updating.")?
+        say("Update available: ${head[0..8]} -> ${version}")
+    }
+    if check_only { return }
+    if head != target {
+        let _ = update_git(root, ["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", target],
+            "Cannot fast-forward. Save any conflicting changes listed below and retry retake update.")?
+    }
+    // Also rebuild a current checkout so a failed installation can be retried.
+    rebuild(root)?
+    say("Retake ${version} is ready. Reopen Retake to use it.")
+}

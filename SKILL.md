@@ -1,12 +1,16 @@
 ---
 name: retake
-description: Retake is a native music tool for macOS and Linux (Windows is experimental) that a person directs by listening. They mix by hand and mark moments; you change the song code and the new take plays at once. Use when the user says "open Retake", asks to work on a Retake song or mark, or wants a song changed with Retake.
+description: Retake is a native music tool for macOS and Linux (Windows is experimental) that a person directs by listening. They mix by hand and mark moments. You change the song code and the new take plays at once. Use when the user asks to open or update Retake, check for updates, or work on a Retake song or mark.
 ---
 
 # Retake
 
 The person listens, mixes and marks. You change the notes and the instruments.
 Run every command from this folder. If you see it through a link in a skills folder, use the real folder: `cd -P`.
+
+## Update Retake
+
+When the user asks to check for updates, run `build/retake update --check`. When they ask to update Retake, run `build/retake update` and report the revision. On Windows use `.\build\retake.exe`. Reopen the window to use the new build. If Git reports conflicting edits, preserve them and report the affected files.
 
 ## First run
 

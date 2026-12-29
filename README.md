@@ -59,6 +59,21 @@ On x86-64 CPUs without AVX2/BMI2 (pre-Haswell Intel or pre-Zen AMD), set `BLOOD_
 
 On Linux and Windows, use `Ctrl` where this page says `Cmd`. To zoom, hold `Ctrl` and turn the wheel, or pinch.
 
+## Update Retake
+
+Ask your agent to **update Retake**, or close the window and run these commands from the Retake folder. The first checks for updates. The second downloads the changes and rebuilds both programs.
+
+```sh
+build/retake update --check
+build/retake update
+```
+
+In Windows PowerShell, use `.\build\retake.exe update --check` and `.\build\retake.exe update`.
+
+Retake follows the current branch’s Git upstream and only fast-forwards. Your own song folders, takes and marks stay in place. If Git reports a conflict, save your edits separately before resolving it. If a build fails, fix the reported error and run the update again. It rebuilds even when the source is current.
+
+If your version predates `retake update`, run `git pull --ff-only` in the Retake folder, then `sh docs/install.sh` on macOS or Linux, or `.\docs\install.ps1` in PowerShell.
+
 ## Create and reopen a song
 
 ```sh
