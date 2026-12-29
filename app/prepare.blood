@@ -20,7 +20,15 @@ pub struct PrepStatus {
     pub drum_sounds: Vec<str>
 }
 
-/// Fast fingerprint of `instruments/*.blood` (and `take` fallback) so agent edits auto-refresh the cache.
+@overflow(wrap)
+priv fn hash_wav_bytes(bytes: [u8]) -> u64 {
+    let h = 14695981039346656037u64
+    for b in bytes { h = (h ^ b.to_u64()) * 1099511628211u64 }
+    h
+}
+
+/// Fast fingerprint of `instruments/*.blood`, song tempo, and WAVs in `samples/` and `audio/`
+/// (with `take` fallback) so edits auto-refresh the prepared audio cache.
 pub fn instrument_print(song: str, take: u64) -> str needs { std.sys.Fs } {
     let folder = std.path.join(song, "instruments")
     let names: Vec<str> = []
@@ -37,6 +45,31 @@ pub fn instrument_print(song: str, take: u64) -> str needs { std.sys.Fs } {
         all.push_byte(':')
         all.push_str(text)
         all.push_byte('\n')
+    }
+    try {
+        let loaded = retake.song.load_song(song)?
+        all.push_str("tempo:${loaded.song.tempo.to_bits()}\n")
+    } catch { _ => {} }
+    for folder_name in ["samples", "audio"] {
+        let samples = std.path.join(song, folder_name)
+        if retake.song.file_exists(samples) {
+            let wavs: Vec<str> = []
+            try {
+                for e in std.sys.Fs.list(samples)? {
+                    if e.kind == .File && (e.name.ends_with(".wav") || e.name.ends_with(".WAV")) {
+                        wavs.push(e.name.clone())
+                    }
+                }
+            } catch { _ => {} }
+            wavs.sort()
+            for name in wavs {
+                all.push_str("${folder_name}/${name}:")
+                try {
+                    let bytes = std.sys.Fs.read(std.path.join(samples, name))?
+                    all.push_str("${bytes.len()}:${hash_wav_bytes(bytes)}\n")
+                } catch { _ => { all.push_byte('\n') } }
+            }
+        }
     }
     "${retake.engine.seed_of(all.to_str() ?? "")}"
 }

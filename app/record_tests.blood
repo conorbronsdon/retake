@@ -316,6 +316,34 @@ test "instrument_print hashes instrument files without overflowing" {
     }
 }
 
+test "instrument_print invalidates prepared cache on tempo and sample changes only" {
+    provide { std.sys.MemFs } {
+        let base_song = "{\n  \"format\": 1, \"name\": \"Test\", \"engine_version\": \"0.1.0\",\n  \"tempo\": 120, \"beats_per_bar\": 4,\n  \"sections\": [{\"name\": \"A\", \"bars\": 1}],\n  \"lanes\": [{\"id\": \"lead\", \"name\": \"Lead\", \"sounds\": [\"lead\"]}],\n  \"patterns\": [{\"name\": \"p1\", \"lane\": \"lead\", \"bars\": 1, \"notes\": [{\"at\": \"1.1.1\", \"len\": 4, \"pitch\": \"C4\"}]}],\n  \"arrangement\": [{\"pattern\": \"p1\", \"bar\": 1}]\n}\n"
+        retake.song.atomic_write_text("s/instruments/band.blood", "namespace song.test\n")?
+        retake.song.atomic_write_text("s/song.json", base_song)?
+        let h0 = instrument_print("s", 1)
+        // Changing a note without changing tempo keeps the prepared bank cached.
+        retake.song.atomic_write_text("s/song.json", base_song.replace("\"C4\"", "\"D4\""))?
+        assert instrument_print("s", 1) == h0
+        // Changing tempo invalidates the prepared bank.
+        retake.song.atomic_write_text("s/song.json", base_song.replace("120", "140"))?
+        let h_tempo = instrument_print("s", 1)
+        assert h_tempo != h0
+        // Adding or changing WAVs in samples/ or audio/ invalidates the prepared bank.
+        std.sys.Fs.make_dir_all("s/samples")?
+        retake.song.atomic_write_text("s/samples/vox.wav", "RIFF1234")?
+        let h_sample1 = instrument_print("s", 1)
+        assert h_sample1 != h_tempo
+        retake.song.atomic_write_text("s/samples/vox.wav", "RIFF5678")?
+        let h_sample2 = instrument_print("s", 1)
+        assert h_sample2 != h_sample1
+        std.sys.Fs.make_dir_all("s/audio")?
+        retake.song.atomic_write_text("s/audio/stem.WAV", "RIFFabcd")?
+        let h_audio = instrument_print("s", 1)
+        assert h_audio != h_sample2
+    }
+}
+
 test "add track sheet, Cmd+Shift+N, auto-arm on load, delete track, Cmd+Backspace and Cmd+Z" {
     let w = ui.Scene.open<Msg>(64, 1440.0, 900.0)
     w.prefer(ui.MotionPref.Instant)
